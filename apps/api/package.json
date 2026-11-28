@@ -1,0 +1,30 @@
+{
+  "name": "@mipyme-os/api",
+  "version": "0.0.0",
+  "private": true,
+  "description": "API NestJS de MiPyME OS (monolito modular hexagonal)",
+  "scripts": {
+    "build": "nest build",
+    "dev": "nest start --watch",
+    "start": "node dist/main.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "eslint src vitest.config.mts"
+  },
+  "dependencies": {
+    "@mipyme-os/contracts": "*",
+    "@nestjs/common": "12.6.3",
+    "@nestjs/core": "12.6.3",
+    "@nestjs/platform-express": "12.6.3",
+    "decimal.js": "10.6.0",
+    "reflect-metadata": "0.2.2",
+    "rxjs": "7.8.2"
+  },
+  "devDependencies": {
+    "@nestjs/cli": "12.0.15",
+    "@swc/core": "1.16.22",
+    "@types/node": "26.6.11",
+    "unplugin-swc": "2.0.0",
+    "vitest": "5.1.2"
+  }
+}

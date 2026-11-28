@@ -1,0 +1,31 @@
+{
+  "name": "@mipyme-os/web",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Panel web de MiPyME OS (React + Vite + Tailwind)",
+  "type": "module",
+  "scripts": {
+    "build": "vite build",
+    "dev": "vite",
+    "preview": "vite preview",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "lint": "eslint src vite.config.ts"
+  },
+  "dependencies": {
+    "@mipyme-os/contracts": "*",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "4.3.5",
+    "@testing-library/react": "16.3.3",
+    "@types/react": "19.3.3",
+    "@types/react-dom": "19.3.0",
+    "@vitejs/plugin-react": "6.3.0",
+    "jsdom": "31.0.1",
+    "tailwindcss": "4.3.5",
+    "vite": "8.4.0",
+    "vitest": "5.1.2"
+  }
+}

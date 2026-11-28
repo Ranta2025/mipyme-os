@@ -1,0 +1,40 @@
+{
+  "name": "mipyme-os",
+  "version": "0.0.0",
+  "private": true,
+  "description": "Sistema de gestion para MiPyMEs cubanas: monolito modular hexagonal NestJS + React",
+  "license": "UNLICENSED",
+  "engines": {
+    "node": ">=22.12",
+    "npm": ">=10"
+  },
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build": "npm run build:contracts && npm run build --workspace @mipyme-os/api && npm run build --workspace @mipyme-os/web",
+    "build:contracts": "npm run build --workspace @mipyme-os/contracts",
+    "dev:api": "npm run dev --workspace @mipyme-os/api",
+    "dev:web": "npm run dev --workspace @mipyme-os/web",
+    "lint": "eslint .",
+    "typecheck": "npm run build:contracts && npm run typecheck --workspaces --if-present",
+    "test": "npm run build:contracts && npm run test --workspaces --if-present",
+    "test:integration": "echo 'no integration tests yet'",
+    "check:arch": "depcruise apps packages --config .dependency-cruiser.cjs",
+    "format": "prettier --write .",
+    "format:check": "prettier --check ."
+  },
+  "devDependencies": {
+    "@eslint/js": "10.0.1",
+    "@types/node": "26.6.11",
+    "dependency-cruiser": "18.9.0",
+    "eslint": "10.16.0",
+    "eslint-config-prettier": "10.1.9",
+    "eslint-plugin-react-hooks": "7.1.1",
+    "globals": "17.14.0",
+    "prettier": "3.10.1",
+    "typescript": "6.0.3",
+    "typescript-eslint": "8.74.0"
+  }
+}

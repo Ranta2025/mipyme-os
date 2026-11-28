@@ -1,0 +1,34 @@
+# Decisiones técnicas
+
+Registro corto de las decisiones de la fase 0. Una decisión por archivo, con la
+alternativa descartada y la consecuencia conocida.
+
+## 0001 — Vitest como único ejecutor de pruebas
+
+- **Decisión:** Vitest 5 para `apps/api` y `apps/web`; Jest no se instala.
+- **Motivo:** el frontend ya usa Vite, así que Vitest comparte su transformación y
+  su configuración; un solo ejecutor evita mantener dos toolchains en un equipo de
+  6 GB de RAM. En la API se agrega `unplugin-swc` para conservar la metadata de
+  decoradores de NestJS cuando lleguen las pruebas de integración.
+- **Descartado:** Jest (por defecto en NestJS). Funciona, pero obliga a un segundo
+  conjunto de configuración, transformadores y dependencias solo para el backend.
+- **Consecuencia:** si en el futuro aparece una librería que solo se prueba con
+  Jest, habrá que justificarlo aquí antes de sumar el segundo ejecutor.
+
+## 0002 — TypeScript 6, no la última versión 7
+
+- **Decisión:** TypeScript 6.0.3 en todo el monorepo.
+- **Motivo:** `typescript-eslint` 8.74 declara compatibilidad `>=4.8.4 <6.1.0`.
+  Instalar TypeScript 7 deja el lint tipado sin soporte.
+- **Consecuencia:** al salir soporte para la 7 se sube la versión de TypeScript y
+  de `typescript-eslint` en la misma tarea.
+
+## 0003 — `packages/contracts` se compila a `dist`
+
+- **Decisión:** los tipos compartidos se publican desde `dist` (con `.d.ts`) y no
+  se consumen como fuente TypeScript.
+- **Motivo:** `apps/api` compila con `tsc` y no puede emitir archivos fuera de su
+  `rootDir`. Con `dist` ambos proyectos resuelven igual y `check:arch` ve el borde
+  entre paquetes.
+- **Consecuencia:** los comandos de raíz compilan `contracts` antes de `typecheck`,
+  `test` y `build`; si se olvida, `tsc` falla con «Could not find a declaration file».
