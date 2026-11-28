@@ -172,6 +172,70 @@ con Drizzle ORM 0.45.4 y `pg` 8.23.1, fijados exactos.
 - Los repositorios de `infrastructure/` piden la transacción con `currentTransaction()`;
   `domain/` y `application/` solo ven el puerto, y `npm run check:arch` lo exige.
 
+## Dinero: el valor del kernel `Money`
+
+`apps/api/src/kernel/money.ts` es el único tipo con el que se maneja dinero en el
+proyecto. Es TypeScript plano (sin Nest, sin ORM, sin driver), inmutable y con la
+moneda siempre pegada al importe.
+
+- **Nunca `number`.** Un `number` es un flotante binario (`0.1 + 0.2` da
+  `0.30000000000000004`) y `numeric(24,8)` no cabe en 53 bits. El constructor solo
+  acepta `string`, `bigint` o un `Decimal` de decimal.js; un `number` se rechaza en
+  tiempo de ejecución, aunque sea entero.
+- **40 dígitos significativos.** Es la precisión de la decisión
+  [0001](docs/decisiones/0001-persistencia.md): con los 20 dígitos por defecto de
+  decimal.js un valor de `numeric(24,8)` pierde dígitos. Un valor que necesitaría más
+  de 40 se rechaza (`MoneyPrecisionError`) en vez de redondearse en silencio; para eso
+  la suma, la resta y la multiplicación se calculan de forma exacta y solo después se
+  comprueba el resultado.
+- **La moneda no se convierte.** Códigos aceptados: `CUP`, `MLC`, `USD`, `EUR`, `CAD`,
+  `MXN`, `RUB`, `CNY`, `GBP` (`MLC` no es ISO 4217, pero es una moneda cubana real).
+  Sumar, restar u ordenar monedas distintas falla con `CurrencyMismatchError`; la tasa
+  de cambio es una regla de negocio de tesorería, no algo que decida el kernel.
+- **El redondeo es explícito.** `add` y `subtract` son exactos; `multiplyBy`,
+  `divideBy`, `round` y `allocate` exigen `{ scale, mode }`. No hay modo por defecto:
+  quien no puede decir cómo redondear no obtiene un resultado redondeado a escondidas.
+
+| `mode` | Qué hace | Cuándo |
+|---|---|---|
+| `half-up` | el empate sube: `10.005` a 2 lugares es `10.01` | precios, facturas, caja |
+| `half-even` | el empate va al dígito par (redondeo bancario) | agregados, reportes y nómina |
+| `down` | hacia cero: `-10.005` es `-10.00` | la regla dice que el cliente se queda el resto |
+| `up` | lejos de cero | cobrar el resto a favor de la empresa |
+| `floor` / `ceil` | hacia −∞ / +∞ | asimétricos con importes negativos |
+
+`scale` va de 0 a 8 lugares decimales (`MAX_MONEY_SCALE`), que es lo que cabe en una
+columna `numeric(*,8)`.
+
+```ts
+total = new Money('19.99', 'CUP').multiplyBy('3', { scale: 2, mode: 'half-up' });
+// 59.97 CUP
+new Money('10.00', 'CUP').allocate(3, 2).map((part) => part.amount);
+// ['3.34', '3.33', '3.33']: no se pierde ni un centavo
+new Money('10.00', 'CUP').add(new Money('10.00', 'USD'));
+// CurrencyMismatchError
+```
+
+**Serialización.** `toRecord()` (y `toJSON()`, así que `JSON.stringify(money)` da lo
+mismo) produce exactamente la forma que guarda una columna `numeric`:
+
+```json
+{ "amount": "1234567890123456.12345678", "currency": "CUP" }
+```
+
+`Money.fromRecord()` valida esa forma de vuelta. El importe se escribe como decimal
+canónico (sin ceros de relleno: `10.50` es `10.5`), porque un `numeric` guarda un
+valor y el número de decimales visibles es una decisión de la interfaz.
+
+**Errores tipados** (todos extienden `MoneyError` y llevan un `code` estable para el
+sobre de error de la API): `MONEY_INVALID_INPUT`, `MONEY_UNSUPPORTED_CURRENCY`,
+`MONEY_CURRENCY_MISMATCH`, `MONEY_INVALID_ROUNDING`, `MONEY_PRECISION`,
+`MONEY_DIVISION_BY_ZERO` y `MONEY_INVALID_ALLOCATION`.
+
+Lo que el tipo **no** hace, a propósito: convertir monedas, aplicar tasas de cambio,
+formatear con separadores de miles ni redondear para mostrar. Las tres primeras son
+reglas de negocio (tesorería) y la última es de la interfaz.
+
 ## Pruebas de integración
 
 `npm test` no toca la base de datos. `npm run test:integration` sí: los bloqueos
