@@ -1,4 +1,12 @@
+# Full stack: PostgreSQL 18 + API (NestJS) + panel (nginx serving the Vite build).
+#
+# Every published port comes from the environment so nothing is hardcoded:
+# copy `.env.example` to `.env` and change a value to move a port. The defaults
+# avoid the ports the documented dev servers use (API 3000, panel 5173) and the
+# defaults of the other local projects on this machine (despensa: 3000/8080/5433,
+# salon-saas: 8080/8081/5432). See the README and decision 0005.
 name: mipyme-os
+
 services:
   postgres:
     image: postgres:18-alpine
@@ -10,12 +18,66 @@ services:
     ports:
       - '${POSTGRES_PORT:-5432}:5432'
     volumes:
+      # PostgreSQL 18 keeps its cluster under a versioned path, so the volume is
+      # mounted one level above `data`; the data survives `docker compose down`
+      # and is only removed by an explicit `docker compose down --volumes`.
       - postgres-data:/var/lib/postgresql
     healthcheck:
       test: ['CMD-SHELL', 'pg_isready -U ${POSTGRES_USER:-mipyme} -d ${POSTGRES_DB:-mipyme}']
       interval: 10s
       timeout: 5s
       retries: 5
+      start_period: 10s
+
+  api:
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: unless-stopped
+    environment:
+      NODE_ENV: production
+      PORT: 3000
+      # Derived from the service name on the private network: the published
+      # `POSTGRES_PORT` is only for clients running on the host.
+      DATABASE_URL: postgres://${POSTGRES_USER:-mipyme}:${POSTGRES_PASSWORD:-mipyme}@postgres:5432/${POSTGRES_DB:-mipyme}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      - '${API_PORT:-3100}:3000'
+    depends_on:
+      postgres:
+        condition: service_healthy
+    healthcheck:
+      # Accepts HTTP 200 only: `/api/v1/health` answers 200 even when PostgreSQL
+      # is down, and reports `degraded` in the body. "The API is alive" and "the
+      # database answers" are separate signals by design (see the README).
+      test:
+        [
+          'CMD',
+          'node',
+          '-e',
+          "fetch('http://127.0.0.1:3000/api/v1/health').then((r) => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))",
+        ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 15s
+
+  web:
+    build:
+      context: .
+      dockerfile: apps/web/Dockerfile
+    restart: unless-stopped
+    ports:
+      - '${WEB_PORT:-8180}:80'
+    depends_on:
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ['CMD-SHELL', 'wget -q -O /dev/null http://127.0.0.1/ || exit 1']
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
 
 volumes:
   postgres-data:

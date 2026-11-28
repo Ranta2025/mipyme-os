@@ -8,13 +8,20 @@ on:
 permissions:
   contents: read
 
+# One run per ref: the runner is shared and small (about 6 GB), so a superseded
+# run is cancelled instead of competing for memory with the new one.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 env:
   NODE_OPTIONS: --max-old-space-size=2048
 
 jobs:
   quality:
-    name: Lint, types, tests, boundaries and build
+    name: Lint, types, unit tests, boundaries and build
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -34,11 +41,56 @@ jobs:
       - name: Typecheck
         run: npm run typecheck
 
-      - name: Unit tests
-        run: npm test
-
       - name: Architecture boundaries
         run: npm run check:arch
 
+      # Bounded on purpose: a hung suite must fail the job instead of burning
+      # the runner. Vitest already caps its workers (`maxWorkers: 2`).
+      - name: Unit tests
+        run: timeout 180 npm test
+
       - name: Build
         run: npm run build
+
+  # Serial with `quality` on purpose: two heavy jobs in parallel do not fit in
+  # the shared 6 GB runner (decision 0005 covers the local Compose stack; this
+  # job proves the integration suite against a real PostgreSQL 18).
+  integration:
+    name: Integration tests (PostgreSQL 18)
+    needs: quality
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: postgres:18-alpine
+        env:
+          POSTGRES_USER: mipyme
+          POSTGRES_PASSWORD: mipyme
+          POSTGRES_DB: mipyme
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U mipyme -d mipyme"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      # The suite creates and drops its own `it_<random>` schema, so both URLs
+      # point at the same throwaway database.
+      DATABASE_URL: postgres://mipyme:mipyme@127.0.0.1:5432/mipyme
+      INTEGRATION_DATABASE_URL: postgres://mipyme:mipyme@127.0.0.1:5432/mipyme
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Integration tests
+        run: timeout 300 npm run test:integration

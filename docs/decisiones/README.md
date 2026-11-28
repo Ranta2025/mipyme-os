@@ -9,6 +9,7 @@ alternativa descartada y la consecuencia conocida.
 - 0002 — Vitest como único ejecutor de pruebas
 - 0003 — TypeScript 6, no la última versión 7
 - 0004 — `packages/contracts` se compila a `dist`
+- [0005 — Entrega: Docker Compose de tres servicios](0005-entrega-docker.md)
 
 ## 0002 — Vitest como único ejecutor de pruebas
 

@@ -46,16 +46,88 @@ directorio temporal: si una regla no rechaza su violación, el chequeo falla.
 Las carpetas de cada capa se crean cuando su primer código las necesita: las
 reglas ya existen y exigen desde el primer archivo que aparece en ellas.
 
-## Desarrollo local
-Requisitos: Node 26 LTS (ver `.nvmrc`) y Docker.
+## Sistema completo con Docker Compose
+
+Requisitos: Docker con Compose v2. No hace falta Node para esto: la API y el panel
+se construyen en imágenes multi-etapa y el stack levanta los tres servicios.
 
 ```bash
-npm ci                  # dependencias de todos los paquetes
-docker compose up -d    # PostgreSQL local
-cp .env.example .env    # variables locales
-npm run dev:api         # API en http://localhost:3000/api
-npm run dev:web         # panel en http://localhost:5173
+cp .env.example .env                    # puertos, credenciales y URLs locales
+docker compose up -d --build --wait     # PostgreSQL + API + panel
+curl -s http://localhost:3100/api/v1/health
+# abre http://localhost:8180 en el navegador
 ```
+
+`--wait` no vuelve hasta que las tres sondas responden: si algo está roto, el comando
+termina con error en vez de dejar un contenedor a medias en segundo plano. Después,
+`docker compose ps` muestra la salud de cada servicio y `docker compose logs -f api`
+(o `web`, o `postgres`) sus registros.
+
+| Comando | Qué hace |
+|---|---|
+| `docker compose up -d --build --wait` | Construye lo que cambió y levanta todo |
+| `docker compose ps` | Estado y salud de los tres servicios |
+| `docker compose logs -f api` | Registros JSON de la API |
+| `docker compose down` | Para y elimina los contenedores; **los datos se conservan** |
+| `docker compose down --volumes` | Además borra el volumen `postgres-data` (empezar de cero) |
+
+### Puertos
+
+| Servicio | Variable en `.env` | Por defecto | URL |
+|---|---|---|---|
+| API | `API_PORT` | `3100` | http://localhost:3100/api/v1/health |
+| Panel | `WEB_PORT` | `8180` | http://localhost:8180 |
+| PostgreSQL | `POSTGRES_PORT` | `5432` | `postgres://mipyme:mipyme@127.0.0.1:5432/mipyme` |
+
+Ningún puerto está escrito en `compose.yaml`: los tres se publican desde el entorno.
+Para cambiar uno, edita `.env` y ejecuta `docker compose up -d --wait` sin reconstruir
+nada: el contenedor se recrea en el puerto nuevo.
+
+Los valores por defecto no chocan con nada del proyecto ni de la máquina: 3100 y 8180
+no son los puertos de los servidores de desarrollo (3000 y 5173) y tampoco los que ya
+usan otros proyectos locales (`despensa` 3000/8080/5433, `salon-saas` 8080/8081/5432).
+5432 se mantiene porque es el mismo PostgreSQL al que apunta el desarrollo local; para
+correr dos bases a la vez, cambia `POSTGRES_PORT` en `.env`.
+
+`.env` es opcional para `docker compose` (los valores por defecto ya funcionan) y
+obligatorio para el desarrollo local, porque la API que corre en el host sí necesita
+`DATABASE_URL`.
+
+### Cómo se hablan los servicios
+
+```
+navegador ──► web (nginx, :8180) ──/api──► api (NestJS, :3100) ──► postgres (:5432)
+```
+
+El panel pide `/api` a su propio origen y nginx lo reenvía al servicio `api` por la red
+privada de Compose, igual que el proxy de Vite en desarrollo. Por eso **la API no tiene
+CORS**: un solo contrato de red en todos los entornos (ver
+[decisiones/0005-entrega-docker.md](docs/decisiones/0005-entrega-docker.md)).
+
+La sonda de la API acepta HTTP 200 y nada más. Si PostgreSQL se cae, la API sigue viva
+y el cuerpo de `/api/v1/health` dice `degraded` con `checks.database.status: "down"`
+(ver la sección del endpoint más abajo): Docker no retira la API por un problema de su
+dependencia, y quien necesite el detalle de la base lo lee del cuerpo.
+
+Los datos viven en el volumen nombrado `postgres-data` montado en
+`/var/lib/postgresql` (la ruta versionada de PostgreSQL 18). `docker compose down` los
+conserva; solo `docker compose down --volumes` los borra.
+
+## Desarrollo local
+
+Requisitos: Node 26 LTS (ver `.nvmrc`) y Docker. Es la alternativa cuando se trabaja en
+el código: recarga en caliente y sin reconstruir imágenes.
+
+```bash
+npm ci                                 # dependencias de todos los paquetes
+cp .env.example .env                   # variables locales (puertos, credenciales, URLs)
+docker compose up -d --wait postgres   # solo PostgreSQL, sin API ni panel
+npm run dev:api                        # API en http://localhost:3000/api
+npm run dev:web                        # panel en http://localhost:5173
+```
+
+`up -d postgres` levanta únicamente la base; sin el nombre del servicio, `docker compose
+up` construiría y arrancaría también la API y el panel en contenedor.
 
 La API lee el archivo `.env` con `process.loadEnvFile()` de Node (sin `dotenv`) y solo
 fuera de producción; una variable real del entorno siempre gana sobre el archivo. La
@@ -334,7 +406,8 @@ Proyecto de portafolio. Primera versión: inventario, caja y POS offline multimo
 No es un sistema fiscal certificado.
 
 ## Estado actual
-Fase 0: monorepo, Compose, CI, reglas de fronteras, configuración validada, registros
+Fase 0: monorepo, Compose de tres servicios con sondas y volumen persistente, CI con
+la suite de integración contra PostgreSQL 18, reglas de fronteras, configuración validada, registros
 JSON, sobre de errores, `GET /api/v1/health` con chequeo real de PostgreSQL y el puerto
 `UnitOfWork` con su adaptador de PostgreSQL y pruebas de integración contra una base real
 listos. La persistencia elegida es Drizzle (ver
