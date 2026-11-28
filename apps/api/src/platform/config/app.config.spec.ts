@@ -1,0 +1,112 @@
+import { describe, expect, it } from 'vitest';
+import { EnvironmentValidationError, loadAppConfig } from './app.config';
+
+const VALID_DATABASE_URL = 'postgres://mipyme:secreto@localhost:5432/mipyme';
+
+const validEnv = (): NodeJS.ProcessEnv => ({
+  DATABASE_URL: VALID_DATABASE_URL,
+  PORT: '3000',
+});
+
+describe('loadAppConfig', () => {
+  it('applies documented defaults for optional variables', () => {
+    const config = loadAppConfig(validEnv());
+
+    expect(config).toEqual({
+      nodeEnv: 'development',
+      port: 3000,
+      databaseUrl: VALID_DATABASE_URL,
+      logLevel: 'info',
+      databaseProbeTimeoutMs: 1000,
+    });
+  });
+
+  it('parses every explicit variable', () => {
+    const config = loadAppConfig({
+      NODE_ENV: 'production',
+      PORT: '8080',
+      DATABASE_URL: 'postgresql://app:clave@db:5432/mipyme',
+      LOG_LEVEL: 'debug',
+      DATABASE_PROBE_TIMEOUT_MS: '250',
+    });
+
+    expect(config).toEqual({
+      nodeEnv: 'production',
+      port: 8080,
+      databaseUrl: 'postgresql://app:clave@db:5432/mipyme',
+      logLevel: 'debug',
+      databaseProbeTimeoutMs: 250,
+    });
+  });
+
+  it('rejects a missing DATABASE_URL', () => {
+    const run = () => loadAppConfig({ PORT: '3000' });
+
+    expect(run).toThrow(EnvironmentValidationError);
+    expect(run).toThrow(/DATABASE_URL/);
+  });
+
+  it('rejects an empty DATABASE_URL as missing', () => {
+    expect(() => loadAppConfig({ DATABASE_URL: '   ' })).toThrow(EnvironmentValidationError);
+  });
+
+  it('rejects a DATABASE_URL that is not PostgreSQL', () => {
+    expect(() =>
+      loadAppConfig({ DATABASE_URL: 'mysql://mipyme:secreto@localhost:3306/mipyme' }),
+    ).toThrow(EnvironmentValidationError);
+  });
+
+  it('never echoes the credentials of an invalid DATABASE_URL', () => {
+    const run = () => loadAppConfig({ DATABASE_URL: 'mysql://mipyme:secreto@localhost/mipyme' });
+
+    let message = '';
+    try {
+      run();
+    } catch (error) {
+      message = error instanceof Error ? error.message : String(error);
+    }
+
+    expect(message).toContain('DATABASE_URL');
+    expect(message).not.toContain('secreto');
+    expect(message).not.toContain('mysql://');
+  });
+
+  it.each([['abc'], ['0'], ['-1'], ['70000'], ['3000.5']])('rejects PORT=%s', (port) => {
+    expect(() => loadAppConfig({ ...validEnv(), PORT: port })).toThrow(EnvironmentValidationError);
+  });
+
+  it('rejects an unknown NODE_ENV', () => {
+    expect(() => loadAppConfig({ ...validEnv(), NODE_ENV: 'staging' })).toThrow(
+      EnvironmentValidationError,
+    );
+  });
+
+  it('rejects an unknown LOG_LEVEL', () => {
+    expect(() => loadAppConfig({ ...validEnv(), LOG_LEVEL: 'verbose' })).toThrow(
+      EnvironmentValidationError,
+    );
+  });
+
+  it('rejects a probe timeout below the documented minimum', () => {
+    expect(() =>
+      loadAppConfig({ ...validEnv(), DATABASE_PROBE_TIMEOUT_MS: '50' }),
+    ).toThrow(EnvironmentValidationError);
+  });
+
+  it('reports every invalid variable at once instead of stopping at the first', () => {
+    let issues: readonly { variable: string }[] = [];
+    try {
+      loadAppConfig({ PORT: 'abc', DATABASE_URL: 'sin-esquema', LOG_LEVEL: 'chill' });
+    } catch (error) {
+      if (error instanceof EnvironmentValidationError) {
+        issues = error.issues;
+      }
+    }
+
+    expect(issues.map((issue) => issue.variable)).toEqual([
+      'PORT',
+      'DATABASE_URL',
+      'LOG_LEVEL',
+    ]);
+  });
+});
