@@ -150,6 +150,23 @@ const CASES = [
     expectRules: ['api-interface-imports-inward-only'],
   },
   {
+    name: 'api-kernel-imports-no-modules',
+    intent: 'the kernel is the innermost core and never reaches into a feature module',
+    files: {
+      'apps/api/src/kernel/money.ts': [
+        "import { total } from '../modules/sales/domain/order';",
+        '',
+        'export const amount = (): number => total();',
+        '',
+      ].join('\n'),
+      'apps/api/src/modules/sales/domain/order.ts': [
+        'export const total = (): number => 1;',
+        '',
+      ].join('\n'),
+    },
+    expectRules: ['api-kernel-imports-no-modules'],
+  },
+  {
     name: 'no-framework-in-core',
     intent: 'domain, application and kernel stay free of frameworks, HTTP and ORM code',
     files: {
@@ -186,6 +203,43 @@ const CASES = [
       { rule: 'no-framework-in-core', from: 'apps/api/src/kernel/money.ts' },
     ],
     expectRules: ['no-framework-in-core'],
+  },
+  {
+    name: 'api-core-imports-no-platform',
+    intent: 'domain, application and kernel never reach into the platform adapters',
+    files: {
+      'apps/api/src/modules/sales/domain/order.ts': [
+        "import { postgresUnitOfWork } from '../../../platform/database/postgres-unit-of-work';",
+        '',
+        'export const unitOfWork = postgresUnitOfWork;',
+        '',
+      ].join('\n'),
+      'apps/api/src/modules/sales/application/charge.ts': [
+        "import { postgresUnitOfWork } from '../../../platform/database/postgres-unit-of-work';",
+        '',
+        'export const charge = (): number => (postgresUnitOfWork ? 1 : 0);',
+        '',
+      ].join('\n'),
+      'apps/api/src/kernel/money.ts': [
+        "import { postgresUnitOfWork } from '../platform/database/postgres-unit-of-work';",
+        '',
+        'export const unitOfWork = postgresUnitOfWork;',
+        '',
+      ].join('\n'),
+      'apps/api/src/platform/database/postgres-unit-of-work.ts': [
+        'export const postgresUnitOfWork = 1;',
+        '',
+      ].join('\n'),
+    },
+    expectViolations: [
+      { rule: 'api-core-imports-no-platform', from: 'apps/api/src/modules/sales/domain/order.ts' },
+      {
+        rule: 'api-core-imports-no-platform',
+        from: 'apps/api/src/modules/sales/application/charge.ts',
+      },
+      { rule: 'api-core-imports-no-platform', from: 'apps/api/src/kernel/money.ts' },
+    ],
+    expectRules: ['api-core-imports-no-platform'],
   },
   {
     name: 'api-module-internals-are-private',

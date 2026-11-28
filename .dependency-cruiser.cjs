@@ -21,6 +21,9 @@ const LAYER = (layers) => `^(?:apps/api/src/modules/[^/]+/|apps/api/src/)(?:${la
 const CORE =
   '^(?:apps/api/src/kernel/|apps/api/src/modules/[^/]+/(?:domain|application)/|apps/api/src/(?:domain|application)/)';
 
+/** Adapters (database, HTTP, logging, config) that only the outer layers may use. */
+const PLATFORM = '^apps/api/src/platform/';
+
 /** Frameworks, HTTP servers/clients, ORMs and database drivers. */
 const FRAMEWORK_PACKAGES = [
   '@nestjs/',
@@ -113,6 +116,22 @@ module.exports = {
         'domain, application and kernel are plain TypeScript: no @nestjs/*, HTTP or ORM/driver packages.',
       from: { path: CORE },
       to: { path: `(^|/)node_modules/(?:${FRAMEWORK_PACKAGES})` },
+    },
+    {
+      name: 'api-kernel-imports-no-modules',
+      severity: 'error',
+      comment:
+        'The kernel is the innermost core: features depend on it, never the other way around.',
+      from: { path: '^apps/api/src/kernel/' },
+      to: { path: '^apps/api/src/modules/' },
+    },
+    {
+      name: 'api-core-imports-no-platform',
+      severity: 'error',
+      comment:
+        'domain, application and kernel declare ports; the platform adapters implement them outward.',
+      from: { path: CORE },
+      to: { path: PLATFORM },
     },
     {
       name: 'api-module-internals-are-private',
