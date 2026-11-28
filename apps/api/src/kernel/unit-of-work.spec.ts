@@ -129,9 +129,9 @@ describe('UnitOfWork contract', () => {
     // joins the ambient unit and rejects, and the outer work catches that
     // rejection and resolves anyway.
     const intermediate = async (): Promise<void> => {
-      await unitOfWork.run(async () => {
+      await unitOfWork.run(() => {
         store.set('deep', 'c');
-        throw nestedFailure;
+        return Promise.reject(nestedFailure);
       });
     };
 
