@@ -1,5 +1,5 @@
 # mipyme-os-foundation
-Objective: start the Cuban MSME management app. Branch: feat/phase-0-foundation. Delivery: ask-on-risk. Test runner: set up in T4.
+Objective: start the Cuban MSME management app. Branch: feat/phase-0-foundation. Delivery: ask-on-risk. Test runner: Vitest (`npm test`, `npm run test:integration`).
 
 ## Specs
 - S1: "vamos a hacer el proyecto de la descripcion del readme", "una aplicacion que gestione una mipyme en cuba que sea bien completa".
@@ -16,7 +16,7 @@ Objective: start the Cuban MSME management app. Branch: feat/phase-0-foundation.
 - T2 (S4) inline, partial: `docs/investigacion-cuba.md`; official gazette not readable, section 7 pending.
 - T3 (S1, S2, S5, S6) inline, done as draft: `docs/plan.md`, README. Deployment approved (S8).
 - T7 (S7) inline, done: skill v1.2 (Express and Gin references); portfolio v1 scope in the plan.
-- T4 (S2, S3, S8) delegated to gentle-shell, in progress, branch `feat/phase-0-foundation`: phase 0 scaffold (own git repo, monorepo, Compose, CI, boundary checks).
+- T4 (S2, S3, S8) delegated to gentle-shell, verified: phase 0 scaffold, commits 9ae9bbb..a0c65c5; fixes d372551, 03353c6, 2797dc1, 7c00df8, 13bc2d1. Pending: `.env.example` (README depends on it).
 - T5 (S5) pending: UI mockups before product screens.
 - T6+ pending: one task per module phase in `docs/plan.md`.
 
@@ -26,3 +26,9 @@ Objective: start the Cuban MSME management app. Branch: feat/phase-0-foundation.
 - 2026-11-28: gazette returned 403 to automated download; not bypassed. Next: deployment decision, then T4.
 - 2026-11-28 (user): "a la skill, las principales tecnologias que uso son nestjs, express siempre con ts, en forntend react, y tambien gin de go , para que tengas en cuenta a ver la idea de la aplicacion es una para portafolio soy estudiante y quiero tener proyectos buenos pero que solucionen problemas reales"
 - 2026-11-28 (user): "si me parece perfecto y mas adelante se puede incluir tienda virtual tambien. dale empieza, la implementacion delegasela a gentle-shell". T4 route: delegated (user request).
+- 2026-11-28: T4 slice is about 8200 authored changed lines (lockfile excluded). Choose the PR chain strategy only when publishing is requested.
+- 2026-11-28: delegation checked in session transcripts (gentle-ai-worker used). No AI attribution in commits. One line in `docs/plan.md` changed outside the writer's surfaces (Drizzle decision), accepted.
+- 2026-11-28: independent verifier (high-risk item 5) found B1 kernel->modules and B2 core->platform not rejected by check:arch, B3 unit-of-work half commit, B4 32px touch target. B1, B2, B4 closed on first correction; B3 closed on second (late nested writes, 13bc2d1). Parent rerun at 13bc2d1: `npm test` 117 API + 42 web passed.
+- Advisory: a driver handle captured inside a unit and used after it closes still writes (documented in `unit-of-work.ts`); repositories must call `currentTransaction()` per statement.
+- Advisories left: money constructor does not enforce the scale-8 limit; `apps/api/Dockerfile` cites a missing decision 0004; bad JSON body echoes parser text in `error.details`.
+- Not run: GitHub workflow. `.env.example`: denied by permission settings for both agents; the user creates it.
