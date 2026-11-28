@@ -1,5 +1,10 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { UnitOfWork } from '../unit-of-work';
+import {
+  type AmbientUnitState,
+  UnitOfWork,
+  markUnitFailed,
+  throwIfUnitFailed,
+} from '../unit-of-work';
 
 /**
  * In-memory fakes for use case tests: no Nest container, no PostgreSQL, no
@@ -52,22 +57,35 @@ export class InMemoryStore implements TransactionalStore {
  * The fake keeps the ambient unit in an async context, exactly like the
  * PostgreSQL adapter: the nested call sees the ambient unit and joins it instead
  * of capturing a second snapshot.
+ *
+ * The ambient unit is rollback-only from the first failure on: a nested
+ * rejection marks it and the outermost `run()` rejects even if the caller
+ * swallowed the error and resolved, so a half unit can never be committed.
  */
 export class InMemoryUnitOfWork extends UnitOfWork {
-  private readonly ambient = new AsyncLocalStorage<true>();
+  private readonly ambient = new AsyncLocalStorage<AmbientUnitState>();
 
   constructor(private readonly stores: readonly TransactionalStore[] = []) {
     super();
   }
 
   async run<T>(work: () => Promise<T>): Promise<T> {
-    if (this.ambient.getStore() === true) {
-      return this.ambient.run(true, work);
+    const ambient = this.ambient.getStore();
+    if (ambient !== undefined) {
+      try {
+        return await this.ambient.run(ambient, work);
+      } catch (error) {
+        markUnitFailed(ambient, error);
+        throw error;
+      }
     }
 
+    const unit: AmbientUnitState = {};
     const snapshots = this.stores.map((store) => store.snapshot());
     try {
-      return await this.ambient.run(true, work);
+      const value = await this.ambient.run(unit, work);
+      throwIfUnitFailed(unit);
+      return value;
     } catch (error) {
       this.stores.forEach((store, index) => {
         const state = snapshots[index];

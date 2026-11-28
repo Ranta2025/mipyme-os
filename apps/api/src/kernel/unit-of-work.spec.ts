@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { UnitOfWorkRollbackOnlyError } from './unit-of-work';
 import { InMemoryStore, InMemoryUnitOfWork } from './testing/in-memory-unit-of-work.test-support';
 
 /**
@@ -89,6 +90,83 @@ describe('UnitOfWork contract', () => {
     ).rejects.toThrow('outer failure');
 
     expect(store.get('inner')).toBeUndefined();
+  });
+
+  it('rejects the whole unit when the outer work swallows a nested failure and resolves', async () => {
+    const store = new InMemoryStore();
+    const unitOfWork = new InMemoryUnitOfWork([store]);
+    const nestedFailure = new Error('nested failure');
+    let outerResolved = false;
+
+    const error = await unitOfWork
+      .run(async () => {
+        store.set('outer', 'a');
+        await unitOfWork
+          .run(() => {
+            store.set('inner', 'b');
+            return Promise.reject(nestedFailure);
+          })
+          .catch(() => undefined);
+        outerResolved = true;
+      })
+      .catch((caught: unknown) => caught);
+
+    // The outer work did finish; the unit still discards everything.
+    expect(outerResolved).toBe(true);
+    expect(error).toBeInstanceOf(UnitOfWorkRollbackOnlyError);
+    expect((error as Error).cause).toBe(nestedFailure);
+    expect(store.get('outer')).toBeUndefined();
+    expect(store.get('inner')).toBeUndefined();
+    expect(store.snapshotCount).toBe(1);
+  });
+
+  it('rejects the whole unit when an intermediate level swallows a nested failure', async () => {
+    const store = new InMemoryStore();
+    const unitOfWork = new InMemoryUnitOfWork([store]);
+    const nestedFailure = new Error('nested failure');
+
+    // The failure sits one level below the code that swallows it: `intermediate`
+    // joins the ambient unit and rejects, and the outer work catches that
+    // rejection and resolves anyway.
+    const intermediate = async (): Promise<void> => {
+      await unitOfWork.run(async () => {
+        store.set('deep', 'c');
+        throw nestedFailure;
+      });
+    };
+
+    const error = await unitOfWork
+      .run(async () => {
+        store.set('outer', 'a');
+        await intermediate().catch(() => undefined);
+      })
+      .catch((caught: unknown) => caught);
+
+    expect(error).toBeInstanceOf(UnitOfWorkRollbackOnlyError);
+    expect((error as Error).cause).toBe(nestedFailure);
+    expect(store.get('outer')).toBeUndefined();
+    expect(store.get('deep')).toBeUndefined();
+  });
+
+  it('starts a fresh unit after a rollback-only unit was swallowed', async () => {
+    const store = new InMemoryStore();
+    const unitOfWork = new InMemoryUnitOfWork([store]);
+
+    await expect(
+      unitOfWork.run(async () => {
+        await unitOfWork
+          .run(() => Promise.reject(new Error('nested failure')))
+          .catch(() => undefined);
+      }),
+    ).rejects.toBeInstanceOf(UnitOfWorkRollbackOnlyError);
+
+    await unitOfWork.run(() => {
+      store.set('after', 'ok');
+      return Promise.resolve();
+    });
+
+    expect(store.get('after')).toBe('ok');
+    expect(store.snapshotCount).toBe(2);
   });
 
   it('starts a fresh unit after a failure', async () => {

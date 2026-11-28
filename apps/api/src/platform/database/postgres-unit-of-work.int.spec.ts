@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { UnitOfWorkRollbackOnlyError } from '../../kernel/unit-of-work';
 import { MissingTransactionError } from './postgres-unit-of-work';
 import {
   type IntegrationDatabase,
@@ -119,6 +120,79 @@ describe('PostgresUnitOfWork', () => {
 
     const rows = await target.query(`select 1 from ${target.table} where id in (5, 6)`);
 
+    expect(rows.rowCount).toBe(0);
+  });
+
+  it('discards every write when the outer work swallows a nested failure and resolves', async () => {
+    const nestedFailure = new Error('falló el paso anidado');
+    let outerResolved = false;
+
+    const error = await target.unitOfWork
+      .run(async () => {
+        await runInTransaction(
+          target.unitOfWork,
+          `insert into ${target.table} (id, balance) values (7, 50)`,
+        );
+        await target.unitOfWork
+          .run(async () => {
+            await runInTransaction(
+              target.unitOfWork,
+              `insert into ${target.table} (id, balance) values (8, 60)`,
+            );
+            throw nestedFailure;
+          })
+          .catch(() => undefined);
+        await runInTransaction(
+          target.unitOfWork,
+          `insert into ${target.table} (id, balance) values (9, 70)`,
+        );
+        outerResolved = true;
+      })
+      .catch((caught: unknown) => caught);
+
+    expect(outerResolved).toBe(true);
+    expect(error).toBeInstanceOf(UnitOfWorkRollbackOnlyError);
+    expect((error as Error).cause).toBe(nestedFailure);
+
+    const rows = await target.query(`select 1 from ${target.table} where id in (7, 8, 9)`);
+    expect(rows.rowCount).toBe(0);
+
+    // The ambient unit is gone: the next run starts clean and commits.
+    await target.unitOfWork.run(async () => {
+      await runInTransaction(
+        target.unitOfWork,
+        `insert into ${target.table} (id, balance) values (12, 80)`,
+      );
+    });
+
+    const committed = await target.query(`select 1 from ${target.table} where id = 12`);
+    expect(committed.rowCount).toBe(1);
+  });
+
+  it('discards every write when an intermediate level swallows a nested failure', async () => {
+    const nestedFailure = new Error('falló el paso profundo');
+
+    const intermediate = async (): Promise<void> => {
+      await target.unitOfWork.run(async () => {
+        await runInTransaction(
+          target.unitOfWork,
+          `insert into ${target.table} (id, balance) values (11, 90)`,
+        );
+        throw nestedFailure;
+      });
+    };
+
+    await expect(
+      target.unitOfWork.run(async () => {
+        await runInTransaction(
+          target.unitOfWork,
+          `insert into ${target.table} (id, balance) values (10, 80)`,
+        );
+        await intermediate().catch(() => undefined);
+      }),
+    ).rejects.toBeInstanceOf(UnitOfWorkRollbackOnlyError);
+
+    const rows = await target.query(`select 1 from ${target.table} where id in (10, 11)`);
     expect(rows.rowCount).toBe(0);
   });
 
