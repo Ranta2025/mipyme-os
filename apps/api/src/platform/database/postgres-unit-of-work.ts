@@ -3,7 +3,9 @@ import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
 import {
   type AmbientUnitState,
   UnitOfWork,
+  markUnitClosed,
   markUnitFailed,
+  throwIfUnitClosed,
   throwIfUnitFailed,
 } from '../../kernel/unit-of-work';
 
@@ -21,6 +23,16 @@ import {
  * the unit, so the outer `run()` rolls back and rejects even when the caller
  * caught the error and resolved. Without it, a use case that swallowed a nested
  * failure would commit half the unit.
+ *
+ * It also carries the closed flag, set as soon as the outermost `run()` settles.
+ * The async context survives the transaction, so without it a task that outlived
+ * the request kept writing through `currentTransaction()` on a released pooled
+ * connection, in autocommit: the row landed and nothing was rolled back. Both
+ * `currentTransaction()` and a nested `run()` now reject with
+ * `UnitOfWorkClosedError` instead. A handle obtained from `currentTransaction()`
+ * *before* the unit closed and kept afterwards cannot be intercepted here: it is
+ * the driver's own object, and wrapping it would only cover the calls that go
+ * through the wrapper. That path stays a caller error, documented in the port.
  */
 export type PostgresDatabase = NodePgDatabase<Record<string, never>>;
 
@@ -37,7 +49,7 @@ export class MissingTransactionError extends Error {
   }
 }
 
-/** Transaction handle plus the rollback-only flag of the ambient unit. */
+/** Transaction handle plus the failure and closed flags of the ambient unit. */
 interface PostgresAmbientUnit extends AmbientUnitState {
   readonly transaction: PostgresTransaction;
 }
@@ -52,12 +64,20 @@ export class PostgresUnitOfWork extends UnitOfWork {
   async run<T>(work: () => Promise<T>): Promise<T> {
     const ambient = this.ambient.getStore();
     if (ambient !== undefined) {
+      // A leftover async context of a finished unit: reject instead of joining a
+      // transaction that no longer exists. Never open a fresh one from here, or
+      // the write would escape the unit it belongs to.
+      throwIfUnitClosed(ambient);
       // Nested call: join the ambient transaction. It never opens a second
       // connection, so a nested call can neither commit on its own nor deadlock
       // a pool with one connection. A rejection marks the whole unit
       // rollback-only, even if the caller swallows it.
       try {
-        return await this.ambient.run(ambient, work);
+        const value = await this.ambient.run(ambient, work);
+        // The unit can finish while the joined work is still pending; resolving
+        // here would report a commit that never included this work.
+        throwIfUnitClosed(ambient);
+        return value;
       } catch (error) {
         markUnitFailed(ambient, error);
         throw error;
@@ -65,12 +85,18 @@ export class PostgresUnitOfWork extends UnitOfWork {
     }
 
     return this.database.transaction(async (transaction) => {
-      const unit: PostgresAmbientUnit = { transaction };
-      const value = await this.ambient.run(unit, work);
-      // Throwing here makes drizzle roll the transaction back, so a swallowed
-      // nested failure discards every write instead of committing a half unit.
-      throwIfUnitFailed(unit);
-      return value;
+      const unit: PostgresAmbientUnit = { transaction, closed: false };
+      try {
+        const value = await this.ambient.run(unit, work);
+        // Throwing here makes drizzle roll the transaction back, so a swallowed
+        // nested failure discards every write instead of committing a half unit.
+        throwIfUnitFailed(unit);
+        return value;
+      } finally {
+        // Closed before the driver commits or rolls back: nothing else may use
+        // this unit from now on, and the flag reaches the leftover contexts.
+        markUnitClosed(unit);
+      }
     });
   }
 
@@ -83,6 +109,9 @@ export class PostgresUnitOfWork extends UnitOfWork {
     if (ambient === undefined) {
       throw new MissingTransactionError();
     }
+    // Every statement of a repository passes through here, so this is the gate
+    // that keeps a late write out of the released connection.
+    throwIfUnitClosed(ambient);
     return ambient.transaction;
   }
 }

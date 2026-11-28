@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { UnitOfWorkRollbackOnlyError } from '../../kernel/unit-of-work';
+import { UnitOfWorkClosedError, UnitOfWorkRollbackOnlyError } from '../../kernel/unit-of-work';
 import { MissingTransactionError } from './postgres-unit-of-work';
 import {
   type IntegrationDatabase,
@@ -202,6 +202,95 @@ describe('PostgresUnitOfWork', () => {
     ).rejects.toThrow('falló');
 
     expect(() => target.unitOfWork.currentTransaction()).toThrow(MissingTransactionError);
+  });
+
+  it('rejects a late nested run that writes and then fails, and leaves no row (scenario C)', async () => {
+    const gate = deferred();
+    const lateFailure = new Error('la escritura tardía falló');
+    let lateRun: Promise<unknown> = Promise.resolve();
+
+    await target.unitOfWork.run(async () => {
+      await runInTransaction(
+        target.unitOfWork,
+        `insert into ${target.table} (id, balance) values (20, 100)`,
+      );
+      // The nested call joins the open unit, but its insert is delayed until the
+      // unit committed: the leftover async context still holds the finished
+      // transaction, and the old bug landed that row on a released connection.
+      lateRun = target.unitOfWork.run(async () => {
+        await gate.promise;
+        await runInTransaction(
+          target.unitOfWork,
+          `insert into ${target.table} (id, balance) values (21, 100)`,
+        );
+        throw lateFailure;
+      });
+    });
+
+    const outcome = lateRun.catch((caught: unknown) => caught);
+    gate.resolve();
+    const error = await outcome;
+
+    expect(error).toBeInstanceOf(UnitOfWorkClosedError);
+    expect(error).not.toBe(lateFailure);
+
+    const committed = await target.query(`select 1 from ${target.table} where id = 20`);
+    expect(committed.rowCount).toBe(1);
+    const late = await target.query(`select 1 from ${target.table} where id = 21`);
+    expect(late.rowCount).toBe(0);
+  });
+
+  it('rejects a late nested run that only writes, and leaves no row (scenario D)', async () => {
+    const gate = deferred();
+    let lateRun: Promise<unknown> = Promise.resolve();
+
+    await target.unitOfWork.run(() => {
+      lateRun = target.unitOfWork.run(async () => {
+        await gate.promise;
+        await runInTransaction(
+          target.unitOfWork,
+          `insert into ${target.table} (id, balance) values (22, 100)`,
+        );
+      });
+      return Promise.resolve();
+    });
+
+    const outcome = lateRun.catch((caught: unknown) => caught);
+    gate.resolve();
+
+    expect(await outcome).toBeInstanceOf(UnitOfWorkClosedError);
+
+    const late = await target.query(`select 1 from ${target.table} where id = 22`);
+    expect(late.rowCount).toBe(0);
+
+    // A fresh context is a new unit: it still commits normally.
+    await target.unitOfWork.run(async () => {
+      await runInTransaction(
+        target.unitOfWork,
+        `insert into ${target.table} (id, balance) values (23, 100)`,
+      );
+    });
+
+    const fresh = await target.query(`select 1 from ${target.table} where id = 23`);
+    expect(fresh.rowCount).toBe(1);
+  });
+
+  it('rejects currentTransaction() from the leftover context of a closed unit', async () => {
+    const gate = deferred();
+    let lateProbe: Promise<unknown> = Promise.resolve();
+
+    await target.unitOfWork.run(() => {
+      lateProbe = (async () => {
+        await gate.promise;
+        return target.unitOfWork.currentTransaction();
+      })();
+      return Promise.resolve();
+    });
+
+    const outcome = lateProbe.catch((caught: unknown) => caught);
+    gate.resolve();
+
+    expect(await outcome).toBeInstanceOf(UnitOfWorkClosedError);
   });
 
   it('lets a plain SELECT read the old value while the row is locked', async () => {

@@ -1,6 +1,15 @@
 import { describe, expect, it } from 'vitest';
-import { UnitOfWorkRollbackOnlyError } from './unit-of-work';
+import { UnitOfWorkClosedError, UnitOfWorkRollbackOnlyError } from './unit-of-work';
 import { InMemoryStore, InMemoryUnitOfWork } from './testing/in-memory-unit-of-work.test-support';
+
+/** Resolves only when the test says so: keeps the late work deterministic. */
+function deferred(): { promise: Promise<void>; resolve: () => void } {
+  let resolve: () => void = () => undefined;
+  const promise = new Promise<void>((settle) => {
+    resolve = settle;
+  });
+  return { promise, resolve };
+}
 
 /**
  * Contract of the kernel `UnitOfWork` port.
@@ -160,6 +169,154 @@ describe('UnitOfWork contract', () => {
       }),
     ).rejects.toBeInstanceOf(UnitOfWorkRollbackOnlyError);
 
+    await unitOfWork.run(() => {
+      store.set('after', 'ok');
+      return Promise.resolve();
+    });
+
+    expect(store.get('after')).toBe('ok');
+    expect(store.snapshotCount).toBe(2);
+  });
+
+  it('rejects a late nested run that writes and then fails, and leaves no row (scenario C)', async () => {
+    const store = new InMemoryStore();
+    const unitOfWork = new InMemoryUnitOfWork([store]);
+    const gate = deferred();
+    const lateFailure = new Error('late failure');
+    let lateRun: Promise<unknown> = Promise.resolve();
+
+    await unitOfWork.run(() => {
+      store.set('outer', 'a');
+      // Started inside the unit but resumed after it finished: the leftover
+      // async context still holds the closed unit, exactly like a task that
+      // outlived the request that opened the transaction.
+      lateRun = (async () => {
+        await gate.promise;
+        return await unitOfWork.run(() => {
+          store.set('late', 'c');
+          return Promise.reject(lateFailure);
+        });
+      })();
+      return Promise.resolve();
+    });
+
+    const outcome = lateRun.catch((caught: unknown) => caught);
+    gate.resolve();
+    const error = await outcome;
+
+    expect(store.get('late')).toBeUndefined();
+    expect(store.get('outer')).toBe('a');
+    // No second transaction: the late call did not open a fresh one.
+    expect(store.snapshotCount).toBe(1);
+    expect(error).toBeInstanceOf(UnitOfWorkClosedError);
+    expect(error).not.toBe(lateFailure);
+  });
+
+  it('rejects a late nested run that only writes, and leaves no row (scenario D)', async () => {
+    const store = new InMemoryStore();
+    const unitOfWork = new InMemoryUnitOfWork([store]);
+    const gate = deferred();
+    let lateRun: Promise<unknown> = Promise.resolve();
+
+    await unitOfWork.run(() => {
+      store.set('outer', 'a');
+      lateRun = (async () => {
+        await gate.promise;
+        return await unitOfWork.run(() => {
+          store.set('late', 'd');
+          return Promise.resolve();
+        });
+      })();
+      return Promise.resolve();
+    });
+
+    const outcome = lateRun.catch((caught: unknown) => caught);
+    gate.resolve();
+    const error = await outcome;
+
+    expect(store.get('late')).toBeUndefined();
+    expect(store.get('outer')).toBe('a');
+    expect(store.snapshotCount).toBe(1);
+    expect(error).toBeInstanceOf(UnitOfWorkClosedError);
+  });
+
+  it('closes the unit on rollback too, so a late run from its context rejects', async () => {
+    const store = new InMemoryStore();
+    const unitOfWork = new InMemoryUnitOfWork([store]);
+    const gate = deferred();
+    let lateRun: Promise<unknown> = Promise.resolve();
+
+    await expect(
+      unitOfWork.run(() => {
+        store.set('outer', 'a');
+        lateRun = (async () => {
+          await gate.promise;
+          return await unitOfWork.run(() => {
+            store.set('late', 'r');
+            return Promise.resolve();
+          });
+        })();
+        throw new Error('outer failure');
+      }),
+    ).rejects.toThrow('outer failure');
+
+    const outcome = lateRun.catch((caught: unknown) => caught);
+    gate.resolve();
+    const error = await outcome;
+
+    expect(store.get('late')).toBeUndefined();
+    expect(store.get('outer')).toBeUndefined();
+    expect(store.snapshotCount).toBe(1);
+    expect(error).toBeInstanceOf(UnitOfWorkClosedError);
+  });
+
+  it('rejects a joined run whose work finishes after the unit already closed', async () => {
+    const store = new InMemoryStore();
+    const unitOfWork = new InMemoryUnitOfWork([store]);
+    const gate = deferred();
+    let joinedRun: Promise<string> = Promise.resolve('');
+
+    await unitOfWork.run(() => {
+      // Joins the open unit; its work only finishes once the unit is gone, so it
+      // must not report a success that the commit never included.
+      joinedRun = unitOfWork.run(async () => {
+        await gate.promise;
+        return 'late';
+      });
+      return Promise.resolve();
+    });
+
+    const outcome = joinedRun.catch((caught: unknown) => caught);
+    gate.resolve();
+    const error = await outcome;
+
+    expect(error).toBeInstanceOf(UnitOfWorkClosedError);
+  });
+
+  it('keeps accepting fresh units after a late run was rejected', async () => {
+    const store = new InMemoryStore();
+    const unitOfWork = new InMemoryUnitOfWork([store]);
+    const gate = deferred();
+    let lateRun: Promise<unknown> = Promise.resolve();
+
+    await unitOfWork.run(() => {
+      lateRun = (async () => {
+        await gate.promise;
+        return await unitOfWork.run(() => {
+          store.set('late', 'd');
+          return Promise.resolve();
+        });
+      })();
+      return Promise.resolve();
+    });
+
+    const outcome = lateRun.catch((caught: unknown) => caught);
+    gate.resolve();
+
+    expect(await outcome).toBeInstanceOf(UnitOfWorkClosedError);
+    expect(store.get('late')).toBeUndefined();
+
+    // A fresh context is a new unit: it still works and commits.
     await unitOfWork.run(() => {
       store.set('after', 'ok');
       return Promise.resolve();

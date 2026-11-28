@@ -2,7 +2,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   type AmbientUnitState,
   UnitOfWork,
+  markUnitClosed,
   markUnitFailed,
+  throwIfUnitClosed,
   throwIfUnitFailed,
 } from '../unit-of-work';
 
@@ -61,6 +63,11 @@ export class InMemoryStore implements TransactionalStore {
  * The ambient unit is rollback-only from the first failure on: a nested
  * rejection marks it and the outermost `run()` rejects even if the caller
  * swallowed the error and resolved, so a half unit can never be committed.
+ *
+ * It is also closed once the outermost `run()` settles, exactly like the
+ * PostgreSQL adapter: the leftover async context of a finished unit can neither
+ * join it nor open a new one through this fake, so a use case test sees the same
+ * rejection the real adapter throws.
  */
 export class InMemoryUnitOfWork extends UnitOfWork {
   private readonly ambient = new AsyncLocalStorage<AmbientUnitState>();
@@ -72,15 +79,19 @@ export class InMemoryUnitOfWork extends UnitOfWork {
   async run<T>(work: () => Promise<T>): Promise<T> {
     const ambient = this.ambient.getStore();
     if (ambient !== undefined) {
+      // A leftover async context of a finished unit: reject, never open a new one.
+      throwIfUnitClosed(ambient);
       try {
-        return await this.ambient.run(ambient, work);
+        const value = await this.ambient.run(ambient, work);
+        throwIfUnitClosed(ambient);
+        return value;
       } catch (error) {
         markUnitFailed(ambient, error);
         throw error;
       }
     }
 
-    const unit: AmbientUnitState = {};
+    const unit: AmbientUnitState = { closed: false };
     const snapshots = this.stores.map((store) => store.snapshot());
     try {
       const value = await this.ambient.run(unit, work);
@@ -94,6 +105,8 @@ export class InMemoryUnitOfWork extends UnitOfWork {
         }
       });
       throw error;
+    } finally {
+      markUnitClosed(unit);
     }
   }
 }
