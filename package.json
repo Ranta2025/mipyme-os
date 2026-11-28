@@ -21,7 +21,8 @@
     "typecheck": "npm run build:contracts && npm run typecheck --workspaces --if-present",
     "test": "npm run build:contracts && npm run test --workspaces --if-present",
     "test:integration": "echo 'no integration tests yet'",
-    "check:arch": "depcruise apps packages --config .dependency-cruiser.cjs",
+    "check:arch": "depcruise apps packages --config .dependency-cruiser.cjs && npm run test:arch",
+    "test:arch": "node scripts/check-arch-fixtures.mjs",
     "format": "prettier --write .",
     "format:check": "prettier --check ."
   },

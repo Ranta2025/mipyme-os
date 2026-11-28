@@ -30,6 +30,22 @@ mipyme-os/
   docs/  odd/         Documentación y especificación
 ```
 
+### Fronteras verificadas
+
+`npm run check:arch` cruza el código con las reglas de `.dependency-cruiser.cjs` y
+después ejecuta `npm run test:arch`, que escribe un fixture roto por regla en un
+directorio temporal: si una regla no rechaza su violación, el chequeo falla.
+
+- Capas de la API: `interface -> application -> domain`; `infrastructure` solo hacia
+  `application` y `domain`. Ninguna capa importa en sentido inverso.
+- `domain/`, `application/` y `kernel/` no importan `@nestjs/*`, ni paquetes HTTP
+  u ORM/drivers.
+- Otra funcionalidad se importa solo por `modules/<funcionalidad>/index.ts`.
+- Sin ciclos y sin imports entre `apps/api` y `apps/web`.
+
+Las carpetas de cada capa se crean cuando su primer código las necesita: las
+reglas ya existen y exigen desde el primer archivo que aparece en ellas.
+
 ## Desarrollo local
 Requisitos: Node 26 LTS (ver `.nvmrc`) y Docker.
 
@@ -49,7 +65,8 @@ npm run dev:web         # panel en http://localhost:5173
 | `npm test` | Pruebas unitarias con Vitest |
 | `npm run test:integration` | Pruebas de integración (todavía no hay) |
 | `npm run build` | Compila contracts, API y panel |
-| `npm run check:arch` | Reglas de fronteras con dependency-cruiser |
+| `npm run check:arch` | Fronteras con dependency-cruiser y autoprueba de reglas |
+| `npm run test:arch` | Prueba cada regla de frontera contra un fixture roto |
 | `npm run format` | Formatea con Prettier |
 
 ## Reglas de negocio clave
