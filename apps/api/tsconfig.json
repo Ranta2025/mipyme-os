@@ -8,5 +8,5 @@
     "experimentalDecorators": true,
     "emitDecoratorMetadata": true
   },
-  "include": ["src", "vitest.config.mts"]
+  "include": ["src", "vitest.config.mts", "vitest.integration.config.mts"]
 }

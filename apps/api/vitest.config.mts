@@ -8,6 +8,9 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['src/**/*.spec.ts'],
+    // Integration suites need a real PostgreSQL; `npm run test:integration`
+    // runs them with vitest.integration.config.mts.
+    exclude: ['**/node_modules/**', 'src/**/*.int.spec.ts'],
     maxWorkers: 2,
   },
 });

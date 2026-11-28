@@ -3,7 +3,14 @@
 Registro corto de las decisiones de la fase 0. Una decisión por archivo, con la
 alternativa descartada y la consecuencia conocida.
 
-## 0001 — Vitest como único ejecutor de pruebas
+## Índice
+
+- [0001 — Persistencia: Drizzle ORM sobre `pg`](0001-persistencia.md)
+- 0002 — Vitest como único ejecutor de pruebas
+- 0003 — TypeScript 6, no la última versión 7
+- 0004 — `packages/contracts` se compila a `dist`
+
+## 0002 — Vitest como único ejecutor de pruebas
 
 - **Decisión:** Vitest 5 para `apps/api` y `apps/web`; Jest no se instala.
 - **Motivo:** el frontend ya usa Vite, así que Vitest comparte su transformación y
@@ -15,7 +22,7 @@ alternativa descartada y la consecuencia conocida.
 - **Consecuencia:** si en el futuro aparece una librería que solo se prueba con
   Jest, habrá que justificarlo aquí antes de sumar el segundo ejecutor.
 
-## 0002 — TypeScript 6, no la última versión 7
+## 0003 — TypeScript 6, no la última versión 7
 
 - **Decisión:** TypeScript 6.0.3 en todo el monorepo.
 - **Motivo:** `typescript-eslint` 8.74 declara compatibilidad `>=4.8.4 <6.1.0`.
@@ -23,7 +30,7 @@ alternativa descartada y la consecuencia conocida.
 - **Consecuencia:** al salir soporte para la 7 se sube la versión de TypeScript y
   de `typescript-eslint` en la misma tarea.
 
-## 0003 — `packages/contracts` se compila a `dist`
+## 0004 — `packages/contracts` se compila a `dist`
 
 - **Decisión:** los tipos compartidos se publican desde `dist` (con `.d.ts`) y no
   se consumen como fuente TypeScript.

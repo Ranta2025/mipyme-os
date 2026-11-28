@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import type { DynamicModule } from '@nestjs/common';
 import { APP_CONFIG, type AppConfig } from './config/app.config';
+import { DatabaseModule } from './database/database.module';
 import { DatabaseProbe } from './health/database-probe.port';
 import { HealthCheckService } from './health/health-check.service';
 import { HealthController } from './health/health.controller';
@@ -8,15 +9,16 @@ import { PostgresTcpProbe } from './health/postgres-tcp.probe';
 
 /**
  * Platform module: everything the API needs before any business feature exists
- * (configuration, logging, error handling, health). It takes the already
- * validated configuration instead of reading `process.env` itself, so a test can
- * boot the real wiring with its own values.
+ * (configuration, logging, error handling, health, database). It takes the
+ * already validated configuration instead of reading `process.env` itself, so a
+ * test can boot the real wiring with its own values.
  */
 @Module({})
 export class PlatformModule {
   static forRoot(config: AppConfig): DynamicModule {
     return {
       module: PlatformModule,
+      imports: [DatabaseModule.forRoot(config)],
       controllers: [HealthController],
       providers: [
         { provide: APP_CONFIG, useValue: config },
@@ -35,6 +37,7 @@ export class PlatformModule {
           inject: [DatabaseProbe],
         },
       ],
+      exports: [DatabaseModule],
     };
   }
 }

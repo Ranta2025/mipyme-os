@@ -78,8 +78,8 @@ Si falta o está mal una variable, el arranque falla con una línea JSON en `std
 |---|---|
 | `npm run lint` | ESLint (flat config) en todo el monorepo |
 | `npm run typecheck` | TypeScript estricto en todos los paquetes |
-| `npm test` | Pruebas unitarias con Vitest |
-| `npm run test:integration` | Pruebas de integración (todavía no hay) |
+| `npm test` | Pruebas unitarias con Vitest (no necesita base de datos) |
+| `npm run test:integration` | Pruebas de integración contra PostgreSQL real (ver abajo) |
 | `npm run build` | Compila contracts, API y panel |
 | `npm run check:arch` | Fronteras con dependency-cruiser y autoprueba de reglas |
 | `npm run test:arch` | Prueba cada regla de frontera contra un fixture roto |
@@ -116,8 +116,9 @@ para no tener dos rutas de salud con contratos distintos.
 El chequeo abre una conexión TCP real a `DATABASE_URL` con un timeout corto y habla el
 primer paso del protocolo de PostgreSQL (un `StartupMessage` v3); así no confunde
 «hay algo escuchando en el puerto» con «PostgreSQL responde». Todavía no se validan
-credenciales: eso llega con el driver que elija la prueba de Prisma/Drizzle del paso 4,
-que reemplaza el adaptador detrás del puerto `DatabaseProbe` sin cambiar el contrato.
+credenciales: eso llega cuando un caso de uso real consulte por el puerto
+`UnitOfWork`; el chequeo de salud sigue detrás del puerto `DatabaseProbe` y no cambia
+su contrato cuando eso pase.
 
 ### Errores
 
@@ -157,6 +158,40 @@ un evento `http.request` con la latencia; los errores emiten `http.error`, con l
 solo dentro del registro, nunca en la respuesta. El nivel se filtra con `LOG_LEVEL` y
 los errores van a `stderr`.
 
+## Persistencia: puerto `UnitOfWork` y Drizzle
+
+La decisión y sus medidas están en
+[decisiones/0001-persistencia.md](docs/decisiones/0001-persistencia.md): PostgreSQL 18
+con Drizzle ORM 0.45.4 y `pg` 8.23.1, fijados exactos.
+
+- `apps/api/src/kernel/unit-of-work.ts` es el puerto: `run(fn)`. Confirma al
+  resolverse, deshace todo al fallar y, si se llama dentro de otra `run()`, se une a la
+  unidad ambiente en lugar de abrir una segunda transacción.
+- `apps/api/src/platform/database/` tiene el adaptador: un pool `pg`, el cliente de
+  Drizzle y la transacción guardada en `AsyncLocalStorage`.
+- Los repositorios de `infrastructure/` piden la transacción con `currentTransaction()`;
+  `domain/` y `application/` solo ven el puerto, y `npm run check:arch` lo exige.
+
+## Pruebas de integración
+
+`npm test` no toca la base de datos. `npm run test:integration` sí: los bloqueos
+(`SELECT ... FOR UPDATE`), el rollback y el aislamiento solo existen en el servidor.
+
+Usa `INTEGRATION_DATABASE_URL` (o `DATABASE_URL`) y, si no hay ninguna, apunta a una
+base desechable en el puerto 55433:
+
+```bash
+docker run -d --name mipyme-test-db -p 55433:5432 \
+  -e POSTGRES_PASSWORD=mipyme -e POSTGRES_USER=mipyme -e POSTGRES_DB=mipyme \
+  postgres:18-alpine
+npm run test:integration
+```
+
+Cada corrida crea su propio esquema `it_<aleatorio>` y lo elimina al terminar, así que
+no toca datos ajenos. Esas credenciales son las mismas por defecto de `compose.yaml`:
+una base local desechable, no un secreto. La suite corre en serie (`maxWorkers: 1`) y
+falla con un mensaje explícito si no hay base de datos, en lugar de saltear pruebas.
+
 ## Reglas de negocio clave
 - Todo cuelga de `business_id`.
 - Stock nunca negativo sin permiso explícito del rol dueño (configurable).
@@ -173,6 +208,9 @@ No es un sistema fiscal certificado.
 
 ## Estado actual
 Fase 0: monorepo, Compose, CI, reglas de fronteras, configuración validada, registros
-JSON, sobre de errores y `GET /api/v1/health` con chequeo real de PostgreSQL listos. El
-panel sigue con una pantalla de relleno y los módulos de negocio siguen en
+JSON, sobre de errores, `GET /api/v1/health` con chequeo real de PostgreSQL y el puerto
+`UnitOfWork` con su adaptador de PostgreSQL y pruebas de integración contra una base real
+listos. La persistencia elegida es Drizzle (ver
+[decisiones/0001-persistencia.md](docs/decisiones/0001-persistencia.md)). El panel sigue
+con una pantalla de relleno y los módulos de negocio siguen en
 [docs/plan.md](docs/plan.md).

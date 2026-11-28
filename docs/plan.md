@@ -69,7 +69,7 @@ Las versiones se verifican en la fase 0 antes de instalar.
 
 | Necesidad | Propuesta | Motivo |
 |---|---|---|
-| Datos | PostgreSQL + Prisma o Drizzle (decidir en fase 0 con una prueba de bloqueos y transacciones) | El kardex exige `SELECT ... FOR UPDATE` |
+| Datos | PostgreSQL + Drizzle (decidido en fase 0, ver docs/decisiones/0001-persistencia.md) | El kardex exige `SELECT ... FOR UPDATE` |
 | Dinero | decimal.js y columnas `numeric` | Nunca `number` para dinero |
 | Fronteras | dependency-cruiser | La arquitectura se cumple en CI |
 | Colas | pg-boss | Evita sumar Redis a la instalación local |
