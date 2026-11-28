@@ -75,6 +75,23 @@ describe('ConnectivityIndicator', () => {
     expect(await screen.findByText('En línea')).toBeTruthy();
   });
 
+  it('keeps the 44 px minimum touch target on the retry button', async () => {
+    renderIndicator(() => Promise.resolve(false));
+    expect(await screen.findByText('API inalcanzable')).toBeTruthy();
+
+    const retry = screen.getByRole('button', { name: 'Comprobar ahora' });
+    const tokens = (retry.getAttribute('class') ?? '').split(/\s+/).filter(Boolean);
+
+    // 44 px lives in the `touch` spacing token (`--spacing-touch: 2.75rem`,
+    // app/styles.css) and the shared Button keeps `min-h-touch` for every size.
+    // jsdom applies no stylesheet, so the guard is on the class list: a smaller
+    // min-height or height override wins in `tailwind-merge`, so the token is
+    // gone exactly when the button would shrink below the minimum.
+    expect(tokens).toContain('min-h-touch');
+    expect(tokens.filter((token) => token.startsWith('min-h-'))).toEqual(['min-h-touch']);
+    expect(tokens).toContain('h-touch');
+  });
+
   it('probes again when the browser comes back online', async () => {
     let reachable = false;
     renderIndicator(() => Promise.resolve(reachable));

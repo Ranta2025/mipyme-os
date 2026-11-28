@@ -49,7 +49,7 @@ export function ConnectivityIndicator(): JSX.Element {
         <span className="sr-only">{STATUS_DETAILS[status]}</span>
       </span>
       {status === 'online' ? null : (
-        <Button variant="outline" size="sm" onClick={checkNow} className="h-8 min-h-8 px-2">
+        <Button variant="outline" size="sm" onClick={checkNow} className="px-2">
           Comprobar ahora
         </Button>
       )}
