@@ -62,6 +62,11 @@ fuera de producción; una variable real del entorno siempre gana sobre el archiv
 configuración se valida entera al arrancar y el proceso se niega a levantar si algo
 está mal: nunca sirve una petición con una configuración inválida.
 
+El panel usa `/api` relativo en desarrollo: `server.proxy` de Vite lo reenvía a
+`http://localhost:3000`, así que la API no necesita CORS. Para apuntar el panel a otra
+API, define `VITE_API_BASE_URL` (sin barra final) en `apps/web/.env` o en el entorno del
+build; en producción ese es el único ajuste de red del panel.
+
 | Variable | Obligatoria | Por defecto | Regla |
 |---|---|---|---|
 | `DATABASE_URL` | sí | — | URL de PostgreSQL (`postgres://` o `postgresql://`). El valor nunca aparece en los mensajes de error. |
@@ -84,6 +89,64 @@ Si falta o está mal una variable, el arranque falla con una línea JSON en `std
 | `npm run check:arch` | Fronteras con dependency-cruiser y autoprueba de reglas |
 | `npm run test:arch` | Prueba cada regla de frontera contra un fixture roto |
 | `npm run format` | Formatea con Prettier |
+
+## Panel web: base visual, navegación y PWA
+
+Fase 0 deja el panel listo para recibir pantallas de producto: no hay lógica de negocio,
+solo la cáscara y las diez páginas vacías del menú.
+
+```
+apps/web/src/
+  app/                       # router, providers, layout y páginas del shell
+    App.tsx  app-routes.tsx  providers.tsx  manifest.ts  styles.css
+    layout/                  # AppShell, sidebar, drawer móvil, navegación
+    pages/                   # sin conexión y página no encontrada
+  features/<módulo>/pages/   # una página por módulo (inicio, vender, inventario, …)
+  shared/
+    api/                     # sonda GET /api/v1/health
+    lib/                     # cn, temas y el registro de los 10 módulos
+    offline/                 # proveedor e indicador de conexión
+    theme/                   # proveedor y botón de tema claro/oscuro
+    ui/                      # componentes copiados al repo (button, drawer, …)
+  test/                      # setup de Vitest y helpers de render
+```
+
+- **Router: React Router 8 con su API declarativa** (`BrowserRouter` + `Routes`). Es la
+  opción que el equipo ya conoce, no necesita generación de código y las rutas de datos
+  (`loader`/`action`) siguen disponibles cuando una pantalla las necesite; las pruebas
+  usan `MemoryRouter` y no tocan el historial del navegador.
+- **Estilo: Tailwind CSS 4 con tokens en CSS** (`src/app/styles.css`) y componentes
+  shadcn/ui copiados a `shared/ui` sobre primitivas Radix (`Dialog` para el drawer). Los
+  colores semánticos (`background`, `card`, `muted`, `primary`, `ring`, estados) cambian
+  enteros con la clase `.dark`; no se importa ninguna hoja de estilos ajena ni fuente
+  externa, porque la instalación local funciona sin internet.
+- **Objetivo táctil de 44 px:** el token de espaciado `--spacing-touch: 2.75rem` genera
+  `min-h-touch`, `h-touch`, `size-touch` y `min-w-touch`. Botones, enlaces del menú y
+  controles del encabezado usan ese mínimo (`docs/plan.md`, sección 5).
+- **Tema claro y oscuro:** el interruptor guarda la preferencia en `localStorage`
+  (`mipyme-os-theme`) y aplica `.dark` en `<html>`. Un script en línea de `index.html`
+  aplica el tema antes de que cargue el paquete de React, así que no hay destello blanco
+  al abrir; sin preferencia guardada manda el sistema.
+- **Conexión siempre visible:** el indicador combina los eventos `online`/`offline` del
+  navegador con una sonda periódica (30 s) a `GET /api/v1/health` usando el tipo
+  `HealthResponse` de `packages/contracts`. Estados: **En línea**, **Sin conexión** y
+  **API inalcanzable**; se anuncia como región `status` con `aria-live="polite"` y ofrece
+  «Comprobar ahora». El contador de operaciones pendientes está reservado para la fase 2
+  y muestra 0: todavía no existe cola offline (ni Dexie/IndexedDB).
+- **PWA instalable con carga sin red:** `vite-plugin-pwa` 2.0.0 (generateSW) precachea el
+  shell (`index.html`, JS, CSS, iconos) y registra el service worker desde el propio
+  build (`registerSW.js`). El manifiesto es español (`lang: es`, nombre, colores) y los
+  iconos se generan en el repo con `node scripts/generate-pwa-icons.mjs` (sin descargas
+  externas). La página `/sin-conexion` es el respaldo en español.
+- **Accesibilidad:** enlace «Saltar al contenido», focos visibles con `:focus-visible`,
+  `aria-label` en la navegación y en el indicador, `aria-current="page"` en el módulo
+  activo, Escape y botón de cierre en el drawer (Radix atrapa el foco), hitos semánticos
+  (`header`, `nav`, `main`) y objetivos táctiles de 44 px.
+
+El menú sigue el trabajo, no las tablas: Inicio · Vender · Inventario · Compras ·
+Clientes · Dinero · Personal · Contabilidad y fisco · Reportes · Ajustes. Cada módulo
+vive en `features/<módulo>/pages/` y muestra su nombre y una nota de «Próximamente»
+neutra; cuando llegue la pantalla real, reemplaza ese archivo sin mover la ruta.
 
 ## API: salud, errores y registros
 
@@ -275,6 +338,7 @@ Fase 0: monorepo, Compose, CI, reglas de fronteras, configuración validada, reg
 JSON, sobre de errores, `GET /api/v1/health` con chequeo real de PostgreSQL y el puerto
 `UnitOfWork` con su adaptador de PostgreSQL y pruebas de integración contra una base real
 listos. La persistencia elegida es Drizzle (ver
-[decisiones/0001-persistencia.md](docs/decisiones/0001-persistencia.md)). El panel sigue
-con una pantalla de relleno y los módulos de negocio siguen en
-[docs/plan.md](docs/plan.md).
+[decisiones/0001-persistencia.md](docs/decisiones/0001-persistencia.md)). El panel ya
+tiene su base visual (tokens, tema claro/oscuro, shell responsivo, navegación con las
+diez páginas vacías, indicador de conexión e instalación PWA con carga sin red); la
+cola offline de ventas y las pantallas de negocio siguen en [docs/plan.md](docs/plan.md).

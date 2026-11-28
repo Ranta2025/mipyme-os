@@ -1,12 +1,22 @@
 import { render, screen } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { App } from './App';
 
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
 describe('App', () => {
-  it('shows the Spanish placeholder of the app being built', () => {
+  it('boots the shell with the Inicio page and the main navigation', async () => {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(() => Promise.resolve(new Response(JSON.stringify({ status: 'ok' }), { status: 200 }))),
+    );
+
     render(<App />);
 
-    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('MiPyME OS');
-    expect(screen.getByText(/en construcci[oó]n/i)).toBeTruthy();
+    const heading = await screen.findByRole('heading', { level: 1 });
+    expect(heading.textContent).toBe('Inicio');
+    expect(screen.getByRole('navigation', { name: 'Menú principal' })).toBeTruthy();
   });
 });
