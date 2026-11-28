@@ -32,3 +32,4 @@ Objective: start the Cuban MSME management app. Branch: feat/phase-0-foundation.
 - Advisory: a driver handle captured inside a unit and used after it closes still writes (documented in `unit-of-work.ts`); repositories must call `currentTransaction()` per statement.
 - Advisories left: money constructor does not enforce the scale-8 limit; `apps/api/Dockerfile` cites a missing decision 0004; bad JSON body echoes parser text in `error.details`.
 - Not run: GitHub workflow. `.env.example`: denied by permission settings for both agents; the user creates it.
+- 2026-11-28: native review of 85810f3..8c18ff2 unavailable: lens_context_budget_exceeded (no authority created). Needs smaller candidates; pending user decision.
