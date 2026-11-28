@@ -1,0 +1,28 @@
+# mipyme-os-foundation
+Objective: start the Cuban MSME management app. Branch: feat/phase-0-foundation. Delivery: ask-on-risk. Test runner: set up in T4.
+
+## Specs
+- S1: "vamos a hacer el proyecto de la descripcion del readme", "una aplicacion que gestione una mipyme en cuba que sea bien completa".
+- S2: "el stack tecnologico que usaremos sera nestjs para el backend y react en el frontend con ts", "postgres para bases de datos, y alguna dependencia mas dependiendo de loq ue planifiquemos".
+- S3: "en la arquitectura que sea hexagonal va a ser un proyecto que escala bastante, en gentle-shell hice una skill global, para la arquitectura de como organizarla buscala y registrala aqui , modificala si lo crees necesario siempre y cuando la mejore".
+- S4: "busca informacion verificada de todo lo que maneja una mipyme grande en cuba actualmente, todo el registro que lleva y de ahi saca todo a implementar".
+- S5: "el diseno que sea moderno busca referencia de disenos que sea facil para el usuario y comoda y rambien en la parte de el panel de la mipyme que los acomode que sea facil de manejar".
+- S6: "la mipyme vende de todo , osea no hay un producto fijo".
+- S7: "las principales tecnologias que uso son nestjs, express siempre con ts, en forntend react, y tambien gin de go" (skill); "la idea de la aplicacion es una para portafolio soy estudiante y quiero tener proyectos buenos pero que solucionen problemas reales".
+- S8: "si me parece perfecto y mas adelante se puede incluir tienda virtual tambien. dale empieza, la implementacion delegasela a gentle-shell". Approved: portfolio v1, local install plus online demo. Online store: roadmap only.
+
+## Tasks
+- T1 (S3) inline, done: skill improved to v1.1 and registered in `.atl/skill-registry.md`.
+- T2 (S4) inline, partial: `docs/investigacion-cuba.md`; official gazette not readable, section 7 pending.
+- T3 (S1, S2, S5, S6) inline, done as draft: `docs/plan.md`, README. Deployment approved (S8).
+- T7 (S7) inline, done: skill v1.2 (Express and Gin references); portfolio v1 scope in the plan.
+- T4 (S2, S3, S8) delegated to gentle-shell, in progress, branch `feat/phase-0-foundation`: phase 0 scaffold (own git repo, monorepo, Compose, CI, boundary checks).
+- T5 (S5) pending: UI mockups before product screens.
+- T6+ pending: one task per module phase in `docs/plan.md`.
+
+## Log
+- L1: "vamos a hacer el proyecto de la descripcion del readme , a ver la idea es una aplicacion que gestione una mipyme en cuba que sea bien completa, el stack tecnologico que usaremos sera nestjs para el backend y react en el frontend con ts, con eso sera suficiente, postgres para bases de datos, y alguna dependencia mas dependiendo de loq ue planifiquemos, ahora en la arquitectura que sea hexagonal va a ser un proyecto que escala bastante, en gentle-shell hice una skill global, para la arquitectura de como organizarla buscala y registrala aqui , modificala si lo crees necesario siempre y cuando la mejore, para que va a hacer la aplicacion busca informacion verificada de todo lo que maneja una mipyme grande en cuba actualmente, todo el registro que lleva y de ahi saca todo a implementar, el diseno que sea moderno busca referencia de disenos que sea facil para el usuario y comoda y rambien en la parte de el panel de la mipyme que los acomode que sea facil de manejar, ahora la mipyme vende de todo , osea no hay un producto fijo para que entiendas, empieza"
+- 2026-11-28: user's new stack (NestJS) supersedes the README's Go stack. This request also supersedes the earlier note to wait for salon-saas.
+- 2026-11-28: gazette returned 403 to automated download; not bypassed. Next: deployment decision, then T4.
+- 2026-11-28 (user): "a la skill, las principales tecnologias que uso son nestjs, express siempre con ts, en forntend react, y tambien gin de go , para que tengas en cuenta a ver la idea de la aplicacion es una para portafolio soy estudiante y quiero tener proyectos buenos pero que solucionen problemas reales"
+- 2026-11-28 (user): "si me parece perfecto y mas adelante se puede incluir tienda virtual tambien. dale empieza, la implementacion delegasela a gentle-shell". T4 route: delegated (user request).
