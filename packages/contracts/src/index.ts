@@ -52,3 +52,7 @@ export interface ApiErrorEnvelope {
     readonly details?: readonly string[];
   };
 }
+
+// Focused endpoint contracts, re-exported from the package root.
+export * from './error-codes.js';
+export * from './identity.js';
