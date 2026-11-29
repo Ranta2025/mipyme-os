@@ -14,8 +14,8 @@ Objective: phase 1, Identidad. Branch: feat/phase-1-identity (from feat/phase-0-
 - Assumptions (not asked by the user, changeable): roles are `owner`, `admin`, `cashier`, `warehouse`; block 1 only creates the owner; one business per install, with `business_id` on every table.
 
 ## Tasks
-- B1 (S2-S9) delegated to gentle-shell, in correction (8 verifier blockers): commits 091fa6f, 781b1a1, e2efcfb, 6ea7bd4, b5b459f; API and web writers ran in parallel.
-- B2 (S1) pending: user management, roles and permission guard.
+- B1 (S2-S9) delegated to gentle-shell, done: 091fa6f, 781b1a1, e2efcfb, 6ea7bd4, b5b459f; corrections 5225b69, 68aff92, 81bb9df, fe3bd44, 305b36a, 30fb61d. Verified; native review partial (see Log).
+- B2 (S1) pending: user management, roles and permission guard. First: restore drizzle-kit snapshots (review 1, R3-001) and make the session guard check `is_active`.
 - B3 (S1) pending: branches and audit screen.
 - B4 (S1) pending: backups and restore.
 
@@ -33,4 +33,8 @@ Objective: phase 1, Identidad. Branch: feat/phase-1-identity (from feat/phase-0-
 - 2026-11-29: new advisories from the recheck, left open: under 1500+ concurrent logins on one username, session checks exceed 5 s and 3000 produced some 500s (likely pool connections held while waiting for the throttle lock); 500 logs carry only the error class; a NUL inside a username is stripped and input past 40 characters is ignored at login; an explicit :443 or :80 in Host is refused behind a TLS proxy.
 - 2026-11-29: correction round 2 (V4): commit 30fb61d. The API publishes no host port (the web proxy is the only entry) and an explicitly empty IDENTITY_TRUSTED_PROXY_CIDRS trusts nobody. Parent live check on a fresh default stack: rotating spoofed headers give 429 from the 6th, two simultaneous clients are throttled separately, the owner signs in from another client, a container on another network cannot reach the API, the empty override stays empty. `npm test` 220 API + 108 web: pass. All verifier blockers are closed. A process on the Docker host can still reach container addresses directly (advisory).
 - Next: native review.
+- 2026-11-29: native review of the whole block (88638e6..HEAD) unavailable: lens_context_budget_exceeded; 091fa6f (lockfile churn) and e2efcfb (4535 lines) also exceed it alone. User granted three smaller candidates; all approved and acknowledged: persistence 091fa6f..781b1a1 (review-94b259faba7a6474, reliability), web e2efcfb..6ea7bd4 (review-4cbb87e7d676205c, risk+resilience+reliability), corrections e007ad2..30fb61d (review-3451302a0f8fed52). NOT natively reviewed: 091fa6f and the API module commit e2efcfb (covered by the independent verifier; only its later corrections were reviewed).
+- 2026-11-29: non-blocking review findings, later work. Persistence: no drizzle-kit snapshots under drizzle/meta, so the next `db:generate` would likely recreate existing tables (confirmed by the parent: only `_journal.json`); weak statement-breakpoint test; applyMigrations/CLI behaviour test noted missing in that slice; TRUNCATE gap (fixed later by 0002). Web: focus revalidation can restore the signed-in shell after logout (session-provider.tsx); a 2xx non-JSON body reports unreachable; offline help is hidden when the API is down at boot; `details` shape is not validated. Corrections: the throttle lock holds pool connections through argon2 (same as the flood advisory); explicit default port in Host is refused behind TLS; a non-400 array message is labelled VALIDATION_ERROR; login truncates usernames to 40 characters.
+- 2026-11-29: rule from B2 on: delegate small work-unit commits so each fits the native review budget (slices of 2248 lines passed, 4535 did not).
+- Pending outside the agent: `.env.example` (the user edits it: drop API_PORT, add the IDENTITY_* variables), then commit it.
 
