@@ -89,7 +89,17 @@ describe('AllExceptionsFilter', () => {
     expect(serialized).not.toContain('stack');
     expect(lines[0]!.level).toBe('error');
     expect(lines[0]!.entry['msg']).toBe('http.error');
-    expect(String(lines[0]!.entry['stack'])).toContain('conexión rechazada');
+    // The log says what kind of failure it was, never what it was made of: the
+    // message of a driver error carries the SQL and its parameters (S6).
+    expect(lines[0]!.entry).toMatchObject({
+      code: 'INTERNAL_ERROR',
+      statusCode: 500,
+      errorClass: 'Error',
+    });
+    expect(lines[0]!.entry['stack']).toBeUndefined();
+    expect(lines[0]!.entry['error']).toBeUndefined();
+    expect(JSON.stringify(lines[0]!.entry)).not.toContain('postgres://');
+    expect(JSON.stringify(lines[0]!.entry)).not.toContain('conexión rechazada');
   });
 
   it('keeps the request id from the request context', () => {
@@ -139,7 +149,24 @@ describe('AllExceptionsFilter', () => {
     });
   });
 
-  it('keeps the message of a domain exception as detail, with the stable code and message', () => {
+  it('never copies an exception message into the envelope: it can quote the request (S6)', () => {
+    const { filter, reply, host } = setup();
+
+    // Express wraps a malformed body in a SyntaxError whose message contains the
+    // body verbatim, and Nest rethrows it as a BadRequestException.
+    filter.catch(
+      new BadRequestException(`Unexpected token 'H', "{"password":Hunter2SECRET}" is not valid JSON`),
+      host,
+    );
+
+    expect(reply.status).toBe(400);
+    expect(reply.body).toMatchObject({
+      error: { code: 'BAD_REQUEST', message: 'La solicitud tiene datos inválidos.' },
+    });
+    expect(JSON.stringify(reply.body)).not.toContain('Hunter2');
+  });
+
+  it('keeps the stable code and message of a domain exception, without its text', () => {
     const { filter, reply, host } = setup();
 
     filter.catch(new ConflictException('El turno de caja ya está cerrado'), host);
@@ -149,9 +176,9 @@ describe('AllExceptionsFilter', () => {
       error: {
         code: 'CONFLICT',
         message: 'La operación entra en conflicto con el estado actual.',
-        details: ['El turno de caja ya está cerrado'],
       },
     });
+    expect((reply.body as ApiErrorEnvelope).error.details).toBeUndefined();
   });
 
   it('never throws when the thrown value is not an Error', () => {
@@ -161,6 +188,34 @@ describe('AllExceptionsFilter', () => {
 
     expect(reply.status).toBe(500);
     expect((reply.body as ApiErrorEnvelope).error.code).toBe('INTERNAL_ERROR');
+  });
+
+  it('sends the field errors of a rejected body next to the flat details (S3)', () => {
+    const { filter, reply, host } = setup();
+
+    filter.catch(
+      new ApiErrorException(
+        400,
+        {
+          code: 'VALIDATION_ERROR',
+          message: 'La solicitud tiene datos inválidos.',
+        },
+        ['La contraseña debe tener al menos 8 caracteres.'],
+        [{ field: 'password', message: 'La contraseña debe tener al menos 8 caracteres.' }],
+      ),
+      host,
+    );
+
+    expect(reply.status).toBe(400);
+    expect(reply.body).toMatchObject({
+      error: {
+        code: 'VALIDATION_ERROR',
+        details: ['La contraseña debe tener al menos 8 caracteres.'],
+        fieldErrors: [
+          { field: 'password', message: 'La contraseña debe tener al menos 8 caracteres.' },
+        ],
+      },
+    });
   });
 
   it('keeps the code and the exact message of an explicit api error (identity contract)', () => {

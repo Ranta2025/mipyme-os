@@ -113,3 +113,50 @@ export const IDENTITY_ERROR_MESSAGES = {
   foreignOrigin:
     'No se pudo verificar el origen de la solicitud. Recarga la página e inténtalo de nuevo.',
 } as const;
+
+/**
+ * Messages of a rejected setup or login body (HTTP 400, `VALIDATION_ERROR`).
+ *
+ * The form can show them next to the input without inspecting the text: the API
+ * sends each one in `details` (the flat list it always sent) and again in
+ * `fieldErrors`, and `IDENTITY_VALIDATION_FIELD_BY_MESSAGE` is the one place that
+ * says which input owns which message. The API builds its messages from these
+ * constants, so the two sides cannot disagree on a single character.
+ */
+export const IDENTITY_VALIDATION_MESSAGES = {
+  businessNameRequired: 'El nombre de la empresa es obligatorio.',
+  businessNameTooLong: 'El nombre de la empresa no puede superar los 120 caracteres.',
+  businessNameInvalid: 'El nombre de la empresa contiene caracteres no válidos.',
+  ownerFullNameRequired: 'El nombre del dueño es obligatorio.',
+  ownerFullNameTooLong: 'El nombre del dueño no puede superar los 120 caracteres.',
+  ownerFullNameInvalid: 'El nombre del dueño contiene caracteres no válidos.',
+  usernameRequired: 'El usuario es obligatorio.',
+  usernameLength: 'El usuario debe tener entre 3 y 40 caracteres.',
+  usernameInvalid: 'El usuario solo admite letras, números, punto, guion y guion bajo.',
+  passwordRequired: 'La contraseña es obligatoria.',
+  passwordMinLength: 'La contraseña debe tener al menos 8 caracteres.',
+  passwordTooLong: 'La contraseña no puede superar los 200 caracteres.',
+} as const;
+
+/** Body field a validation message belongs to. */
+export type IdentityField = 'businessName' | 'ownerFullName' | 'username' | 'password';
+
+/**
+ * Every setup and login validation message, mapped to the input that produced
+ * it. A message that is not listed here has no field to be shown next to, so
+ * adding a validation rule means adding its message and this entry.
+ */
+export const IDENTITY_VALIDATION_FIELD_BY_MESSAGE: Readonly<Record<string, IdentityField>> = {
+  [IDENTITY_VALIDATION_MESSAGES.businessNameRequired]: 'businessName',
+  [IDENTITY_VALIDATION_MESSAGES.businessNameTooLong]: 'businessName',
+  [IDENTITY_VALIDATION_MESSAGES.businessNameInvalid]: 'businessName',
+  [IDENTITY_VALIDATION_MESSAGES.ownerFullNameRequired]: 'ownerFullName',
+  [IDENTITY_VALIDATION_MESSAGES.ownerFullNameTooLong]: 'ownerFullName',
+  [IDENTITY_VALIDATION_MESSAGES.ownerFullNameInvalid]: 'ownerFullName',
+  [IDENTITY_VALIDATION_MESSAGES.usernameRequired]: 'username',
+  [IDENTITY_VALIDATION_MESSAGES.usernameLength]: 'username',
+  [IDENTITY_VALIDATION_MESSAGES.usernameInvalid]: 'username',
+  [IDENTITY_VALIDATION_MESSAGES.passwordRequired]: 'password',
+  [IDENTITY_VALIDATION_MESSAGES.passwordMinLength]: 'password',
+  [IDENTITY_VALIDATION_MESSAGES.passwordTooLong]: 'password',
+};

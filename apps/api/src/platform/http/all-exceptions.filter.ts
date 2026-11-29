@@ -1,20 +1,18 @@
 import { Catch, HttpException } from '@nestjs/common';
 import type { ArgumentsHost, ExceptionFilter } from '@nestjs/common';
+import type { FieldError } from '@mipyme-os/contracts';
 import type { HttpAdapterHost } from '@nestjs/core';
 import {
   buildErrorEnvelope,
   describeStatus,
   internalError,
-  type ErrorDetail,
   VALIDATION_ERROR,
+  type ErrorDetail,
 } from './error-envelope';
 import { ApiErrorException } from './api-error.exception';
 import type { JsonLoggerService } from '../logging/json-logger.service';
 import { currentRequestId } from '../logging/request-context';
 import { REQUEST_ID_HEADER, resolveRequestId } from '../logging/request-logging.middleware';
-
-/** What Nest's own router throws for an unmatched route, in English. */
-const FRAMEWORK_ROUTE_MESSAGE = /^Cannot (?:GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) /;
 
 interface RequestLike {
   readonly method: string;
@@ -26,8 +24,9 @@ interface DescribedException {
   readonly status: number;
   readonly detail: ErrorDetail;
   readonly details?: readonly string[];
-  readonly stack?: string;
-  readonly thrown?: string;
+  readonly fieldErrors?: readonly FieldError[];
+  /** Class of the thrown value, the only thing about it that is safe to log. */
+  readonly errorClass: string;
 }
 
 /** The messages of a rejected payload, when the thrown exception carries them. */
@@ -42,23 +41,21 @@ function validationDetails(payload: string | object): readonly string[] | undefi
 }
 
 /**
- * The exception's own message, unless it is framework text: Nest's router and
- * the default exceptions already produce English strings that must not reach a
- * Spanish UI, and the stable envelope message covers them.
+ * Only the class of an exception is safe to log (S6).
+ *
+ * A framework or driver message can quote the request itself: Express's body
+ * parser puts the malformed JSON — password included — inside its `SyntaxError`,
+ * and the drizzle adapter wraps the SQL and its parameters, so the password hash
+ * or the session token hash of a failed statement travels in
+ * `Failed query: … params: …`. The envelope code, the status and the request id
+ * are what an operator needs to find the line; the class says what kind of
+ * failure it was, and none of the three can carry a secret.
  */
-function customDetail(payload: string | object, status: number): string | undefined {
-  if (typeof payload === 'string') {
-    return payload.trim() === '' ? undefined : payload;
+function errorClassOf(exception: unknown): string {
+  if (exception instanceof Error) {
+    return exception.constructor.name || exception.name || 'Error';
   }
-  const message = (payload as { message?: unknown }).message;
-  if (typeof message !== 'string' || message.trim() === '') {
-    return undefined;
-  }
-  const statusText = (payload as { error?: unknown }).error;
-  if (statusText === message || FRAMEWORK_ROUTE_MESSAGE.test(message)) {
-    return undefined;
-  }
-  return describeStatus(status).message === message ? undefined : message;
+  return exception === null ? 'null' : typeof exception;
 }
 
 export function describeException(exception: unknown): DescribedException {
@@ -69,32 +66,28 @@ export function describeException(exception: unknown): DescribedException {
       status: exception.getStatus(),
       detail: exception.detail,
       ...(exception.errorDetails !== undefined ? { details: exception.errorDetails } : {}),
-      thrown: exception.detail.message,
+      ...(exception.fieldErrors !== undefined ? { fieldErrors: exception.fieldErrors } : {}),
+      errorClass: errorClassOf(exception),
     };
   }
 
   if (exception instanceof HttpException) {
     const status = exception.getStatus();
-    const payload = exception.getResponse();
-    const details = validationDetails(payload);
-    if (status === 400 && details !== undefined) {
-      return { status, detail: VALIDATION_ERROR, details, thrown: details.join('; ') };
-    }
-    const detail = customDetail(payload, status);
+    // The messages of a rejected payload are our own Spanish validation text,
+    // built from constants and field names, never from the body. Every other
+    // exception message is dropped: it can quote the request (a malformed JSON
+    // body appears verbatim in the parser's message), so it never reaches the
+    // answer nor a log line (S6).
+    const details = validationDetails(exception.getResponse());
     return {
       status,
-      detail: describeStatus(status),
-      ...(detail !== undefined ? { details: [detail], thrown: detail } : {}),
+      detail: details !== undefined ? VALIDATION_ERROR : describeStatus(status),
+      ...(details !== undefined ? { details } : {}),
+      errorClass: errorClassOf(exception),
     };
   }
 
-  return {
-    status: 500,
-    detail: internalError(),
-    ...(exception instanceof Error
-      ? { stack: exception.stack, thrown: `${exception.name}: ${exception.message}` }
-      : { thrown: typeof exception === 'string' ? exception : 'valor no reconocido' }),
-  };
+  return { status: 500, detail: internalError(), errorClass: errorClassOf(exception) };
 }
 
 /**
@@ -123,6 +116,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
       message: described.detail.message,
       requestId,
       ...(described.details !== undefined ? { details: described.details } : {}),
+      ...(described.fieldErrors !== undefined ? { fieldErrors: described.fieldErrors } : {}),
     });
 
     this.logger.record(described.status >= 500 ? 'error' : 'warn', 'http.error', {
@@ -131,8 +125,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
       path: request.url,
       statusCode: described.status,
       code: described.detail.code,
-      ...(described.thrown !== undefined ? { error: described.thrown } : {}),
-      ...(described.stack !== undefined ? { stack: described.stack } : {}),
+      errorClass: described.errorClass,
     });
 
     this.adapterHost.httpAdapter.reply(response, envelope, described.status);

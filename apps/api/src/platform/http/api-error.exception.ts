@@ -1,4 +1,5 @@
 import { HttpException } from '@nestjs/common';
+import type { FieldError } from '@mipyme-os/contracts';
 import type { ErrorDetail } from './error-envelope';
 
 /**
@@ -10,12 +11,16 @@ import type { ErrorDetail } from './error-envelope';
  * 409 for a second setup must say the setup is already done. The code and the
  * message come from `@mipyme-os/contracts`, so the client and the API cannot
  * drift.
+ *
+ * A rejected body adds `fieldErrors` next to the same messages in `details`, so
+ * the screen can place each one beside its input without parsing text.
  */
 export class ApiErrorException extends HttpException {
   constructor(
     status: number,
     readonly detail: ErrorDetail,
     readonly errorDetails?: readonly string[],
+    readonly fieldErrors?: readonly FieldError[],
   ) {
     super(detail.message, status);
   }

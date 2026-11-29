@@ -39,6 +39,18 @@ export interface HealthResponse {
   };
 }
 
+/**
+ * One rejected field of a request body: the screen shows `message` next to the
+ * input the name points at, instead of collecting every message at the top of
+ * the form.
+ */
+export interface FieldError {
+  /** Name of the body field, as the request sends it (`password`, `username`, …). */
+  readonly field: string;
+  /** Spanish message for that field, the same text `details` carries. */
+  readonly message: string;
+}
+
 /** Stable error envelope returned by every failing request. */
 export interface ApiErrorEnvelope {
   readonly error: {
@@ -50,6 +62,11 @@ export interface ApiErrorEnvelope {
     readonly requestId: string;
     /** Diagnostic detail (for example the invalid fields of a rejected body). */
     readonly details?: readonly string[];
+    /**
+     * The same messages as `details`, each paired with the field it belongs to.
+     * Optional and additive: `details` stays the flat list older clients read.
+     */
+    readonly fieldErrors?: readonly FieldError[];
   };
 }
 

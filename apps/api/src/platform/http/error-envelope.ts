@@ -1,4 +1,4 @@
-import type { ApiErrorEnvelope } from '@mipyme-os/contracts';
+import type { ApiErrorEnvelope, FieldError } from '@mipyme-os/contracts';
 
 /**
  * Stable error envelope.
@@ -57,16 +57,20 @@ export interface EnvelopeInput {
   readonly message: string;
   readonly requestId: string;
   readonly details?: readonly string[];
+  readonly fieldErrors?: readonly FieldError[];
 }
 
 export function buildErrorEnvelope(input: EnvelopeInput): ApiErrorEnvelope {
   const details = input.details !== undefined && input.details.length > 0 ? input.details : undefined;
+  const fieldErrors =
+    input.fieldErrors !== undefined && input.fieldErrors.length > 0 ? input.fieldErrors : undefined;
   return {
     error: {
       code: input.code,
       message: input.message,
       requestId: input.requestId,
       ...(details !== undefined ? { details } : {}),
+      ...(fieldErrors !== undefined ? { fieldErrors } : {}),
     },
   };
 }
