@@ -2,6 +2,7 @@ node_modules/
 dist/
 coverage/
 package-lock.json
+apps/api/drizzle/
 odd/
 docs/
 .atl/
