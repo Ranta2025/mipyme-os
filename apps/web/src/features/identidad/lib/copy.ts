@@ -37,3 +37,19 @@ export const ROLE_LABELS: Readonly<Record<UserRole, string>> = {
   cashier: 'Cajero',
   warehouse: 'Almacenero',
 };
+
+/** Shown instead of a screen the signed-in role may not open (S17). */
+export const NO_PERMISSION_TITLE = 'No tienes permiso';
+
+export const NO_PERMISSION_BODY =
+  'Tu rol no puede abrir esta pantalla. Si crees que es un error, pídele al propietario de la empresa que revise tu rol.';
+
+/** User list states. */
+export const USERS_LOADING_MESSAGE = 'Cargando usuarios…';
+
+export const USERS_EMPTY_MESSAGE = 'Todavía no hay otros usuarios en esta empresa.';
+
+/** Active state of one user row. */
+export const USER_ACTIVE_LABEL = 'Activo';
+
+export const USER_INACTIVE_LABEL = 'Inactivo';

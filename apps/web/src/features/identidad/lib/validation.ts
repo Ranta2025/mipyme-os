@@ -1,3 +1,8 @@
+import {
+  IDENTITY_VALIDATION_MESSAGES,
+  type AssignableUserRole,
+} from '@mipyme-os/contracts';
+
 /**
  * Client-side shape validation of the identity forms.
  *
@@ -61,4 +66,94 @@ export function validateLogin(values: LoginValues): FieldErrors<LoginValues> {
     errors.password = LOGIN_FIELD_MESSAGES.password;
   }
   return errors;
+}
+
+/**
+ * User-management and own-password forms (S10, S14, S17).
+ *
+ * These reuse the contract messages the API answers with, so the message next
+ * to a field cannot differ from the one a rejected payload would bring.
+ */
+export interface CreateUserValues {
+  readonly fullName: string;
+  readonly username: string;
+  /** Empty until the manager chooses one; the page offers the allowed roles. */
+  readonly role: string;
+  readonly password: string;
+}
+
+export interface EditUserValues {
+  readonly fullName: string;
+  readonly role: string;
+}
+
+export interface OwnPasswordValues {
+  readonly currentPassword: string;
+  readonly newPassword: string;
+}
+
+/** Whether `value` is one of the roles `roles`, narrowing it for a request body. */
+export function isAssignableRole(
+  value: string,
+  roles: readonly AssignableUserRole[],
+): value is AssignableUserRole {
+  return (roles as readonly string[]).includes(value);
+}
+
+function roleError(value: string, roles: readonly AssignableUserRole[]): string | undefined {
+  if (value.trim() === '') {
+    return IDENTITY_VALIDATION_MESSAGES.roleRequired;
+  }
+  return isAssignableRole(value, roles) ? undefined : IDENTITY_VALIDATION_MESSAGES.roleNotAssignable;
+}
+
+export function validateCreateUser(
+  values: CreateUserValues,
+  roles: readonly AssignableUserRole[],
+): FieldErrors<CreateUserValues> {
+  const errors: FieldErrors<CreateUserValues> = {};
+  if (isBlank(values.fullName)) {
+    errors.fullName = IDENTITY_VALIDATION_MESSAGES.fullNameRequired;
+  }
+  if (isBlank(values.username)) {
+    errors.username = IDENTITY_VALIDATION_MESSAGES.usernameRequired;
+  }
+  const role = roleError(values.role, roles);
+  if (role !== undefined) {
+    errors.role = role;
+  }
+  if (isBlank(values.password)) {
+    errors.password = IDENTITY_VALIDATION_MESSAGES.passwordRequired;
+  }
+  return errors;
+}
+
+export function validateEditUser(
+  values: EditUserValues,
+  roles: readonly AssignableUserRole[],
+): FieldErrors<EditUserValues> {
+  const errors: FieldErrors<EditUserValues> = {};
+  if (isBlank(values.fullName)) {
+    errors.fullName = IDENTITY_VALIDATION_MESSAGES.fullNameRequired;
+  }
+  const role = roleError(values.role, roles);
+  if (role !== undefined) {
+    errors.role = role;
+  }
+  return errors;
+}
+
+export function validateOwnPassword(values: OwnPasswordValues): FieldErrors<OwnPasswordValues> {
+  const errors: FieldErrors<OwnPasswordValues> = {};
+  if (isBlank(values.currentPassword)) {
+    errors.currentPassword = IDENTITY_VALIDATION_MESSAGES.currentPasswordRequired;
+  }
+  if (isBlank(values.newPassword)) {
+    errors.newPassword = IDENTITY_VALIDATION_MESSAGES.newPasswordRequired;
+  }
+  return errors;
+}
+
+export function validateResetPassword(password: string): string | undefined {
+  return isBlank(password) ? IDENTITY_VALIDATION_MESSAGES.passwordRequired : undefined;
 }

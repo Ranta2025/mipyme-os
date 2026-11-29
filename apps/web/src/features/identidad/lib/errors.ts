@@ -115,3 +115,40 @@ export function splitServerFieldErrors(failure: ApiFailure): ServerFieldErrors {
 
   return { fields, others };
 }
+
+/**
+ * Spanish message for a failed user-management or own-password call (S10-S15).
+ *
+ * The envelope already carries the contract wording (taken username, forbidden,
+ * owner immutable, wrong current password…), so it is shown as it is; only the
+ * two cases the API cannot answer are replaced: an unreachable API and a body
+ * the panel cannot use.
+ */
+export function managementErrorMessage(failure: ApiFailure): string {
+  if (failure.kind === 'unreachable') {
+    return UNREACHABLE_MESSAGE;
+  }
+  if (failure.kind === 'unexpected') {
+    return UNEXPECTED_MESSAGE;
+  }
+  if (failure.code === IDENTITY_ERROR_CODES.throttled) {
+    return THROTTLED_MESSAGE;
+  }
+  return failure.message.trim() === '' ? UNEXPECTED_MESSAGE : failure.message;
+}
+
+/**
+ * Field errors of a user-management call, with the one code that names its
+ * field but may arrive without `details`: a taken username is a 409, and S21
+ * wants it next to the username input.
+ */
+export function managementFieldErrors(failure: ApiFailure): ServerFieldErrors {
+  const split = splitServerFieldErrors(failure);
+  if (failure.kind === 'http' && failure.code === IDENTITY_ERROR_CODES.usernameTaken) {
+    return {
+      fields: { ...split.fields, username: split.fields.username ?? IDENTITY_ERROR_MESSAGES.usernameTaken },
+      others: split.others,
+    };
+  }
+  return split;
+}
