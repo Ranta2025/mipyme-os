@@ -1,8 +1,24 @@
 import { UnauthorizedException } from '@nestjs/common';
 import type { HttpException } from '@nestjs/common';
-import { IDENTITY_ERROR_CODES, IDENTITY_ERROR_MESSAGES } from '@mipyme-os/contracts';
+import {
+  IDENTITY_ERROR_CODES,
+  IDENTITY_ERROR_MESSAGES,
+  IDENTITY_VALIDATION_MESSAGES,
+  type FieldError,
+  type IdentityField,
+} from '@mipyme-os/contracts';
 import { ApiErrorException } from '../../../platform/http/api-error.exception';
-import { describeStatus } from '../../../platform/http/error-envelope';
+import { VALIDATION_ERROR, describeStatus } from '../../../platform/http/error-envelope';
+import {
+  ForbiddenError,
+  OwnPasswordViaManagerError,
+  OwnerImmutableError,
+  RoleNotAssignableError,
+  SelfManagementError,
+  UnauthenticatedError,
+  UserNotFoundError,
+  UsernameAlreadyTakenError,
+} from '../domain/identity-errors';
 
 /**
  * Identity failures in their HTTP shape (S3, S5).
@@ -39,4 +55,126 @@ export function unauthenticated(): HttpException {
 
 export function throttled(): ApiErrorException {
   return new ApiErrorException(429, describeStatus(429));
+}
+
+/** 403 of the S11 matrix: signed in, but the role does not carry the capability. */
+export function forbidden(): ApiErrorException {
+  return new ApiErrorException(403, {
+    code: IDENTITY_ERROR_CODES.forbidden,
+    message: IDENTITY_ERROR_MESSAGES.forbidden,
+  });
+}
+
+/** 403: the owner is only reachable for its own name and password (S11). */
+export function ownerImmutable(): ApiErrorException {
+  return new ApiErrorException(403, {
+    code: IDENTITY_ERROR_CODES.forbidden,
+    message: IDENTITY_ERROR_MESSAGES.ownerImmutable,
+  });
+}
+
+/** 403: nobody changes its own role or deactivates itself (S11). */
+export function selfManagement(): ApiErrorException {
+  return new ApiErrorException(403, {
+    code: IDENTITY_ERROR_CODES.forbidden,
+    message: IDENTITY_ERROR_MESSAGES.selfManagement,
+  });
+}
+
+/** 403: the own password has its own action (S21). */
+export function ownPasswordViaManager(): ApiErrorException {
+  return new ApiErrorException(403, {
+    code: IDENTITY_ERROR_CODES.forbidden,
+    message: IDENTITY_ERROR_MESSAGES.ownPasswordViaManager,
+  });
+}
+
+/** 404: no such user inside the session's business (S12). */
+export function userNotFound(): ApiErrorException {
+  return new ApiErrorException(404, {
+    code: IDENTITY_ERROR_CODES.notFound,
+    message: IDENTITY_ERROR_MESSAGES.userNotFound,
+  });
+}
+
+/** 409 next to the username field: taken ignoring case, also after deactivation (S21). */
+export function usernameTaken(): ApiErrorException {
+  return fieldError(
+    409,
+    IDENTITY_ERROR_CODES.usernameTaken,
+    IDENTITY_ERROR_MESSAGES.usernameTaken,
+    'username',
+  );
+}
+
+/** 400: the requested role is not assignable (`owner`, S11). */
+export function roleNotAssignable(): ApiErrorException {
+  return fieldError(
+    400,
+    IDENTITY_ERROR_CODES.validation,
+    IDENTITY_VALIDATION_MESSAGES.roleNotAssignable,
+    'role',
+  );
+}
+
+/** 400 next to the current-password input: the proof did not match (S14). */
+export function currentPasswordWrong(): ApiErrorException {
+  return fieldError(
+    400,
+    IDENTITY_ERROR_CODES.validation,
+    IDENTITY_ERROR_MESSAGES.currentPasswordWrong,
+    'currentPassword',
+  );
+}
+
+/**
+ * A rejected body with one message, sent both as the flat `details` list it
+ * always was and as `fieldErrors`, so the screen places it next to its input.
+ */
+export function invalidField(field: IdentityField, message: string): ApiErrorException {
+  return new ApiErrorException(400, VALIDATION_ERROR, [message], [{ field, message }]);
+}
+
+function fieldError(
+  status: number,
+  code: string,
+  message: string,
+  field: IdentityField,
+): ApiErrorException {
+  const fieldErrors: readonly FieldError[] = [{ field, message }];
+  return new ApiErrorException(status, { code, message }, [message], fieldErrors);
+}
+
+/**
+ * Maps the domain failures of user management to their HTTP answers.
+ *
+ * A failure that is not one of these is a bug and travels untouched, so the
+ * global filter turns it into the 500 envelope without leaking a password (S15).
+ */
+export function throwUserManagementError(error: unknown): never {
+  if (error instanceof ForbiddenError) {
+    throw forbidden();
+  }
+  if (error instanceof OwnerImmutableError) {
+    throw ownerImmutable();
+  }
+  if (error instanceof SelfManagementError) {
+    throw selfManagement();
+  }
+  if (error instanceof OwnPasswordViaManagerError) {
+    throw ownPasswordViaManager();
+  }
+  if (error instanceof UserNotFoundError) {
+    throw userNotFound();
+  }
+  if (error instanceof UsernameAlreadyTakenError) {
+    throw usernameTaken();
+  }
+  if (error instanceof RoleNotAssignableError) {
+    throw roleNotAssignable();
+  }
+  if (error instanceof UnauthenticatedError) {
+    throw unauthenticated();
+  }
+  throw error;
 }

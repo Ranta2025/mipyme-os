@@ -8,7 +8,14 @@ import { describe, expect, it } from 'vitest';
 import { ApiErrorException } from '../../../platform/http/api-error.exception';
 import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '../domain/password';
 import { USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH } from '../domain/username';
-import { parseLoginRequest, parseSetupRequest } from './identity.dto';
+import {
+  parseChangeOwnPasswordRequest,
+  parseCreateUserRequest,
+  parseLoginRequest,
+  parseResetUserPasswordRequest,
+  parseSetupRequest,
+  parseUpdateUserRequest,
+} from './identity.dto';
 
 interface Rejected {
   readonly details: readonly string[];
@@ -197,5 +204,124 @@ describe('validation messages of the contract (S2, S3)', () => {
       },
     };
     expect(envelope.error.fieldErrors).toEqual([]);
+  });
+});
+
+describe('user management bodies (S10, S11, S15, S21)', () => {
+  it('accepts a create body, normalizing the username and keeping the password as typed', () => {
+    expect(
+      parseCreateUserRequest({
+        fullName: ' Carla Nueva ',
+        username: ' CARLA ',
+        role: 'cashier',
+        password: ' frase segura 123 ',
+      }),
+    ).toEqual({
+      fullName: 'Carla Nueva',
+      username: 'carla',
+      role: 'cashier',
+      password: ' frase segura 123 ',
+    });
+  });
+
+  it('rejects the owner role on create and an unknown role on both bodies (S11)', () => {
+    const created = rejected(() =>
+      parseCreateUserRequest({
+        fullName: 'Otra',
+        username: 'otra',
+        role: 'owner',
+        password: 'frase segura 123',
+      }),
+    );
+    expect(created.details).toEqual([IDENTITY_VALIDATION_MESSAGES.roleNotAssignable]);
+    expect(created.fieldErrors).toEqual([
+      { field: 'role', message: IDENTITY_VALIDATION_MESSAGES.roleNotAssignable },
+    ]);
+
+    for (const role of ['root', '']) {
+      const expected =
+        role === ''
+          ? IDENTITY_VALIDATION_MESSAGES.roleRequired
+          : IDENTITY_VALIDATION_MESSAGES.roleInvalid;
+      expect(
+        details(() =>
+          parseUpdateUserRequest({ fullName: 'Otra', role }),
+        ),
+      ).toEqual([expected]);
+    }
+  });
+
+  it('accepts the owner role in an edit body, because the owner sends its unchanged row', () => {
+    expect(parseUpdateUserRequest({ fullName: 'Ana', role: 'owner' })).toEqual({
+      fullName: 'Ana',
+      role: 'owner',
+    });
+  });
+
+  it('validates the full name, the username and the initial password of a create', () => {
+    expect(
+      details(() =>
+        parseCreateUserRequest({ fullName: '', username: 'a', role: 'cashier', password: 'corta' }),
+      ),
+    ).toEqual([
+      IDENTITY_VALIDATION_MESSAGES.fullNameRequired,
+      IDENTITY_VALIDATION_MESSAGES.usernameLength,
+      IDENTITY_VALIDATION_MESSAGES.passwordMinLength,
+    ]);
+    expect(
+      details(() =>
+        parseCreateUserRequest({
+          fullName: 'a'.repeat(121),
+          username: 'ana',
+          role: 'cashier',
+          password: 'frase segura 123',
+        }),
+      ),
+    ).toEqual([IDENTITY_VALIDATION_MESSAGES.fullNameTooLong]);
+    expect(
+      details(() =>
+        parseCreateUserRequest({
+          fullName: 'Ana\u0000',
+          username: 'ana',
+          role: 'cashier',
+          password: 'frase segura 123',
+        }),
+      ),
+    ).toEqual([IDENTITY_VALIDATION_MESSAGES.fullNameInvalid]);
+  });
+
+  it('validates a manager password reset with the same policy as setup (S15)', () => {
+    expect(parseResetUserPasswordRequest({ password: 'frase segura 123' })).toEqual({
+      password: 'frase segura 123',
+    });
+    expect(details(() => parseResetUserPasswordRequest({ password: 'corta' }))).toEqual([
+      IDENTITY_VALIDATION_MESSAGES.passwordMinLength,
+    ]);
+  });
+
+  it('requires the current password and a valid new one for the own change (S14)', () => {
+    expect(
+      parseChangeOwnPasswordRequest({
+        currentPassword: 'vieja',
+        newPassword: 'frase nueva 456',
+      }),
+    ).toEqual({ currentPassword: 'vieja', newPassword: 'frase nueva 456' });
+
+    const empty = rejected(() =>
+      parseChangeOwnPasswordRequest({ currentPassword: '', newPassword: '' }),
+    );
+    expect(empty.details).toEqual([
+      IDENTITY_VALIDATION_MESSAGES.currentPasswordRequired,
+      IDENTITY_VALIDATION_MESSAGES.newPasswordRequired,
+    ]);
+    expect(empty.fieldErrors).toEqual([
+      { field: 'currentPassword', message: IDENTITY_VALIDATION_MESSAGES.currentPasswordRequired },
+      { field: 'newPassword', message: IDENTITY_VALIDATION_MESSAGES.newPasswordRequired },
+    ]);
+    expect(
+      details(() =>
+        parseChangeOwnPasswordRequest({ currentPassword: 'x', newPassword: 'a'.repeat(201) }),
+      ),
+    ).toEqual([IDENTITY_VALIDATION_MESSAGES.newPasswordTooLong]);
   });
 });

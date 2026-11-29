@@ -1,13 +1,23 @@
 import {
   IDENTITY_VALIDATION_MESSAGES,
+  type ChangeOwnPasswordRequest,
+  type CreateUserRequest,
   type FieldError,
   type IdentityField,
   type LoginRequest,
+  type ResetUserPasswordRequest,
   type SetupRequest,
+  type UpdateUserRequest,
+  type UserRole,
 } from '@mipyme-os/contracts';
 import { ApiErrorException } from '../../../platform/http/api-error.exception';
 import { VALIDATION_ERROR } from '../../../platform/http/error-envelope';
-import { passwordValidationIssues } from '../domain/password';
+import {
+  PASSWORD_MAX_LENGTH,
+  PASSWORD_MIN_LENGTH,
+  passwordValidationIssues,
+} from '../domain/password';
+import { IDENTITY_ROLES, isAssignableRole } from '../domain/permissions';
 import { usernameForLogin, usernameValidationIssues } from '../domain/username';
 
 /**
@@ -25,6 +35,7 @@ import { usernameForLogin, usernameValidationIssues } from '../domain/username';
  */
 const BUSINESS_NAME_MAX_LENGTH = 120;
 const OWNER_FULL_NAME_MAX_LENGTH = 120;
+const FULL_NAME_MAX_LENGTH = 120;
 
 /**
  * Control characters, NUL first: PostgreSQL's `text` cannot store `\u0000` and
@@ -121,4 +132,105 @@ export function parseLoginRequest(body: unknown): LoginRequest {
   // no longer satisfies it must still be accepted, and the answer for a wrong
   // one is the same 401 as always (S3).
   return { username, password };
+}
+
+function fullNameIssues(value: string): readonly string[] {
+  if (value === '') {
+    return [IDENTITY_VALIDATION_MESSAGES.fullNameRequired];
+  }
+  if (value.length > FULL_NAME_MAX_LENGTH) {
+    return [IDENTITY_VALIDATION_MESSAGES.fullNameTooLong];
+  }
+  if (CONTROL_CHARACTERS.test(value)) {
+    return [IDENTITY_VALIDATION_MESSAGES.fullNameInvalid];
+  }
+  return [];
+}
+
+/** The role of a create body: `owner` is setup-only (S11). */
+function createdRoleIssues(value: string): readonly string[] {
+  if (value === '') {
+    return [IDENTITY_VALIDATION_MESSAGES.roleRequired];
+  }
+  if (!(IDENTITY_ROLES as readonly string[]).includes(value)) {
+    return [IDENTITY_VALIDATION_MESSAGES.roleInvalid];
+  }
+  if (!isAssignableRole(value)) {
+    return [IDENTITY_VALIDATION_MESSAGES.roleNotAssignable];
+  }
+  return [];
+}
+
+/** The role of an edit body: `owner` is accepted only as the unchanged own row. */
+function editedRoleIssues(value: string): readonly string[] {
+  if (value === '') {
+    return [IDENTITY_VALIDATION_MESSAGES.roleRequired];
+  }
+  if (!(IDENTITY_ROLES as readonly string[]).includes(value)) {
+    return [IDENTITY_VALIDATION_MESSAGES.roleInvalid];
+  }
+  return [];
+}
+
+/** Body of `POST /users`: full name, username, role and initial password (S10, S15). */
+export function parseCreateUserRequest(body: unknown): CreateUserRequest {
+  const fullName = field(body, 'fullName').trim();
+  const username = field(body, 'username').trim();
+  const role = field(body, 'role').trim();
+  const password = field(body, 'password');
+
+  const issues: FieldIssue[] = [];
+  issues.push(...ofField('fullName', fullNameIssues(fullName)));
+  issues.push(...ofField('username', usernameValidationIssues(username)));
+  issues.push(...ofField('role', createdRoleIssues(role)));
+  issues.push(...ofField('password', passwordValidationIssues(password)));
+  reject(issues);
+
+  return {
+    fullName,
+    username: usernameForLogin(username),
+    role: role as UserRole,
+    password,
+  };
+}
+
+/** Body of `PATCH /users/:id`: full name and role, both required (S10). */
+export function parseUpdateUserRequest(body: unknown): UpdateUserRequest {
+  const fullName = field(body, 'fullName').trim();
+  const role = field(body, 'role').trim();
+
+  const issues: FieldIssue[] = [];
+  issues.push(...ofField('fullName', fullNameIssues(fullName)));
+  issues.push(...ofField('role', editedRoleIssues(role)));
+  reject(issues);
+
+  return { fullName, role: role as UserRole };
+}
+
+/** Body of `POST /users/:id/password`: only the new password (S15). */
+export function parseResetUserPasswordRequest(body: unknown): ResetUserPasswordRequest {
+  const password = field(body, 'password');
+  reject(ofField('password', passwordValidationIssues(password)));
+  return { password };
+}
+
+/** Body of `POST /auth/password`: current and new password (S14). */
+export function parseChangeOwnPasswordRequest(body: unknown): ChangeOwnPasswordRequest {
+  const currentPassword = field(body, 'currentPassword');
+  const newPassword = field(body, 'newPassword');
+
+  const issues: FieldIssue[] = [];
+  if (currentPassword === '') {
+    issues.push(...ofField('currentPassword', [IDENTITY_VALIDATION_MESSAGES.currentPasswordRequired]));
+  }
+  if (newPassword.trim() === '') {
+    issues.push(...ofField('newPassword', [IDENTITY_VALIDATION_MESSAGES.newPasswordRequired]));
+  } else if (newPassword.length < PASSWORD_MIN_LENGTH) {
+    issues.push(...ofField('newPassword', [IDENTITY_VALIDATION_MESSAGES.newPasswordMinLength]));
+  } else if (newPassword.length > PASSWORD_MAX_LENGTH) {
+    issues.push(...ofField('newPassword', [IDENTITY_VALIDATION_MESSAGES.newPasswordTooLong]));
+  }
+  reject(issues);
+
+  return { currentPassword, newPassword };
 }
