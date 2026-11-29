@@ -159,11 +159,14 @@ build; en producción ese es el único ajuste de red del panel.
 | `IDENTITY_SESSION_IDLE_TTL_SECONDS` | no | `1800` | Entero entre 60 y 31536000 y nunca mayor que el absoluto: sin peticiones la sesión vence (30 min). |
 | `IDENTITY_LOGIN_MAX_FAILURES` | no | `5` | Entero entre 1 y 100: ingresos fallidos por usuario o por dirección antes del `429`. |
 | `IDENTITY_LOGIN_THROTTLE_WINDOW_SECONDS` | no | `900` | Entero entre 1 y 86400: ventana en la que se cuentan esos fallos (15 min). |
+| `IDENTITY_TRUSTED_PROXY_CIDRS` | no | — (ninguno) | Lista de CIDR separada por comas cuyos pares son proxies de confianza (`X-Real-IP`); vacío no confía en ninguno y cada cliente cuenta por su dirección de conexión. |
 
-Las seis `IDENTITY_*` son opcionales y sus valores por defecto son también los del
+Las siete `IDENTITY_*` son opcionales y sus valores por defecto son también los del
 ejemplo: `IDENTITY_SESSION_COOKIE_NAME=mipyme_session`, `IDENTITY_SESSION_COOKIE_SECURE=auto`,
 `IDENTITY_SESSION_ABSOLUTE_TTL_SECONDS=43200`, `IDENTITY_SESSION_IDLE_TTL_SECONDS=1800`,
-`IDENTITY_LOGIN_MAX_FAILURES=5`, `IDENTITY_LOGIN_THROTTLE_WINDOW_SECONDS=900`. No hace
+`IDENTITY_LOGIN_MAX_FAILURES=5`, `IDENTITY_LOGIN_THROTTLE_WINDOW_SECONDS=900`,
+`IDENTITY_TRUSTED_PROXY_CIDRS=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16` (este último solo en
+`compose.yaml`; fuera de Compose el valor por defecto es no confiar en ningún proxy). No hace
 falta escribirlas en `.env`; solo para cambiarlas.
 
 Si falta o está mal una variable, el arranque falla con una línea JSON en `stderr`

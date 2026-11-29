@@ -56,14 +56,28 @@ sesión y adjunta `{ sessionId, userId, businessId }` a la petición; ningún DT
 Se descartó la alternativa de marcar lo privado (`@RequireSession()`): un endpoint
 nuevo nacería público por olvido.
 
-## CSRF por origen, comparando el host (S5)
+## CSRF por origen, comparando host y puerto (S5)
 
-Una petición que cambia estado (`POST`, `PUT`, `PATCH`, `DELETE`) con `Origin` de otro
-host se rechaza con `403 FORBIDDEN` y el mensaje del contrato. Se compara **solo el
-host**, no el puerto: nginx reenvía `Host` con `$host`, que pierde el puerto, y comparar
-puertos rechazaría todas las peticiones reales del stack entregado. Una página en otro
-puerto del mismo host no es un atacante de otro sitio, y `SameSite=Lax` ya impide que la
-cookie viaje desde otro sitio.
+Una petición que cambia estado (`POST`, `PUT`, `PATCH`, `DELETE`) cuyo `Origin` no es el
+origen al que se dirigió la petición se rechaza con `403 FORBIDDEN` y el mensaje del
+contrato. Se comparan **host y puerto**: el puerto es parte del origen, y una página
+servida desde otro puerto de la misma máquina sí puede ser una página ajena
+(`Origin: http://127.0.0.1:1` contra un servidor en `127.0.0.1:8180`). Comparar solo el
+host dejaba pasar exactamente ese caso.
+
+El **esquema no se compara, a propósito**: el panel se publica por HTTPS en una demo en
+línea y el proxy que termina el TLS reenvía HTTP plano a la API, así que la API ve `http`
+detrás de un `Origin` `https`. Comparar el esquema rechazaría toda la demo. Lo que
+identifica al par que importa es host y puerto; `SameSite=Lax` ya impide que la cookie
+viaje desde otro sitio.
+
+Que el puerto coincida depende de que el proxy reenvíe el `Host` que recibió: nginx usa
+`proxy_set_header Host $http_host` (no `$host`, que borra el puerto) y el proxy de Vite
+en desarrollo conserva el `Host` (`changeOrigin: false`), así que el puerto publicado
+sobrevive al proxy. Un proxy que borre el puerto provoca un `403` en todas las
+peticiones, que es la dirección segura de fallar. Descartada la lista de orígenes
+permitidos en el entorno: habría que mantenerla sincronizada con cada IP de la LAN y un
+valor mal puesto abre o cierra la API entera.
 
 Una petición **sin `Origin`** se deja pasar: los navegadores lo envían en todos los
 métodos que cambian estado, así que su ausencia significa un cliente que no es un
@@ -87,6 +101,13 @@ Los nombres de usuario son únicos **ignorando mayúsculas** con índice sobre
 `lower(username)`; se guarda el nombre como se escribió para no cambiar lo que ve la
 persona. El ingreso compara contra el mismo índice.
 
+El nombre de usuario está acotado: entre 3 y 40 caracteres, y sin caracteres de control
+(un `\u0000` no se puede guardar en `text` y hacía fallar la inserción con un `500`). En
+el arranque se **rechaza** con `400`; en el ingreso nunca se rechaza por su forma —
+se quitan los caracteres de control y se recorta a 40 — para que un nombre desconocido,
+uno larguísimo y uno real recorran el mismo `401` y la fila de auditoría que el freno
+cuenta quede acotada.
+
 ## Contraseñas (S6)
 
 `node:crypto` de Node 26 con **argon2id**, `m=19456 KiB` (19 MiB), `t=2`, `p=1` — la
@@ -100,6 +121,13 @@ El hash se calcula **antes** de abrir la unidad de trabajo (~100 ms con estos
 parámetros): sostener una transacción abierta ese tiempo serializaría escrituras ajenas
 sin necesidad.
 
+En el ingreso, **todo intento cuesta exactamente una verificación**: un usuario que no
+existe y uno inactivo verifican contra un hash argon2id fijo (`DUMMY_PASSWORD_HASH` en
+`domain/password.ts`, con los mismos parámetros OWASP) y
+responden el mismo `401`. Sin eso, saltear argon2 para un usuario inexistente devolvía
+una respuesta mucho más rápida y convertía el tiempo en un oráculo de qué usuarios
+existen. La verificación se hace antes de mirar `is_active` por la misma razón.
+
 ## Auditoría append-only y freno de ingreso, una sola fuente (S3, S7)
 
 `identity_audit_log` guarda arranque, ingreso correcto, ingreso fallido y salida, con
@@ -109,9 +137,22 @@ ingreso devuelve un resultado (`ok` / `invalid` / `throttled`) y el controlador 
 después la excepción HTTP; lanzar dentro de `unitOfWork.run()` desharía justamente la
 fila de auditoría del fallo.
 
-- **Nunca se actualiza ni se borra:** un trigger (`0001_identity_audit_append_only.sql`)
-  rechaza `UPDATE` y `DELETE` con `RAISE EXCEPTION`. La regla queda en la base, no en la
-  ausencia de un método del repositorio.
+- **Nunca se actualiza, se borra ni se vacía:** un trigger
+  (`0001_identity_audit_append_only.sql`) rechaza `UPDATE` y `DELETE` con
+  `RAISE EXCEPTION`, y otro por tabla (`0002_identity_no_truncate.sql`) rechaza
+  `TRUNCATE`. Hacía falta el segundo: `TRUNCATE` no toca filas, así que no dispara los
+  triggers de fila, y su forma `... CASCADE` alcanza tablas que nadie nombró (vaciar
+  `business` vacía también usuarios, sesiones y auditoría). La regla queda en la base, no
+  en la ausencia de un método del repositorio.
+- **`TRUNCATE` se bloquea con un trigger `BEFORE TRUNCATE ... FOR EACH STATEMENT` por
+  tabla, no con un *event trigger*:** PostgreSQL no dispara event triggers para
+  `TRUNCATE` (comprobado en PostgreSQL 18: un trigger de `ddl_command_start` registra
+  `CREATE TABLE` y no se entera de un `TRUNCATE`), así que ese camino parecería una
+  guarda y no bloquearía nada. El trigger de tabla sí corre antes del vaciado y puede
+  abortarlo, también en cada tabla alcanzada por `CASCADE`. Descartado además
+  `ddl_command_end`: corre después y solo la reversión salva las filas. Crear un trigger
+  solo exige ser dueño de la tabla, así que no depende de que el servicio `migrate` corra
+  como superusuario.
 - **`business_id` es anulable solo ahí:** un ingreso fallido con un usuario que no
   existe no tiene negocio que atribuir, y descartar la fila escondería un intento contra
   la instalación. Es la única tabla del bloque sin negocio obligatorio; queda escrito en
@@ -122,15 +163,32 @@ fila de auditoría del fallo.
   descartó una tabla aparte de intentos: duplicaría estado, habría que podarlo y podría
   discrepar con la auditoría. Consecuencia asumida: la auditoría crece con los intentos
   fallidos (es su propósito) y el índice `(event, occurred_at)` mantiene la cuenta barata.
-- **Dirección del cliente:** `X-Real-IP` (que nginx fija desde `$remote_addr`) y, si no
-  está, la dirección del socket. Con proxy de Vite en desarrollo todas las peticiones
-  llegan del loopback: un solo cliente, que es lo que hay.
+- **La cuenta y el registro son un solo paso atómico:** antes de contar, el ingreso toma
+  un *advisory lock* de transacción por el usuario normalizado y otro por la dirección
+  (`pg_advisory_xact_lock`, en orden fijo para no bloquearse en ciclo). Así dos intentos
+  simultáneos no pueden leer los dos «todavía no hay fallos» y verificar los dos la
+  contraseña: el que espera ve el `login_failed` que el anterior confirmó. El bloqueo se
+  libera al terminar la unidad de trabajo, así que cubre también el trabajo de argon2 y
+  un pico en paralelo verifica como mucho tantas contraseñas como el límite. Se descartó
+  un contador en memoria: no vale con dos procesos de API y no sobrevive a un reinicio.
+- **Dirección del cliente:** la del socket, salvo que el par sea un proxy declarado en
+  `IDENTITY_TRUSTED_PROXY_CIDRS`; en ese caso se cree `X-Real-IP` (que nginx fija desde
+  `$remote_addr` y un cliente no puede añadir). El valor por defecto es **vacío: no se
+  confía en nadie**, porque creer ese encabezado de cualquier par permite elegir el
+  propio cubo del freno y, además, dejar sin servicio la dirección de otro cliente.
+  `compose.yaml` declara los rangos privados de la red de Docker
+  (`10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`), así que a través de nginx cada navegador
+  cuenta por separado y un cliente que llegue al puerto publicado de la API cuenta por
+  su dirección real. Con el proxy de Vite en desarrollo todas las peticiones llegan del
+  loopback: un solo cliente, que es lo que hay. Un valor reenviado que no sea una
+  dirección IP se ignora, porque termina en la auditoría.
 
 ## Migraciones (S9)
 
 `infrastructure/identity.schema.ts` es la fuente; el SQL versionado vive en
 `apps/api/drizzle` (`0000_identity_schema.sql` + `0001_identity_audit_append_only.sql` +
-`meta/_journal.json`, el diario de drizzle-kit 0.31.11). La migración del trigger se
+`0002_identity_no_truncate.sql` + `meta/_journal.json`, el diario de drizzle-kit
+0.31.11). La migración del trigger se
 escribe a mano porque ningún `diff` de esquema expresa un trigger; se revisa como el
 resto del SQL.
 
@@ -170,8 +228,23 @@ mantiene el lint como está. El mismo patrón se usa para las políticas
   marcan `@Public()`: la guarda global los cerraría y taparía el filtro que prueban.
 - Variables nuevas (ver el README y `compose.yaml`): `IDENTITY_SESSION_COOKIE_NAME`,
   `IDENTITY_SESSION_COOKIE_SECURE`, `IDENTITY_SESSION_ABSOLUTE_TTL_SECONDS`,
-  `IDENTITY_SESSION_IDLE_TTL_SECONDS`, `IDENTITY_LOGIN_MAX_FAILURES` y
-  `IDENTITY_LOGIN_THROTTLE_WINDOW_SECONDS`, todas opcionales y validadas al arrancar.
+  `IDENTITY_SESSION_IDLE_TTL_SECONDS`, `IDENTITY_LOGIN_MAX_FAILURES`,
+  `IDENTITY_LOGIN_THROTTLE_WINDOW_SECONDS` y `IDENTITY_TRUSTED_PROXY_CIDRS`, todas
+  opcionales y validadas al arrancar. La última es una lista de CIDR separada por comas
+  (por defecto vacía) y `compose.yaml` fija los rangos privados de su red.
+- **Errores de validación con campo:** el contrato agrega `FieldError` y
+  `fieldErrors?` al sobre de error. Un cuerpo rechazado sigue mandando los mensajes en
+  `details` (compatible con lo anterior) y ahora también en `fieldErrors`, cada uno con
+  el campo al que pertenece, para que la pantalla lo muestre junto a su input. Los
+  textos y su campo viven en `IDENTITY_VALIDATION_MESSAGES` y
+  `IDENTITY_VALIDATION_FIELD_BY_MESSAGE`, así que la API y el panel no pueden discrepar.
+- **Los registros de error no llevan texto de la excepción:** el filtro global registra
+  clase de la excepción, código estable, estado y `requestId`, nunca el mensaje ni el
+  stack. Un `SyntaxError` del lector de JSON trae el cuerpo —contraseña incluida— y el
+  error de drizzle trae la consulta con sus parámetros (el hash de la contraseña o el del
+  token de sesión), así que copiarlos era filtrar secretos por el registro y por la
+  respuesta. Por lo mismo, el sobre solo copia los mensajes de validación propios: el
+  mensaje de cualquier otra excepción puede citar la petición y se descarta.
 - **Revisión:** si aparece un segundo origen legítimo (por ejemplo el panel en otro
   host), esta decisión se revisa con una lista de orígenes explícita y su prueba; hoy no
   hay ninguno porque el panel habla con su mismo origen.

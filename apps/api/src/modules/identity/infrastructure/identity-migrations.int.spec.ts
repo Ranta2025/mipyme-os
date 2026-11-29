@@ -148,4 +148,52 @@ describe('identity migrations (S9)', () => {
     );
     expect(remaining.rows[0]?.total).toBe(1);
   });
+
+  it('blocks TRUNCATE of the identity tables, including through CASCADE (S7)', async () => {
+    target = await migrated();
+    await target.query(`insert into business (name) values ('Bodega')`);
+    await target.query(
+      `insert into identity_audit_log (event, username, occurred_at)
+       values ('setup', 'ana', now()), ('login_failed', 'ana', now())`,
+    );
+
+    // One BEFORE TRUNCATE trigger per identity table: PostgreSQL does not fire
+    // event triggers for TRUNCATE, so the guard has to sit on the tables.
+    const triggers = await target.query<{ table_name: string; trigger_name: string }>(
+      `select c.relname as table_name, t.tgname as trigger_name
+         from pg_trigger t
+         join pg_class c on c.oid = t.tgrelid
+         join pg_namespace n on n.oid = c.relnamespace
+        where n.nspname = $1 and (t.tgtype & 32) <> 0
+        order by c.relname`,
+      [target.schema],
+    );
+    expect(triggers.rows.map((row) => row.table_name)).toEqual([
+      'business',
+      'identity_audit_log',
+      'identity_session',
+      'identity_user',
+    ]);
+
+    await expect(target.query('truncate table identity_audit_log')).rejects.toThrow(
+      /TRUNCATE is not allowed/i,
+    );
+    // CASCADE reaches the audit log through `business`; every table it touches
+    // carries the trigger, so the statement is refused before anything is emptied.
+    await expect(target.query('truncate table business cascade')).rejects.toThrow(
+      /TRUNCATE is not allowed/i,
+    );
+    await expect(
+      target.query('truncate table identity_user, identity_session cascade'),
+    ).rejects.toThrow(/TRUNCATE is not allowed/i);
+
+    const audit = await target.query<{ total: number }>(
+      `select count(*)::int as total from identity_audit_log`,
+    );
+    expect(audit.rows[0]?.total).toBe(2);
+    const businesses = await target.query<{ total: number }>(
+      `select count(*)::int as total from business`,
+    );
+    expect(businesses.rows[0]?.total).toBe(1);
+  });
 });

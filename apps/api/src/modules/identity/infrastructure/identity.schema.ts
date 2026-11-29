@@ -27,9 +27,9 @@ import type { AuditEvent } from '../domain/audit';
  * - usernames are unique **ignoring case**, with an index on `lower(username)`;
  *   storing the username as typed keeps the display form, and the index is what
  *   makes the rule real (S3).
- * - `identity_audit_log` is append-only: a trigger in the second migration
- *   rejects UPDATE and DELETE, so no code path — present or future — can rewrite
- *   the trail (S7).
+ * - `identity_audit_log` is append-only: a trigger rejects UPDATE and DELETE, and
+ *   every identity table refuses TRUNCATE (and a `... CASCADE` that reaches the
+ *   trail), so no code path — present or future — can rewrite it (S7).
  */
 
 const createdAt = timestamp('created_at', { withTimezone: true, mode: 'date' })
