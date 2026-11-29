@@ -16,7 +16,7 @@ Objective: start the Cuban MSME management app. Branch: feat/phase-0-foundation.
 - T2 (S4) inline, partial: `docs/investigacion-cuba.md`; official gazette not readable, section 7 pending.
 - T3 (S1, S2, S5, S6) inline, done as draft: `docs/plan.md`, README. Deployment approved (S8).
 - T7 (S7) inline, done: skill v1.2 (Express and Gin references); portfolio v1 scope in the plan.
-- T4 (S2, S3, S8) delegated to gentle-shell, verified: phase 0 scaffold, commits 9ae9bbb..a0c65c5; fixes d372551, 03353c6, 2797dc1, 7c00df8, 13bc2d1. Pending: `.env.example` (README depends on it).
+- T4 (S2, S3, S8) delegated to gentle-shell, verified: phase 0 scaffold, commits 9ae9bbb..a0c65c5; fixes d372551, 03353c6, 2797dc1, 7c00df8, 13bc2d1. `.env.example` committed later in 62b0817.
 - T5 (S5) pending: UI mockups before product screens.
 - T6+ pending: one task per module phase in `docs/plan.md`.
 
