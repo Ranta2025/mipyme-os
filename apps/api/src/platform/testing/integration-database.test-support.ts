@@ -3,6 +3,7 @@ import { sql } from 'drizzle-orm';
 import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { PostgresUnitOfWork } from '../database/postgres-unit-of-work';
+import { applyMigrations, defaultMigrationsFolder } from '../database/apply-migrations';
 
 /**
  * Real PostgreSQL for the integration suite: locks, rollback and isolation only
@@ -17,8 +18,7 @@ import { PostgresUnitOfWork } from '../database/postgres-unit-of-work';
  * port belongs to the throwaway container the README documents (`npm run
  * db:test:up` is not required; see «Pruebas de integración»).
  */
-export const DEFAULT_INTEGRATION_DATABASE_URL =
-  'postgres://mipyme:mipyme@127.0.0.1:55433/mipyme';
+export const DEFAULT_INTEGRATION_DATABASE_URL = 'postgres://mipyme:mipyme@127.0.0.1:55433/mipyme';
 
 /** Deadline for the server to report a lock wait; a hang is a failure, not a wait. */
 const LOCK_WAIT_DEADLINE_MS = 5_000;
@@ -47,15 +47,29 @@ export interface IntegrationDatabase {
   readonly schema: string;
   /** Schema-qualified probe table owned by this run. */
   readonly table: string;
+  /**
+   * The same database with this run's schema first in `search_path`, so an
+   * application booted with it writes and reads inside the throwaway schema.
+   */
+  readonly databaseUrl: string;
   readonly unitOfWork: PostgresUnitOfWork;
   /** Runs a statement outside any unit of work, on a pooled connection. */
   query<Row extends pg.QueryResultRow = pg.QueryResultRow>(
     text: string,
     values?: readonly unknown[],
   ): Promise<pg.QueryResult<Row>>;
+  /** Applies the versioned SQL migrations inside this run's schema. */
+  migrate(): Promise<void>;
   /** Waits until the server reports a session of this run blocked on a lock. */
   waitForLockWait(): Promise<void>;
   close(): Promise<void>;
+}
+
+/** Adds this run's schema to the connection's `search_path`, keeping the rest. */
+function scopedDatabaseUrl(databaseUrl: string, schema: string): string {
+  const url = new URL(databaseUrl);
+  url.searchParams.set('options', `-c search_path=${schema},public`);
+  return url.toString();
 }
 
 function sleep(ms: number): Promise<void> {
@@ -66,7 +80,9 @@ function sleep(ms: number): Promise<void> {
 
 export async function startIntegrationDatabase(): Promise<IntegrationDatabase> {
   const databaseUrl = integrationDatabaseUrl();
-  const pool = new pg.Pool({ connectionString: databaseUrl, max: 4, connectionTimeoutMillis: 5_000 });
+  const schema = `it_${randomBytes(6).toString('hex')}`;
+  const scopedUrl = scopedDatabaseUrl(databaseUrl, schema);
+  const pool = new pg.Pool({ connectionString: scopedUrl, max: 4, connectionTimeoutMillis: 5_000 });
 
   try {
     await pool.query('select 1');
@@ -79,7 +95,6 @@ export async function startIntegrationDatabase(): Promise<IntegrationDatabase> {
     );
   }
 
-  const schema = `it_${randomBytes(6).toString('hex')}`;
   const table = `"${schema}".uow_probe`;
 
   await pool.query(`create schema "${schema}"`);
@@ -93,11 +108,19 @@ export async function startIntegrationDatabase(): Promise<IntegrationDatabase> {
   return {
     schema,
     table,
+    databaseUrl: scopedUrl,
     unitOfWork: new PostgresUnitOfWork(database),
     query: async <Row extends pg.QueryResultRow = pg.QueryResultRow>(
       text: string,
       values: readonly unknown[] = [],
     ) => await pool.query<Row>(text, [...values]),
+    migrate: async () => {
+      await applyMigrations({
+        databaseUrl: scopedUrl,
+        migrationsFolder: defaultMigrationsFolder(),
+        migrationsSchema: schema,
+      });
+    },
     waitForLockWait: async () => {
       const deadline = Date.now() + LOCK_WAIT_DEADLINE_MS;
       while (Date.now() < deadline) {

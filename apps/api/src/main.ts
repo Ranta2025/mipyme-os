@@ -1,9 +1,8 @@
 import 'reflect-metadata';
-import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
-import { loadEnvFile } from 'node:process';
+import { resolve } from 'node:path';
 import { start } from './bootstrap';
 import { EnvironmentValidationError } from './platform/config/app.config';
+import { loadLocalEnvironmentFile } from './platform/config/local-env';
 
 /**
  * Local development reads a `.env` file: the one next to `apps/api` when the
@@ -11,21 +10,6 @@ import { EnvironmentValidationError } from './platform/config/app.config';
  * parsing, so no dependency is needed, and a real environment variable always
  * wins over the file. Production containers configure the environment directly.
  */
-function loadLocalEnvironmentFile(): void {
-  if (process.env['NODE_ENV'] === 'production') {
-    return;
-  }
-  const candidates = [process.cwd(), resolve(__dirname, '../..')];
-  for (const directory of candidates) {
-    const file = join(directory, '.env');
-    if (existsSync(file)) {
-      loadEnvFile(file);
-      return;
-    }
-  }
-  // No local file: the process environment is the only source of configuration.
-}
-
 function reportBootFailure(error: unknown): void {
   const entry =
     error instanceof EnvironmentValidationError
@@ -45,7 +29,7 @@ function reportBootFailure(error: unknown): void {
 }
 
 async function main(): Promise<void> {
-  loadLocalEnvironmentFile();
+  loadLocalEnvironmentFile([process.cwd(), resolve(__dirname, '../..')]);
   await start();
 }
 

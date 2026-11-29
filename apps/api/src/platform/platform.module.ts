@@ -1,4 +1,4 @@
-import { Module } from '@nestjs/common';
+import { Global, Module } from '@nestjs/common';
 import type { DynamicModule } from '@nestjs/common';
 import { APP_CONFIG, type AppConfig } from './config/app.config';
 import { DatabaseModule } from './database/database.module';
@@ -12,7 +12,12 @@ import { PostgresTcpProbe } from './health/postgres-tcp.probe';
  * (configuration, logging, error handling, health, database). It takes the
  * already validated configuration instead of reading `process.env` itself, so a
  * test can boot the real wiring with its own values.
+ *
+ * It is global because every feature needs the configuration and the
+ * `UnitOfWork` port; a business module that imported it would create a second
+ * instance of the database module, and with it a second pool.
  */
+@Global()
 @Module({})
 export class PlatformModule {
   static forRoot(config: AppConfig): DynamicModule {
@@ -37,7 +42,7 @@ export class PlatformModule {
           inject: [DatabaseProbe],
         },
       ],
-      exports: [DatabaseModule],
+      exports: [DatabaseModule, APP_CONFIG],
     };
   }
 }

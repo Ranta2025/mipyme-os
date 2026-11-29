@@ -1,0 +1,267 @@
+import { createHash, randomUUID } from 'node:crypto';
+import type { UserRole } from '@mipyme-os/contracts';
+import type { Business } from '../domain/business';
+import type { User } from '../domain/user';
+
+/**
+ * In-memory adapters for the use case tests: no Nest container, no PostgreSQL, no
+ * Docker. The fake unit of work snapshots the store, so a test can assert that a
+ * rejected unit leaves no row behind, exactly like the PostgreSQL adapter does.
+ *
+ * The real adapters (drizzle + PostgreSQL) are proven separately by the
+ * integration suite; these fakes only prove the use case rules.
+ */
+
+import { UnitOfWork } from '../../../kernel/unit-of-work';
+import type { AuditEntry } from '../domain/audit';
+import type { Clock } from '../domain/ports/clock.port';
+import type { PasswordHasher, PasswordHasherOptions } from '../domain/ports/password-hasher.port';
+import type { SessionToken, SessionTokenProvider } from '../domain/ports/session-token.port';
+import type { Session } from '../domain/session';
+import type { AuditRepository, LoginFailureQuery } from '../application/ports/audit.repository';
+import type { BusinessRepository, NewBusiness } from '../application/ports/business.repository';
+import type { NewSession, SessionRepository } from '../application/ports/session.repository';
+import type { NewUser, UserRepository } from '../application/ports/user.repository';
+import { normalizeUsername } from '../domain/username';
+
+export interface IdentitySnapshot {
+  readonly businesses: readonly Business[];
+  readonly users: readonly User[];
+  readonly sessions: readonly Session[];
+  readonly audit: readonly AuditEntry[];
+}
+
+/** Shared state of the fake repositories, with commit/rollback semantics. */
+export class FakeIdentityStore {
+  businesses: Business[] = [];
+  users: User[] = [];
+  sessions: Session[] = [];
+  audit: AuditEntry[] = [];
+
+  snapshot(): IdentitySnapshot {
+    return {
+      businesses: [...this.businesses],
+      users: [...this.users],
+      sessions: [...this.sessions],
+      audit: [...this.audit],
+    };
+  }
+
+  restore(snapshot: IdentitySnapshot): void {
+    this.businesses = [...snapshot.businesses];
+    this.users = [...snapshot.users];
+    this.sessions = [...snapshot.sessions];
+    this.audit = [...snapshot.audit];
+  }
+}
+
+/** The kernel port with commit (resolve) and rollback (reject) semantics. */
+export class FakeUnitOfWork extends UnitOfWork {
+  runs = 0;
+  commits = 0;
+  rollbacks = 0;
+
+  constructor(private readonly store: FakeIdentityStore) {
+    super();
+  }
+
+  async run<T>(work: () => Promise<T>): Promise<T> {
+    this.runs += 1;
+    const snapshot = this.store.snapshot();
+    try {
+      const value = await work();
+      this.commits += 1;
+      return value;
+    } catch (error) {
+      this.rollbacks += 1;
+      this.store.restore(snapshot);
+      throw error;
+    }
+  }
+}
+
+export class FakeClock implements Clock {
+  constructor(private current: Date) {}
+
+  now(): Date {
+    return new Date(this.current);
+  }
+
+  advance(ms: number): void {
+    this.current = new Date(this.current.getTime() + ms);
+  }
+
+  set(at: Date): void {
+    this.current = new Date(at);
+  }
+}
+
+/** Deterministic stand-in for argon2: fast and inspectable. */
+export class FakePasswordHasher implements PasswordHasher {
+  readonly hashed: string[] = [];
+  readonly verified: string[] = [];
+  private failure: Error | undefined;
+
+  failWith(error: Error): void {
+    this.failure = error;
+  }
+
+  hash(password: string, _options?: PasswordHasherOptions): Promise<string> {
+    if (this.failure !== undefined) {
+      return Promise.reject(this.failure);
+    }
+    this.hashed.push(password);
+    return Promise.resolve(`argon2id$${password}`);
+  }
+
+  verify(passwordHash: string, password: string): Promise<boolean> {
+    this.verified.push(passwordHash);
+    return Promise.resolve(passwordHash === `argon2id$${password}`);
+  }
+}
+
+export class FakeSessionTokenProvider implements SessionTokenProvider {
+  private sequence = 0;
+
+  create(): SessionToken {
+    this.sequence += 1;
+    const value = `token-${this.sequence}`;
+    return { value, hash: this.hash(value) };
+  }
+
+  hash(value: string): string {
+    // Same shape as the real adapter: the hash does not contain the token.
+    return createHash('sha256').update(value, 'utf8').digest('hex');
+  }
+}
+
+export class FakeBusinessRepository implements BusinessRepository {
+  /** Forces the next create to fail like the unique constraint of the install. */
+  failNextCreate: Error | undefined;
+
+  constructor(private readonly store: FakeIdentityStore) {}
+
+  count(): Promise<number> {
+    return Promise.resolve(this.store.businesses.length);
+  }
+
+  findById(id: string): Promise<Business | undefined> {
+    return Promise.resolve(this.store.businesses.find((business) => business.id === id));
+  }
+
+  create(input: NewBusiness): Promise<Business> {
+    if (this.failNextCreate !== undefined) {
+      const failure = this.failNextCreate;
+      this.failNextCreate = undefined;
+      return Promise.reject(failure);
+    }
+    const business: Business = { id: randomUUID(), name: input.name };
+    this.store.businesses.push(business);
+    return Promise.resolve(business);
+  }
+}
+
+export class FakeUserRepository implements UserRepository {
+  constructor(private readonly store: FakeIdentityStore) {}
+
+  create(input: NewUser): Promise<User> {
+    const user: User = {
+      id: randomUUID(),
+      businessId: input.businessId,
+      fullName: input.fullName,
+      username: input.username,
+      passwordHash: input.passwordHash,
+      role: input.role,
+      isActive: input.isActive,
+    };
+    this.store.users.push(user);
+    return Promise.resolve(user);
+  }
+
+  findByUsername(username: string): Promise<User | undefined> {
+    const normalized = normalizeUsername(username);
+    return Promise.resolve(
+      this.store.users.find((user) => normalizeUsername(user.username) === normalized),
+    );
+  }
+
+  findById(id: string): Promise<User | undefined> {
+    return Promise.resolve(this.store.users.find((user) => user.id === id));
+  }
+
+  setActive(id: string, isActive: boolean): void {
+    this.store.users = this.store.users.map((user) =>
+      user.id === id ? { ...user, isActive } : user,
+    );
+  }
+}
+
+export class FakeSessionRepository implements SessionRepository {
+  constructor(private readonly store: FakeIdentityStore) {}
+
+  create(input: NewSession): Promise<Session> {
+    const session: Session = {
+      id: randomUUID(),
+      businessId: input.businessId,
+      userId: input.userId,
+      tokenHash: input.tokenHash,
+      createdAt: input.createdAt,
+      lastUsedAt: input.lastUsedAt,
+      revokedAt: null,
+    };
+    this.store.sessions.push(session);
+    return Promise.resolve(session);
+  }
+
+  findByTokenHash(tokenHash: string): Promise<Session | undefined> {
+    return Promise.resolve(this.store.sessions.find((session) => session.tokenHash === tokenHash));
+  }
+
+  findById(id: string): Promise<Session | undefined> {
+    return Promise.resolve(this.store.sessions.find((session) => session.id === id));
+  }
+
+  touchLastUsed(sessionId: string, at: Date): Promise<void> {
+    this.store.sessions = this.store.sessions.map((session) =>
+      session.id === sessionId ? { ...session, lastUsedAt: at } : session,
+    );
+    return Promise.resolve();
+  }
+
+  revoke(sessionId: string, at: Date): Promise<void> {
+    this.store.sessions = this.store.sessions.map((session) =>
+      session.id === sessionId ? { ...session, revokedAt: at } : session,
+    );
+    return Promise.resolve();
+  }
+}
+
+export class FakeAuditRepository implements AuditRepository {
+  /** Forces the next append to fail, to prove the unit rolls back. */
+  failNextAppend: Error | undefined;
+
+  constructor(private readonly store: FakeIdentityStore) {}
+
+  append(entry: AuditEntry): Promise<void> {
+    if (this.failNextAppend !== undefined) {
+      const failure = this.failNextAppend;
+      this.failNextAppend = undefined;
+      return Promise.reject(failure);
+    }
+    this.store.audit.push(entry);
+    return Promise.resolve();
+  }
+
+  countRecentFailedLogins(query: LoginFailureQuery): Promise<number> {
+    const failures = this.store.audit.filter(
+      (entry) =>
+        entry.event === 'login_failed' &&
+        entry.occurredAt.getTime() >= query.since.getTime() &&
+        (entry.username === query.username || entry.address === query.address),
+    );
+    return Promise.resolve(failures.length);
+  }
+}
+
+/** Role of the only user the first block creates. */
+export const OWNER_ROLE: UserRole = 'owner';

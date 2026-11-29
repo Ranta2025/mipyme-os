@@ -20,6 +20,18 @@ export interface AppConfig {
   readonly databaseUrl: string;
   readonly logLevel: LogLevel;
   readonly databaseProbeTimeoutMs: number;
+  /** Name of the HttpOnly session cookie the panel receives (S4). */
+  readonly sessionCookieName: string;
+  /** Longest life of a session, activity or not (S4). */
+  readonly sessionAbsoluteTtlSeconds: number;
+  /** How long a session survives without a request (S4). */
+  readonly sessionIdleTtlSeconds: number;
+  /** `Secure` flag of the session cookie: on for HTTPS, off for a local HTTP install (S4). */
+  readonly sessionCookieSecure: boolean;
+  /** Failed logins tolerated per username and per address before the 429 (S3). */
+  readonly loginMaxFailures: number;
+  /** Window of the login throttle, in seconds (S3). */
+  readonly loginThrottleWindowSeconds: number;
 }
 
 /** Nest provider token for the validated configuration. */
@@ -49,9 +61,22 @@ const DEFAULT_NODE_ENV: NodeEnvironment = 'development';
 const DEFAULT_PORT = 3000;
 const DEFAULT_LOG_LEVEL: LogLevel = 'info';
 const DEFAULT_DATABASE_PROBE_TIMEOUT_MS = 1000;
+const DEFAULT_SESSION_COOKIE_NAME = 'mipyme_session';
+/** 12 hours: a full shift without signing in again. */
+const DEFAULT_SESSION_ABSOLUTE_TTL_SECONDS = 43_200;
+/** 30 minutes without a request. */
+const DEFAULT_SESSION_IDLE_TTL_SECONDS = 1_800;
+const DEFAULT_LOGIN_MAX_FAILURES = 5;
+const DEFAULT_LOGIN_THROTTLE_WINDOW_SECONDS = 900;
 
 const PORT_RANGE = { min: 1, max: 65535 } as const;
 const PROBE_TIMEOUT_RANGE = { min: 100, max: 10000 } as const;
+const SESSION_TTL_RANGE = { min: 60, max: 31_536_000 } as const;
+const LOGIN_MAX_FAILURES_RANGE = { min: 1, max: 100 } as const;
+const LOGIN_THROTTLE_WINDOW_RANGE = { min: 1, max: 86_400 } as const;
+/** A cookie name is a token, not free text: it ends up in a `Set-Cookie` header. */
+const COOKIE_NAME_PATTERN = /^[A-Za-z0-9._-]+$/;
+const COOKIE_SECURE_MODES = ['auto', 'true', 'false'] as const;
 const NODE_ENVIRONMENTS: readonly NodeEnvironment[] = ['development', 'test', 'production'];
 const LOG_LEVELS: readonly LogLevel[] = ['error', 'warn', 'info', 'debug'];
 const POSTGRES_PROTOCOLS = ['postgres:', 'postgresql:'];
@@ -130,6 +155,40 @@ function readDatabaseUrl(issues: ConfigIssue[], env: NodeJS.ProcessEnv): string 
   return raw;
 }
 
+function readCookieName(issues: ConfigIssue[], env: NodeJS.ProcessEnv): string {
+  const raw = read(env, 'IDENTITY_SESSION_COOKIE_NAME');
+  if (raw === undefined) {
+    return DEFAULT_SESSION_COOKIE_NAME;
+  }
+  if (!COOKIE_NAME_PATTERN.test(raw)) {
+    issues.push({
+      variable: 'IDENTITY_SESSION_COOKIE_NAME',
+      message: 'solo admite letras, números, punto, guion y guion bajo.',
+    });
+    return DEFAULT_SESSION_COOKIE_NAME;
+  }
+  return raw;
+}
+
+/**
+ * `auto` (the default) turns the flag on in production and off everywhere else,
+ * so the online demo ships secure while a local install over HTTP keeps working.
+ */
+function readCookieSecure(
+  issues: ConfigIssue[],
+  env: NodeJS.ProcessEnv,
+  nodeEnv: NodeEnvironment,
+): boolean {
+  const mode = readOneOf(
+    issues,
+    env,
+    'IDENTITY_SESSION_COOKIE_SECURE',
+    COOKIE_SECURE_MODES,
+    'auto',
+  );
+  return mode === 'auto' ? nodeEnv === 'production' : mode === 'true';
+}
+
 /**
  * Validates the whole environment and returns the typed configuration.
  * Variables outside this schema (the ones the operating system owns) are left
@@ -151,10 +210,59 @@ export function loadAppConfig(env: NodeJS.ProcessEnv): AppConfig {
     PROBE_TIMEOUT_RANGE,
     DEFAULT_DATABASE_PROBE_TIMEOUT_MS,
   );
+  const sessionCookieName = readCookieName(issues, env);
+  const sessionAbsoluteTtlSeconds = readInteger(
+    issues,
+    env,
+    'IDENTITY_SESSION_ABSOLUTE_TTL_SECONDS',
+    SESSION_TTL_RANGE,
+    DEFAULT_SESSION_ABSOLUTE_TTL_SECONDS,
+  );
+  const sessionIdleTtlSeconds = readInteger(
+    issues,
+    env,
+    'IDENTITY_SESSION_IDLE_TTL_SECONDS',
+    SESSION_TTL_RANGE,
+    DEFAULT_SESSION_IDLE_TTL_SECONDS,
+  );
+  if (sessionIdleTtlSeconds > sessionAbsoluteTtlSeconds) {
+    // The idle limit would never apply: the absolute one always expires first.
+    issues.push({
+      variable: 'IDENTITY_SESSION_IDLE_TTL_SECONDS',
+      message: 'no puede superar a IDENTITY_SESSION_ABSOLUTE_TTL_SECONDS.',
+    });
+  }
+  const sessionCookieSecure = readCookieSecure(issues, env, nodeEnv);
+  const loginMaxFailures = readInteger(
+    issues,
+    env,
+    'IDENTITY_LOGIN_MAX_FAILURES',
+    LOGIN_MAX_FAILURES_RANGE,
+    DEFAULT_LOGIN_MAX_FAILURES,
+  );
+  const loginThrottleWindowSeconds = readInteger(
+    issues,
+    env,
+    'IDENTITY_LOGIN_THROTTLE_WINDOW_SECONDS',
+    LOGIN_THROTTLE_WINDOW_RANGE,
+    DEFAULT_LOGIN_THROTTLE_WINDOW_SECONDS,
+  );
 
   if (issues.length > 0) {
     throw new EnvironmentValidationError(issues);
   }
 
-  return { nodeEnv, port, databaseUrl, logLevel, databaseProbeTimeoutMs };
+  return {
+    nodeEnv,
+    port,
+    databaseUrl,
+    logLevel,
+    databaseProbeTimeoutMs,
+    sessionCookieName,
+    sessionAbsoluteTtlSeconds,
+    sessionIdleTtlSeconds,
+    sessionCookieSecure,
+    loginMaxFailures,
+    loginThrottleWindowSeconds,
+  };
 }

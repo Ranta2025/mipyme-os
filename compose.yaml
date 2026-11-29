@@ -29,7 +29,27 @@ services:
       retries: 5
       start_period: 10s
 
+  # Applies the versioned SQL migrations once, before the API starts (S9). It uses
+  # the same image as the API, which carries `apps/api/drizzle`, and exits: the API
+  # waits for it to finish successfully, so no request is served against a schema
+  # nobody applied. Migrations run here, never from the API boot, so two API
+  # processes can never race each other on the schema.
+  migrate:
+    image: mipyme-os-api
+    build:
+      context: .
+      dockerfile: apps/api/Dockerfile
+    restart: 'no'
+    command: ['node', 'apps/api/dist/platform/database/migrate.js']
+    environment:
+      NODE_ENV: production
+      DATABASE_URL: postgres://${POSTGRES_USER:-mipyme}:${POSTGRES_PASSWORD:-mipyme}@postgres:5432/${POSTGRES_DB:-mipyme}
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   api:
+    image: mipyme-os-api
     build:
       context: .
       dockerfile: apps/api/Dockerfile
@@ -41,11 +61,23 @@ services:
       # `POSTGRES_PORT` is only for clients running on the host.
       DATABASE_URL: postgres://${POSTGRES_USER:-mipyme}:${POSTGRES_PASSWORD:-mipyme}@postgres:5432/${POSTGRES_DB:-mipyme}
       LOG_LEVEL: ${LOG_LEVEL:-info}
+      # Identity block (S4, S3). The API runs with NODE_ENV=production, so its own
+      # default for `Secure` is on; a local install is plain HTTP and the browser
+      # would drop the cookie, so Compose sets it off unless the environment says
+      # otherwise. The online demo (HTTPS) sets `IDENTITY_SESSION_COOKIE_SECURE=true`.
+      IDENTITY_SESSION_COOKIE_NAME: ${IDENTITY_SESSION_COOKIE_NAME:-mipyme_session}
+      IDENTITY_SESSION_COOKIE_SECURE: ${IDENTITY_SESSION_COOKIE_SECURE:-false}
+      IDENTITY_SESSION_ABSOLUTE_TTL_SECONDS: ${IDENTITY_SESSION_ABSOLUTE_TTL_SECONDS:-43200}
+      IDENTITY_SESSION_IDLE_TTL_SECONDS: ${IDENTITY_SESSION_IDLE_TTL_SECONDS:-1800}
+      IDENTITY_LOGIN_MAX_FAILURES: ${IDENTITY_LOGIN_MAX_FAILURES:-5}
+      IDENTITY_LOGIN_THROTTLE_WINDOW_SECONDS: ${IDENTITY_LOGIN_THROTTLE_WINDOW_SECONDS:-900}
     ports:
       - '${API_PORT:-3100}:3000'
     depends_on:
       postgres:
         condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
     healthcheck:
       # Accepts HTTP 200 only: `/api/v1/health` answers 200 even when PostgreSQL
       # is down, and reports `degraded` in the body. "The API is alive" and "the

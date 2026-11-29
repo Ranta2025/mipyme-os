@@ -1,11 +1,12 @@
 import { Module } from '@nestjs/common';
 import type { DynamicModule, Type } from '@nestjs/common';
+import { IdentityModule } from './modules/identity';
 import type { AppConfig } from './platform/config/app.config';
 import { PlatformModule } from './platform/platform.module';
 
 /**
  * Composition root. Business modules are registered here as their phase arrives;
- * today the API only has the platform layer.
+ * today the identity block (first run, login, sessions) next to the platform.
  */
 @Module({})
 export class AppModule {}
@@ -22,7 +23,7 @@ export interface AppModuleOptions {
 export function createAppModule(options: AppModuleOptions): DynamicModule {
   return {
     module: AppModule,
-    imports: [PlatformModule.forRoot(options.config)],
+    imports: [PlatformModule.forRoot(options.config), IdentityModule],
     controllers: [...(options.extraControllers ?? [])],
   };
 }

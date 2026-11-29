@@ -7,11 +7,12 @@ import {
 } from '@nestjs/common';
 import type { HttpAdapterHost } from '@nestjs/core';
 import { describe, expect, it } from 'vitest';
-import type { ApiErrorEnvelope } from '@mipyme-os/contracts';
+import { IDENTITY_ERROR_MESSAGES, type ApiErrorEnvelope } from '@mipyme-os/contracts';
 import type { LogLevel } from '../config/app.config';
 import { JsonLoggerService, type LogSink } from '../logging/json-logger.service';
 import { runWithRequestContext } from '../logging/request-context';
 import { AllExceptionsFilter } from './all-exceptions.filter';
+import { ApiErrorException } from './api-error.exception';
 
 interface CapturedLine {
   readonly level: LogLevel;
@@ -25,7 +26,8 @@ function captureLogger(): { logger: JsonLoggerService; lines: CapturedLine[] } {
       const parsed: unknown = JSON.parse(line);
       lines.push({
         level,
-        entry: typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {},
+        entry:
+          typeof parsed === 'object' && parsed !== null ? (parsed as Record<string, unknown>) : {},
       });
     },
   };
@@ -159,5 +161,30 @@ describe('AllExceptionsFilter', () => {
 
     expect(reply.status).toBe(500);
     expect((reply.body as ApiErrorEnvelope).error.code).toBe('INTERNAL_ERROR');
+  });
+
+  it('keeps the code and the exact message of an explicit api error (identity contract)', () => {
+    const { filter, reply, host } = setup();
+
+    filter.catch(
+      new ApiErrorException(409, {
+        code: 'CONFLICT',
+        message: IDENTITY_ERROR_MESSAGES.setupAlreadyCompleted,
+      }),
+      host,
+    );
+
+    expect(reply.status).toBe(409);
+    expect(reply.body).toMatchObject({
+      error: {
+        code: 'CONFLICT',
+        message: IDENTITY_ERROR_MESSAGES.setupAlreadyCompleted,
+      },
+    });
+    expect(Object.keys((reply.body as ApiErrorEnvelope).error)).toEqual([
+      'code',
+      'message',
+      'requestId',
+    ]);
   });
 });

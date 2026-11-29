@@ -1,0 +1,146 @@
+import { HttpException, type ExecutionContext } from '@nestjs/common';
+import { Reflector } from '@nestjs/core';
+import { IDENTITY_ERROR_MESSAGES } from '@mipyme-os/contracts';
+import { describe, expect, it } from 'vitest';
+import { PUBLIC_ROUTE_KEY } from '../../../platform/http/public-route';
+import type { AuthenticatedSession, SessionService } from '../application/session.service';
+import { SessionGuard } from './session.guard';
+
+const COOKIE = { name: 'mipyme_session', secure: false, maxAgeSeconds: 43_200 };
+
+interface FakeRequest {
+  method: string;
+  headers: Record<string, string | undefined>;
+  identity?: AuthenticatedSession;
+}
+
+class FakeSessionService {
+  readonly resolved: string[] = [];
+  private readonly sessions = new Map<string, AuthenticatedSession>([
+    ['token-bueno', { sessionId: 'session-1', userId: 'user-1', businessId: 'business-1' }],
+  ]);
+
+  resolve(token: string): Promise<AuthenticatedSession | undefined> {
+    this.resolved.push(token);
+    return Promise.resolve(this.sessions.get(token));
+  }
+}
+
+function context(request: FakeRequest, isPublic: boolean): ExecutionContext {
+  const handler = (): void => undefined;
+  const controller = class TestController {};
+  if (isPublic) {
+    Reflect.defineMetadata(PUBLIC_ROUTE_KEY, true, handler);
+  }
+
+  return {
+    switchToHttp: () => ({ getRequest: () => request }),
+    getHandler: () => handler,
+    getClass: () => controller,
+  } as unknown as ExecutionContext;
+}
+
+function buildGuard(): { guard: SessionGuard; sessions: FakeSessionService } {
+  const sessions = new FakeSessionService();
+  return {
+    sessions,
+    guard: new SessionGuard(new Reflector(), sessions as unknown as SessionService, COOKIE),
+  };
+}
+
+async function rejection(activation: Promise<boolean>): Promise<HttpException> {
+  try {
+    await activation;
+  } catch (error) {
+    if (error instanceof HttpException) {
+      return error;
+    }
+    throw error;
+  }
+  throw new Error('la guarda dejó pasar una petición que debía rechazar');
+}
+
+describe('SessionGuard (S5)', () => {
+  it('lets a public route through without a session', async () => {
+    const { guard, sessions } = buildGuard();
+
+    await expect(guard.canActivate(context({ method: 'GET', headers: {} }, true))).resolves.toBe(
+      true,
+    );
+    expect(sessions.resolved).toEqual([]);
+  });
+
+  it('refuses a private route without the session cookie', async () => {
+    const { guard } = buildGuard();
+
+    const error = await rejection(
+      guard.canActivate(context({ method: 'GET', headers: {} }, false)),
+    );
+
+    expect(error.getStatus()).toBe(401);
+  });
+
+  it('refuses a private route whose token is not a live session', async () => {
+    const { guard } = buildGuard();
+    const request: FakeRequest = {
+      method: 'GET',
+      headers: { cookie: 'mipyme_session=token-vencido' },
+    };
+
+    const error = await rejection(guard.canActivate(context(request, false)));
+
+    expect(error.getStatus()).toBe(401);
+    expect(request.identity).toBeUndefined();
+  });
+
+  it('attaches the session identity of a live session', async () => {
+    const { guard } = buildGuard();
+    const request: FakeRequest = {
+      method: 'GET',
+      headers: { cookie: 'tema=oscuro; mipyme_session=token-bueno' },
+    };
+
+    await expect(guard.canActivate(context(request, false))).resolves.toBe(true);
+    expect(request.identity).toEqual({
+      sessionId: 'session-1',
+      userId: 'user-1',
+      businessId: 'business-1',
+    });
+  });
+
+  it('refuses a state-changing request from a foreign origin before looking at the session (S5)', async () => {
+    const { guard, sessions } = buildGuard();
+    const request: FakeRequest = {
+      method: 'POST',
+      headers: { origin: 'http://malo.example', host: 'app.local:8180' },
+    };
+
+    const error = await rejection(guard.canActivate(context(request, false)));
+
+    expect(error.getStatus()).toBe(403);
+    expect(error.message).toBe(IDENTITY_ERROR_MESSAGES.foreignOrigin);
+    expect(sessions.resolved).toEqual([]);
+  });
+
+  it('refuses a foreign origin on a public state-changing route (setup, login)', async () => {
+    const { guard } = buildGuard();
+    const request: FakeRequest = {
+      method: 'POST',
+      headers: { origin: 'http://malo.example', host: 'app.local:8180' },
+    };
+
+    const error = await rejection(guard.canActivate(context(request, true)));
+
+    expect(error.getStatus()).toBe(403);
+  });
+
+  it('does not look at the origin of a safe request', async () => {
+    const { guard } = buildGuard();
+    const request: FakeRequest = {
+      method: 'GET',
+      headers: { origin: 'http://malo.example', host: 'app.local:8180' },
+    };
+
+    await expect(guard.canActivate(context(request, true))).resolves.toBe(true);
+  });
+});

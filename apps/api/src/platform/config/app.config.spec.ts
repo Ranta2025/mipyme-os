@@ -8,6 +8,16 @@ const validEnv = (): NodeJS.ProcessEnv => ({
   PORT: '3000',
 });
 
+/** Business defaults of the identity block, documented in the README table. */
+const IDENTITY_DEFAULTS = {
+  sessionCookieName: 'mipyme_session',
+  sessionAbsoluteTtlSeconds: 43_200,
+  sessionIdleTtlSeconds: 1_800,
+  sessionCookieSecure: false,
+  loginMaxFailures: 5,
+  loginThrottleWindowSeconds: 900,
+};
+
 describe('loadAppConfig', () => {
   it('applies documented defaults for optional variables', () => {
     const config = loadAppConfig(validEnv());
@@ -18,6 +28,7 @@ describe('loadAppConfig', () => {
       databaseUrl: VALID_DATABASE_URL,
       logLevel: 'info',
       databaseProbeTimeoutMs: 1000,
+      ...IDENTITY_DEFAULTS,
     });
   });
 
@@ -28,6 +39,12 @@ describe('loadAppConfig', () => {
       DATABASE_URL: 'postgresql://app:clave@db:5432/mipyme',
       LOG_LEVEL: 'debug',
       DATABASE_PROBE_TIMEOUT_MS: '250',
+      IDENTITY_SESSION_COOKIE_NAME: 'sesion',
+      IDENTITY_SESSION_ABSOLUTE_TTL_SECONDS: '7200',
+      IDENTITY_SESSION_IDLE_TTL_SECONDS: '600',
+      IDENTITY_SESSION_COOKIE_SECURE: 'false',
+      IDENTITY_LOGIN_MAX_FAILURES: '3',
+      IDENTITY_LOGIN_THROTTLE_WINDOW_SECONDS: '120',
     });
 
     expect(config).toEqual({
@@ -36,7 +53,68 @@ describe('loadAppConfig', () => {
       databaseUrl: 'postgresql://app:clave@db:5432/mipyme',
       logLevel: 'debug',
       databaseProbeTimeoutMs: 250,
+      sessionCookieName: 'sesion',
+      sessionAbsoluteTtlSeconds: 7200,
+      sessionIdleTtlSeconds: 600,
+      sessionCookieSecure: false,
+      loginMaxFailures: 3,
+      loginThrottleWindowSeconds: 120,
     });
+  });
+
+  it('turns the session cookie Secure on in production by default (S4)', () => {
+    expect(loadAppConfig({ ...validEnv(), NODE_ENV: 'production' }).sessionCookieSecure).toBe(true);
+    expect(loadAppConfig({ ...validEnv(), NODE_ENV: 'test' }).sessionCookieSecure).toBe(false);
+  });
+
+  it('lets the local HTTP install turn Secure off explicitly', () => {
+    const config = loadAppConfig({
+      ...validEnv(),
+      NODE_ENV: 'production',
+      IDENTITY_SESSION_COOKIE_SECURE: 'false',
+    });
+
+    expect(config.sessionCookieSecure).toBe(false);
+  });
+
+  it('rejects an unknown Secure value instead of guessing', () => {
+    expect(() => loadAppConfig({ ...validEnv(), IDENTITY_SESSION_COOKIE_SECURE: 'si' })).toThrow(
+      EnvironmentValidationError,
+    );
+  });
+
+  it('rejects a cookie name that is not a valid cookie token', () => {
+    expect(() =>
+      loadAppConfig({ ...validEnv(), IDENTITY_SESSION_COOKIE_NAME: 'mi sesion' }),
+    ).toThrow(EnvironmentValidationError);
+  });
+
+  it('rejects session lifetimes outside the documented range', () => {
+    expect(() =>
+      loadAppConfig({ ...validEnv(), IDENTITY_SESSION_ABSOLUTE_TTL_SECONDS: '30' }),
+    ).toThrow(EnvironmentValidationError);
+    expect(() => loadAppConfig({ ...validEnv(), IDENTITY_SESSION_IDLE_TTL_SECONDS: '0' })).toThrow(
+      EnvironmentValidationError,
+    );
+  });
+
+  it('rejects an idle limit longer than the absolute one, which would never apply', () => {
+    expect(() =>
+      loadAppConfig({
+        ...validEnv(),
+        IDENTITY_SESSION_ABSOLUTE_TTL_SECONDS: '600',
+        IDENTITY_SESSION_IDLE_TTL_SECONDS: '1200',
+      }),
+    ).toThrow(EnvironmentValidationError);
+  });
+
+  it('rejects throttle limits outside the documented range', () => {
+    expect(() => loadAppConfig({ ...validEnv(), IDENTITY_LOGIN_MAX_FAILURES: '0' })).toThrow(
+      EnvironmentValidationError,
+    );
+    expect(() =>
+      loadAppConfig({ ...validEnv(), IDENTITY_LOGIN_THROTTLE_WINDOW_SECONDS: '0' }),
+    ).toThrow(EnvironmentValidationError);
   });
 
   it('rejects a missing DATABASE_URL', () => {
@@ -88,9 +166,9 @@ describe('loadAppConfig', () => {
   });
 
   it('rejects a probe timeout below the documented minimum', () => {
-    expect(() =>
-      loadAppConfig({ ...validEnv(), DATABASE_PROBE_TIMEOUT_MS: '50' }),
-    ).toThrow(EnvironmentValidationError);
+    expect(() => loadAppConfig({ ...validEnv(), DATABASE_PROBE_TIMEOUT_MS: '50' })).toThrow(
+      EnvironmentValidationError,
+    );
   });
 
   it('reports every invalid variable at once instead of stopping at the first', () => {
@@ -103,10 +181,6 @@ describe('loadAppConfig', () => {
       }
     }
 
-    expect(issues.map((issue) => issue.variable)).toEqual([
-      'PORT',
-      'DATABASE_URL',
-      'LOG_LEVEL',
-    ]);
+    expect(issues.map((issue) => issue.variable)).toEqual(['PORT', 'DATABASE_URL', 'LOG_LEVEL']);
   });
 });

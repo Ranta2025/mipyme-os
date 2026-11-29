@@ -8,6 +8,7 @@ import {
   type ErrorDetail,
   VALIDATION_ERROR,
 } from './error-envelope';
+import { ApiErrorException } from './api-error.exception';
 import type { JsonLoggerService } from '../logging/json-logger.service';
 import { currentRequestId } from '../logging/request-context';
 import { REQUEST_ID_HEADER, resolveRequestId } from '../logging/request-logging.middleware';
@@ -61,6 +62,17 @@ function customDetail(payload: string | object, status: number): string | undefi
 }
 
 export function describeException(exception: unknown): DescribedException {
+  // An explicit api error already carries the code and the message the contract
+  // fixes for that situation, so neither is re-derived from the status.
+  if (exception instanceof ApiErrorException) {
+    return {
+      status: exception.getStatus(),
+      detail: exception.detail,
+      ...(exception.errorDetails !== undefined ? { details: exception.errorDetails } : {}),
+      thrown: exception.detail.message,
+    };
+  }
+
   if (exception instanceof HttpException) {
     const status = exception.getStatus();
     const payload = exception.getResponse();

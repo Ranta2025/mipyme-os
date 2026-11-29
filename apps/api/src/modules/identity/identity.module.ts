@@ -1,0 +1,212 @@
+import { Module } from '@nestjs/common';
+import { APP_GUARD } from '@nestjs/core';
+import { APP_CONFIG, type AppConfig } from '../../platform/config/app.config';
+import { PostgresUnitOfWork } from '../../platform/database/postgres-unit-of-work';
+import { AuditRepository, AUDIT_REPOSITORY } from './application/ports/audit.repository';
+import {
+  BUSINESS_REPOSITORY,
+  type BusinessRepository,
+} from './application/ports/business.repository';
+import { SESSION_REPOSITORY, type SessionRepository } from './application/ports/session.repository';
+import { USER_REPOSITORY, type UserRepository } from './application/ports/user.repository';
+import { LOGIN_SERVICE, LoginService } from './application/login.service';
+import { LOGOUT_SERVICE, LogoutService } from './application/logout.service';
+import { SESSION_SERVICE, SessionService } from './application/session.service';
+import { SETUP_SERVICE, SetupService } from './application/setup.service';
+import type { Clock } from './domain/ports/clock.port';
+import { CLOCK } from './domain/ports/clock.port';
+import { PASSWORD_HASHER, type PasswordHasher } from './domain/ports/password-hasher.port';
+import {
+  SESSION_TOKEN_PROVIDER,
+  type SessionTokenProvider,
+} from './domain/ports/session-token.port';
+import { CryptoSessionTokenProvider } from './infrastructure/crypto-session-token';
+import { NodeArgon2PasswordHasher } from './infrastructure/node-argon2-password-hasher';
+import { PostgresAuditRepository } from './infrastructure/postgres-audit.repository';
+import { PostgresBusinessRepository } from './infrastructure/postgres-business.repository';
+import { PostgresSessionRepository } from './infrastructure/postgres-session.repository';
+import { PostgresUserRepository } from './infrastructure/postgres-user.repository';
+import { SystemClock } from './infrastructure/system-clock';
+import { SessionController } from './interface/session.controller';
+import { SessionGuard } from './interface/session.guard';
+import {
+  loginThrottlePolicyFrom,
+  sessionCookieSettingsFrom,
+  sessionExpiryPolicyFrom,
+} from './interface/identity-policies';
+import { SESSION_COOKIE_SETTINGS, type SessionCookieSettings } from './interface/session-cookie';
+import { SetupController } from './interface/setup.controller';
+
+/**
+ * Identity module: first run, login, sessions and their audit trail (S2-S7).
+ *
+ * The wiring is the hexagonal shape of the project: ports are class tokens the
+ * application declares, adapters live in `infrastructure/`, controllers and the
+ * guard in `interface/`, and the use cases are plain classes built by factories
+ * so no Nest decorator leaks into `application/`.
+ *
+ * The platform is a global module (configuration, `UnitOfWork`, the pool), so this
+ * module injects `APP_CONFIG` and `PostgresUnitOfWork` without importing it and
+ * without creating a second pool.
+ *
+ * The session guard is registered globally here: every route of the API requires a
+ * session unless its handler carries `@Public()` (S5).
+ */
+@Module({
+  controllers: [SetupController, SessionController],
+  providers: [
+    {
+      provide: SESSION_COOKIE_SETTINGS,
+      useFactory: (config: AppConfig): SessionCookieSettings => sessionCookieSettingsFrom(config),
+      inject: [APP_CONFIG],
+    },
+    {
+      provide: PASSWORD_HASHER,
+      useFactory: (): PasswordHasher => new NodeArgon2PasswordHasher(),
+    },
+    {
+      provide: SESSION_TOKEN_PROVIDER,
+      useFactory: (): SessionTokenProvider => new CryptoSessionTokenProvider(),
+    },
+    { provide: CLOCK, useFactory: (): Clock => new SystemClock() },
+    {
+      provide: BUSINESS_REPOSITORY,
+      useFactory: (unitOfWork: PostgresUnitOfWork): BusinessRepository =>
+        new PostgresBusinessRepository(unitOfWork),
+      inject: [PostgresUnitOfWork],
+    },
+    {
+      provide: USER_REPOSITORY,
+      useFactory: (unitOfWork: PostgresUnitOfWork): UserRepository =>
+        new PostgresUserRepository(unitOfWork),
+      inject: [PostgresUnitOfWork],
+    },
+    {
+      provide: SESSION_REPOSITORY,
+      useFactory: (unitOfWork: PostgresUnitOfWork): SessionRepository =>
+        new PostgresSessionRepository(unitOfWork),
+      inject: [PostgresUnitOfWork],
+    },
+    {
+      provide: AUDIT_REPOSITORY,
+      useFactory: (unitOfWork: PostgresUnitOfWork): AuditRepository =>
+        new PostgresAuditRepository(unitOfWork),
+      inject: [PostgresUnitOfWork],
+    },
+    {
+      provide: SETUP_SERVICE,
+      useFactory: (
+        unitOfWork: PostgresUnitOfWork,
+        businesses: BusinessRepository,
+        users: UserRepository,
+        sessions: SessionRepository,
+        audit: AuditRepository,
+        passwordHasher: PasswordHasher,
+        tokens: SessionTokenProvider,
+        clock: Clock,
+        config: AppConfig,
+      ): SetupService =>
+        new SetupService({
+          unitOfWork,
+          businesses,
+          users,
+          sessions,
+          audit,
+          passwordHasher,
+          tokens,
+          clock,
+          sessionPolicy: sessionExpiryPolicyFrom(config),
+        }),
+      inject: [
+        PostgresUnitOfWork,
+        BUSINESS_REPOSITORY,
+        USER_REPOSITORY,
+        SESSION_REPOSITORY,
+        AUDIT_REPOSITORY,
+        PASSWORD_HASHER,
+        SESSION_TOKEN_PROVIDER,
+        CLOCK,
+        APP_CONFIG,
+      ],
+    },
+    {
+      provide: LOGIN_SERVICE,
+      useFactory: (
+        unitOfWork: PostgresUnitOfWork,
+        businesses: BusinessRepository,
+        users: UserRepository,
+        sessions: SessionRepository,
+        audit: AuditRepository,
+        passwordHasher: PasswordHasher,
+        tokens: SessionTokenProvider,
+        clock: Clock,
+        config: AppConfig,
+      ): LoginService =>
+        new LoginService({
+          unitOfWork,
+          businesses,
+          users,
+          sessions,
+          audit,
+          passwordHasher,
+          tokens,
+          clock,
+          sessionPolicy: sessionExpiryPolicyFrom(config),
+          throttle: loginThrottlePolicyFrom(config),
+        }),
+      inject: [
+        PostgresUnitOfWork,
+        BUSINESS_REPOSITORY,
+        USER_REPOSITORY,
+        SESSION_REPOSITORY,
+        AUDIT_REPOSITORY,
+        PASSWORD_HASHER,
+        SESSION_TOKEN_PROVIDER,
+        CLOCK,
+        APP_CONFIG,
+      ],
+    },
+    {
+      provide: SESSION_SERVICE,
+      useFactory: (
+        unitOfWork: PostgresUnitOfWork,
+        users: UserRepository,
+        businesses: BusinessRepository,
+        sessions: SessionRepository,
+        tokens: SessionTokenProvider,
+        clock: Clock,
+        config: AppConfig,
+      ): SessionService =>
+        new SessionService({
+          unitOfWork,
+          users,
+          businesses,
+          sessions,
+          tokens,
+          clock,
+          sessionPolicy: sessionExpiryPolicyFrom(config),
+        }),
+      inject: [
+        PostgresUnitOfWork,
+        USER_REPOSITORY,
+        BUSINESS_REPOSITORY,
+        SESSION_REPOSITORY,
+        SESSION_TOKEN_PROVIDER,
+        CLOCK,
+        APP_CONFIG,
+      ],
+    },
+    {
+      provide: LOGOUT_SERVICE,
+      useFactory: (
+        unitOfWork: PostgresUnitOfWork,
+        sessions: SessionRepository,
+        audit: AuditRepository,
+        clock: Clock,
+      ): LogoutService => new LogoutService({ unitOfWork, sessions, audit, clock }),
+      inject: [PostgresUnitOfWork, SESSION_REPOSITORY, AUDIT_REPOSITORY, CLOCK],
+    },
+    { provide: APP_GUARD, useClass: SessionGuard },
+  ],
+})
+export class IdentityModule {}

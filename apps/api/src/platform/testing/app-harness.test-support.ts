@@ -13,12 +13,20 @@ import type { AppConfig } from '../config/app.config';
 
 export const TEST_APP_NAME = 'MiPyME OS API';
 
-export function testConfig(overrides: Partial<AppConfig> & Pick<AppConfig, 'databaseUrl'>): AppConfig {
+export function testConfig(
+  overrides: Partial<AppConfig> & Pick<AppConfig, 'databaseUrl'>,
+): AppConfig {
   return {
     nodeEnv: 'test',
     port: 3000,
     logLevel: 'error',
     databaseProbeTimeoutMs: 400,
+    sessionCookieName: 'mipyme_session',
+    sessionAbsoluteTtlSeconds: 43_200,
+    sessionIdleTtlSeconds: 1_800,
+    sessionCookieSecure: false,
+    loginMaxFailures: 5,
+    loginThrottleWindowSeconds: 900,
     ...overrides,
   };
 }
@@ -69,7 +77,10 @@ export interface HttpResponse {
 }
 
 export async function getJson(url: string, init?: RequestInit): Promise<HttpResponse> {
-  const response = await fetch(url, { ...init, headers: { accept: 'application/json', ...init?.headers } });
+  const response = await fetch(url, {
+    ...init,
+    headers: { accept: 'application/json', ...init?.headers },
+  });
   const text = await response.text();
   let body: unknown;
   try {

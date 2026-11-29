@@ -8,12 +8,18 @@ import {
   testConfig,
   type TestApp,
 } from '../testing/app-harness.test-support';
+import { Public } from './public-route';
 
 /**
  * Controllers that only exist for this test: they force the two failure shapes
  * the filter must cover over a real HTTP request. They live here instead of in
  * `src/` so no diagnostic route ships with the API.
+ *
+ * They are marked public because the global session guard closes every route by
+ * default (S5): these controllers exist to force a 500 and a 400, and a 401 from
+ * the guard would hide the filter they test.
  */
+@Public()
 @Controller('boom')
 class BoomController {
   @Get()
@@ -22,6 +28,7 @@ class BoomController {
   }
 }
 
+@Public()
 @Controller('validacion')
 class ValidationController {
   @Get()
@@ -40,7 +47,10 @@ afterEach(async () => {
 async function bootWithErrorRoutes(): Promise<TestApp> {
   const port = await closedPort();
   return await bootTestApp(
-    testConfig({ databaseUrl: `postgres://mipyme:clave@127.0.0.1:${port}/mipyme`, databaseProbeTimeoutMs: 200 }),
+    testConfig({
+      databaseUrl: `postgres://mipyme:clave@127.0.0.1:${port}/mipyme`,
+      databaseProbeTimeoutMs: 200,
+    }),
     [BoomController, ValidationController],
   );
 }
@@ -55,7 +65,9 @@ describe('error envelope over HTTP', () => {
     expect(response.headers.get('content-type')).toContain('application/json');
     const envelope = response.body as ApiErrorEnvelope;
     expect(envelope.error.code).toBe('INTERNAL_ERROR');
-    expect(envelope.error.message).toBe('Ocurrió un error inesperado. Inténtalo de nuevo más tarde.');
+    expect(envelope.error.message).toBe(
+      'Ocurrió un error inesperado. Inténtalo de nuevo más tarde.',
+    );
     expect(envelope.error.requestId).toBe(response.headers.get('x-request-id'));
     const serialized = JSON.stringify(response.body);
     expect(serialized).not.toContain('postgres://');
