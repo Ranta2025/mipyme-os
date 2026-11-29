@@ -2,17 +2,23 @@
  * Cross-site request forgery check of the identity endpoints (S5).
  *
  * A state-changing request is refused when the `Origin` the browser reports is
- * not the host the request was addressed to. That is the same-origin rule the
+ * not the origin the request was addressed to. That is the same-origin rule the
  * panel already lives by — it always talks to its own origin, in development
  * through the Vite proxy and in the delivery through nginx — so it costs no
  * configuration list to keep in sync with the deployment.
  *
- * Only the host is compared, not the port: the panel proxy forwards `Host`
- * without its port (`$host` in nginx), so comparing ports would refuse every
- * real request of the delivered stack. A page on another port of the same host
- * is not a cross-site attacker in this threat model (it would need to run on the
- * machine the cashier uses), and `SameSite=Lax` already stops the cookie from a
- * different site from being sent at all.
+ * **Host and port are compared; the scheme is not.** The port is part of the
+ * origin: a page served from another port of the same machine is a different
+ * origin and can be a foreign page, so `Origin: http://127.0.0.1:1` against a
+ * server on `127.0.0.1:8180` is refused. The port only matches when the proxy
+ * forwards the `Host` it received (`$http_host` in nginx, and the Vite dev proxy
+ * keeps it too); a proxy that sends `$host` would drop the port and every real
+ * request would be refused, which is why the panel configuration does not do it.
+ *
+ * The scheme is intentionally ignored: the panel is served over HTTPS by a
+ * proxy that terminates TLS and forwards plain HTTP to the API, so the API sees
+ * `http` behind a browser `https` origin. Host and port identify the peer that
+ * matters; `SameSite=Lax` already keeps the cookie off other sites.
  *
  * A request with no `Origin` is let through on purpose: browsers send it on every
  * POST/PUT/PATCH/DELETE, so a missing one comes from a non-browser client such as
@@ -26,10 +32,17 @@ export interface OriginCheckInput {
   readonly host?: string | undefined;
 }
 
-/** Host of a `Host`-style header value, or `undefined` when it cannot be read. */
-function hostnameOf(host: string): string | undefined {
+interface HostAndPort {
+  readonly hostname: string;
+  /** Empty when the value carries no explicit port. */
+  readonly port: string;
+}
+
+/** Host and port of a `Host`-style header value, or `undefined` when unreadable. */
+function parseHost(host: string): HostAndPort | undefined {
   try {
-    return new URL(`http://${host.trim()}`).hostname.toLowerCase();
+    const url = new URL(`http://${host.trim()}`);
+    return { hostname: url.hostname.toLowerCase(), port: url.port };
   } catch {
     return undefined;
   }
@@ -50,21 +63,21 @@ export function isForeignOrigin(input: OriginCheckInput): boolean {
     return false;
   }
 
-  let originHost: string;
+  let originHost: HostAndPort;
   try {
     const url = new URL(origin);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
       return true;
     }
-    originHost = url.hostname.toLowerCase();
+    originHost = { hostname: url.hostname.toLowerCase(), port: url.port };
   } catch {
     // `Origin: null` (opaque origin) and malformed values are not our own.
     return true;
   }
 
-  const requestHost = hostnameOf(host);
+  const requestHost = parseHost(host);
   if (requestHost === undefined) {
     return false;
   }
-  return originHost !== requestHost;
+  return originHost.hostname !== requestHost.hostname || originHost.port !== requestHost.port;
 }

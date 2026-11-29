@@ -5,6 +5,10 @@ import { isForeignOrigin } from './origin-check';
  * S5: a state-changing request from a foreign origin is refused. Browsers always
  * send `Origin` on POST/PUT/PATCH/DELETE, so a missing one comes from a
  * non-browser client that cannot be tricked into sending the cookie.
+ *
+ * Host **and** port are compared: another port of the same machine is another
+ * origin. The scheme is not compared, because a TLS-terminating proxy in front of
+ * the API makes the browser's `https` origin reach the API as plain HTTP.
  */
 describe('CSRF origin check (S5)', () => {
   it('does not look at the origin of a safe method', () => {
@@ -22,15 +26,41 @@ describe('CSRF origin check (S5)', () => {
     ).toBe(false);
   });
 
-  it('allows the same host seen through the panel proxy, which strips the port from Host', () => {
+  it('refuses the same host on another port', () => {
+    expect(
+      isForeignOrigin({ method: 'POST', origin: 'http://127.0.0.1:1', host: '127.0.0.1:8180' }),
+    ).toBe(true);
+    expect(
+      isForeignOrigin({ method: 'POST', origin: 'http://app.local:5173', host: 'app.local:8180' }),
+    ).toBe(true);
+    // The proxy used to strip the port from Host; that shape is ambiguous now and
+    // is refused on purpose, which is why nginx forwards `$http_host`.
     expect(
       isForeignOrigin({ method: 'POST', origin: 'http://app.local:8180', host: 'app.local' }),
+    ).toBe(true);
+  });
+
+  it('ignores the scheme, so a TLS-terminating proxy keeps working', () => {
+    expect(
+      isForeignOrigin({ method: 'POST', origin: 'https://app.local', host: 'app.local' }),
+    ).toBe(false);
+    expect(
+      isForeignOrigin({ method: 'POST', origin: 'https://app.local:8180', host: 'app.local:8180' }),
+    ).toBe(false);
+  });
+
+  it('allows the ports to match with no explicit port on either side', () => {
+    expect(
+      isForeignOrigin({ method: 'POST', origin: 'http://app.local', host: 'app.local' }),
     ).toBe(false);
   });
 
   it('allows the IPv6 loopback in both shapes', () => {
+    expect(
+      isForeignOrigin({ method: 'POST', origin: 'http://[::1]:8180', host: '[::1]:8180' }),
+    ).toBe(false);
     expect(isForeignOrigin({ method: 'POST', origin: 'http://[::1]:8180', host: '[::1]' })).toBe(
-      false,
+      true,
     );
   });
 

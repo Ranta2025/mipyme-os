@@ -9,6 +9,8 @@
  * it is plain TypeScript, so it is unit-tested without a Nest container.
  */
 
+import { type CidrRange, parseCidr } from '../net/cidr';
+
 export type NodeEnvironment = 'development' | 'test' | 'production';
 
 /** Log levels from least to most verbose. */
@@ -32,6 +34,12 @@ export interface AppConfig {
   readonly loginMaxFailures: number;
   /** Window of the login throttle, in seconds (S3). */
   readonly loginThrottleWindowSeconds: number;
+  /**
+   * Peers whose `X-Real-IP` is believed, already parsed (S3). Empty — the
+   * default — trusts nobody, so every request is counted by its socket address
+   * and a client cannot pick its own throttle bucket with a header.
+   */
+  readonly trustedProxyCidrs: readonly CidrRange[];
 }
 
 /** Nest provider token for the validated configuration. */
@@ -190,6 +198,36 @@ function readCookieSecure(
 }
 
 /**
+ * `IDENTITY_TRUSTED_PROXY_CIDRS` is a comma-separated list of CIDRs: those
+ * peers may report the client address in `X-Real-IP`. Every value is parsed at
+ * boot, so a typo stops the process instead of silently trusting nothing (or
+ * everything) and leaving the per-address throttle keyed on the proxy.
+ */
+function readTrustedProxies(issues: ConfigIssue[], env: NodeJS.ProcessEnv): readonly CidrRange[] {
+  const raw = read(env, 'IDENTITY_TRUSTED_PROXY_CIDRS');
+  if (raw === undefined) {
+    return [];
+  }
+  const values = raw
+    .split(',')
+    .map((value) => value.trim())
+    .filter((value) => value !== '');
+  const ranges: CidrRange[] = [];
+  for (const value of values) {
+    const range = parseCidr(value);
+    if (range === undefined) {
+      issues.push({
+        variable: 'IDENTITY_TRUSTED_PROXY_CIDRS',
+        message: 'admite solo rangos CIDR separados por comas, por ejemplo 10.0.0.0/8.',
+      });
+      return [];
+    }
+    ranges.push(range);
+  }
+  return ranges;
+}
+
+/**
  * Validates the whole environment and returns the typed configuration.
  * Variables outside this schema (the ones the operating system owns) are left
  * untouched on purpose: a shared process environment is not a closed schema.
@@ -247,6 +285,7 @@ export function loadAppConfig(env: NodeJS.ProcessEnv): AppConfig {
     LOGIN_THROTTLE_WINDOW_RANGE,
     DEFAULT_LOGIN_THROTTLE_WINDOW_SECONDS,
   );
+  const trustedProxyCidrs = readTrustedProxies(issues, env);
 
   if (issues.length > 0) {
     throw new EnvironmentValidationError(issues);
@@ -264,5 +303,6 @@ export function loadAppConfig(env: NodeJS.ProcessEnv): AppConfig {
     sessionCookieSecure,
     loginMaxFailures,
     loginThrottleWindowSeconds,
+    trustedProxyCidrs,
   };
 }

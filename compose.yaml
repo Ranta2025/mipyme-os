@@ -71,6 +71,12 @@ services:
       IDENTITY_SESSION_IDLE_TTL_SECONDS: ${IDENTITY_SESSION_IDLE_TTL_SECONDS:-1800}
       IDENTITY_LOGIN_MAX_FAILURES: ${IDENTITY_LOGIN_MAX_FAILURES:-5}
       IDENTITY_LOGIN_THROTTLE_WINDOW_SECONDS: ${IDENTITY_LOGIN_THROTTLE_WINDOW_SECONDS:-900}
+      # Peers whose X-Real-IP is believed (S3). Inside Compose the API only sees
+      # private-network addresses: nginx in front of the panel sets X-Real-IP from
+      # the real client, so each browser keeps its own throttle bucket, while a
+      # client that reaches the published API port directly counts by its socket
+      # address. The empty default outside Compose trusts nobody.
+      IDENTITY_TRUSTED_PROXY_CIDRS: '${IDENTITY_TRUSTED_PROXY_CIDRS:-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}'
     ports:
       - '${API_PORT:-3100}:3000'
     depends_on:

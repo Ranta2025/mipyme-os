@@ -16,6 +16,9 @@ const IDENTITY_DEFAULTS = {
   sessionCookieSecure: false,
   loginMaxFailures: 5,
   loginThrottleWindowSeconds: 900,
+  // Trust nobody: a peer that is not a declared proxy cannot choose its own
+  // throttle bucket with a header (S3).
+  trustedProxyCidrs: [],
 };
 
 describe('loadAppConfig', () => {
@@ -45,6 +48,7 @@ describe('loadAppConfig', () => {
       IDENTITY_SESSION_COOKIE_SECURE: 'false',
       IDENTITY_LOGIN_MAX_FAILURES: '3',
       IDENTITY_LOGIN_THROTTLE_WINDOW_SECONDS: '120',
+      IDENTITY_TRUSTED_PROXY_CIDRS: '10.0.0.0/8, 172.16.0.0/12 ,192.168.0.0/16',
     });
 
     expect(config).toEqual({
@@ -59,7 +63,24 @@ describe('loadAppConfig', () => {
       sessionCookieSecure: false,
       loginMaxFailures: 3,
       loginThrottleWindowSeconds: 120,
+      trustedProxyCidrs: [
+        { network: '10.0.0.0', prefix: 8, family: 4 },
+        { network: '172.16.0.0', prefix: 12, family: 4 },
+        { network: '192.168.0.0', prefix: 16, family: 4 },
+      ],
     });
+  });
+
+  it('trusts no proxy by default and refuses a value that is not a CIDR list (S3)', () => {
+    expect(loadAppConfig(validEnv()).trustedProxyCidrs).toEqual([]);
+    expect(loadAppConfig({ ...validEnv(), IDENTITY_TRUSTED_PROXY_CIDRS: '  ' }).trustedProxyCidrs).toEqual(
+      [],
+    );
+    for (const value of ['10.0.0.0', '10.0.0.0/33', 'proxies/8', '10.0.0.0/8,nada']) {
+      expect(() =>
+        loadAppConfig({ ...validEnv(), IDENTITY_TRUSTED_PROXY_CIDRS: value }),
+      ).toThrow(EnvironmentValidationError);
+    }
   });
 
   it('turns the session cookie Secure on in production by default (S4)', () => {
