@@ -33,3 +33,6 @@ Objective: start the Cuban MSME management app. Branch: feat/phase-0-foundation.
 - Advisories left: money constructor does not enforce the scale-8 limit; `apps/api/Dockerfile` cites a missing decision 0004; bad JSON body echoes parser text in `error.details`.
 - Not run: GitHub workflow. `.env.example`: denied by permission settings for both agents; the user creates it.
 - 2026-11-28: native review of 85810f3..8c18ff2 unavailable: lens_context_budget_exceeded (no authority created). Needs smaller candidates; pending user decision.
+- 2026-11-29 (user): "revisa lo de la fase 0 que todo este bien y si pasa todo sigue con la siguente". Rerun at a822d1a: npm ci, lint, typecheck, check:arch (13/13), 117 API + 42 web tests, 13 integration tests, build, compose up (health ok, web 200, proxy 200, degraded with DB stopped): all pass.
+- 2026-11-29: correction: the "missing decision 0004" advisory was wrong; 0004 is in `docs/decisiones/README.md`.
+- 2026-11-29: phase 0 closes without native review (budget exceeded) and with `.env.example` still missing. Phase 1 is tracked in `odd/tasks/identity.md`.
