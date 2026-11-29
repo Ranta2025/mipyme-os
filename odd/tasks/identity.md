@@ -57,12 +57,12 @@ Open findings of the verifier and the native reviews. Not part of B2.
 
 ## Tasks
 - B1 (S2-S9) delegated to gentle-shell, done: 091fa6f, 781b1a1, e2efcfb, 6ea7bd4, b5b459f; corrections 5225b69, 68aff92, 81bb9df, fe3bd44, 305b36a, 30fb61d. Verified; native review partial (see Log).
-- B2 (S1, S10-S22) ready to delegate, NOT sent yet (user: continue later). Route: delegated to gentle-shell (user rule).
-  - B2.1 (S18) drizzle-kit snapshots, alone in its commit. Pending.
-  - B2.2 (S11, S16, S19-S22) contracts and migrations (single owner, audit events and target user). Pending, before B2.3 and B2.4.
-  - B2.3 (S10-S16, S19-S22) API, parallel with B2.4. Pending.
-  - B2.4 (S17) web, parallel with B2.3. Pending.
-  - B2.5 docs: decision 0007 (permissions) and README. Pending.
+- B2 (S1, S10-S22) delegated to gentle-shell (user rule). Implemented cbf8510..e0ae2aa; verify found 5 blockers, correction round 1 pending.
+  - B2.1 (S18) done: bfdcfea.
+  - B2.2 (S11, S16, S19-S22) done: bb31aee.
+  - B2.3 (S10-S16, S19-S22) API: 437ca7e, 914dcd9, 2b82da0, 42499c5, 715c6f7, 7d9b218, 6c1e639, d14081a, b302015, e0ae2aa. Reopened: BL1-BL3.
+  - B2.4 (S17) web: 55ac887, fd3cc99, d6a81bc, 6cad1de. Reopened: BL4, BL5.
+  - B2.5 done: 399cb07.
 - B3 (S1) pending: branches and audit screen.
 - B4 (S1) pending: backups and restore.
 - H (S23-S27) specified, pending: after B2 and before publishing the demo. It can run before B3.
@@ -93,3 +93,6 @@ Open findings of the verifier and the native reviews. Not part of B2.
 - Start here (replaces the earlier "Resume here" note): run `bridge.sh lint mipyme-p1-b2`, then `bridge.sh send gentle mipyme-p1-b2 /home/ranta/programacion/mipyme-os`, then `bridge.sh wait mipyme-p1-b2` in the background (do not edit bridge.sh while it waits). On the report: check delegation (two parallel writers) and commit sizes, rerun a check, independent verifier over this whole document (B2 scope), then native review per commit slice (consent is the user's); corrections to the same agent; close. Review base for B2: the commit HEAD points to when the task is sent. B3, B4, catalog and inventory are specified later, while the previous block is being implemented.
 
 - 2026-11-29 (user): "continua". B2 delegated to gentle-shell (task mipyme-p1-b2). The review base for B2 is the commit that adds this line.
+- 2026-11-29: B2 report done. Delegation checked in the gentle-shell session: explorer, then one writer each for B2.1, B2.2, the API and web writers launched in the same turn, then docs. 17 commits, no AI attribution, all within the allowed surfaces; 2b82da0 (775) and d6a81bc (841) exceed the 600-line note. Parent rerun at e0ae2aa: lint, typecheck, check:arch and `npm test` (8 contracts, 258 API, 140 web) pass.
+- 2026-11-29: independent verify of cbf8510..e0ae2aa (integration 61/61, build and `db:generate` clean, migration over data made by the block 1 app, 177 permission cases through HTTP with 0 mismatches, S2-S7 and S9 rechecked live; S8 from code and tests). Five blockers: BL1 a login in flight survives a manager reset (24/24) or a deactivation (3/24, usable again after reactivation) (S13); BL2 own password change deadlocks with a login of the same user and answers 500 (18/18) (S13, S14); BL3 a non-uuid target id answers 500 instead of 404 (S12); BL4 every role is offered the users link in Ajustes (S17); BL5 the owner cannot change their own full name in the web app (S11, S17).
+- 2026-11-29: verify advisories, later work: unknown body fields are accepted and ignored (as in block 1); direct SQL can demote the only owner (no API path does); the reset panel does not name the target user; own-password validation repeats the password rule instead of reusing the shared helper; audit time is taken before lock waits; argon2 runs inside transactions holding row locks (belongs to S23). Not checked in a browser: phone width, light/dark, 44 px targets. `?vista=` URLs accepted: no spec requires child URLs.
