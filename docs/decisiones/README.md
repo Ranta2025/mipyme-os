@@ -11,6 +11,7 @@ alternativa descartada y la consecuencia conocida.
 - 0004 — `packages/contracts` se compila a `dist`
 - [0005 — Entrega: Docker Compose de tres servicios](0005-entrega-docker.md)
 - [0006 — Identidad: sesiones, guarda global y auditoría](0006-identidad-sesiones.md)
+- [0007 — Permisos: matriz por rol, un solo propietario y endpoints cerrados por defecto](0007-permisos.md)
 
 ## 0002 — Vitest como único ejecutor de pruebas
 

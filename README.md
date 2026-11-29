@@ -391,6 +391,20 @@ exigen sesión.
   sesión, nunca del cuerpo ni de la URL: la guarda es global y una ruta se abre solo con
   `@Public()` (salud, estado del arranque, arranque e ingreso).
 
+### Usuarios, roles y permisos
+
+Hay cuatro roles: `owner`, `admin`, `cashier` y `warehouse`. El propietario es uno solo
+por instalación, lo crea el primer arranque y nadie puede darlo ni quitarlo; la base lo
+garantiza con un índice único parcial y con la exigencia de que esté activo. Un `admin`
+gestiona cuentas operativas (`cashier`, `warehouse`): crearlas, cambiarles el nombre y el
+rol, desactivarlas, reactivarlas y fijarles una contraseña nueva. Solo el propietario crea
+o gestiona administradores. La contraseña propia la cambia cada persona pidiendo la
+actual, y quien crea una cuenta escribe la contraseña inicial: no hay cambio forzado en el
+primer ingreso. Nadie cambia su propio rol ni se desactiva, las cuentas no se borran y el
+nombre de usuario no se edita. Las capacidades, la regla del propietario único y los
+endpoints cerrados por defecto están en
+[decisiones/0007-permisos.md](docs/decisiones/0007-permisos.md).
+
 ## Persistencia: puerto `UnitOfWork` y Drizzle
 
 La decisión y sus medidas están en
