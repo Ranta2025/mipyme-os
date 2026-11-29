@@ -119,7 +119,7 @@ describe('LoginService (S3)', () => {
       password: 'otra clave',
       address: '10.0.0.5',
     });
-    users.setActive({ id: 'user-1', businessId: 'business-1', isActive: false });
+    await users.setActive({ id: 'user-1', businessId: 'business-1', isActive: false });
     const inactive = await service.login({
       username: 'ana',
       password: PASSWORD,
