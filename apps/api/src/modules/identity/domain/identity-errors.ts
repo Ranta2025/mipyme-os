@@ -25,6 +25,54 @@ export class UsernameAlreadyTakenError extends Error {
   }
 }
 
+/** The signed-in role does not carry the capability, or the target is out of reach (S11, S12). */
+export class ForbiddenError extends Error {
+  constructor() {
+    super('The signed-in role cannot perform this action.');
+    this.name = 'ForbiddenError';
+  }
+}
+
+/** Nobody gives or removes the owner role, manages the owner or deactivates it (S11). */
+export class OwnerImmutableError extends Error {
+  constructor() {
+    super('The owner of the business cannot be managed from here.');
+    this.name = 'OwnerImmutableError';
+  }
+}
+
+/** Nobody changes its own role or deactivates itself (S11). */
+export class SelfManagementError extends Error {
+  constructor() {
+    super('Nobody can change its own role or deactivate itself.');
+    this.name = 'SelfManagementError';
+  }
+}
+
+/** The own password has its own screen; the manager action cannot reset it (S21). */
+export class OwnPasswordViaManagerError extends Error {
+  constructor() {
+    super('The own password is changed from the own-password action, not by a manager.');
+    this.name = 'OwnPasswordViaManagerError';
+  }
+}
+
+/** The requested user does not exist inside the session's business (S12). */
+export class UserNotFoundError extends Error {
+  constructor() {
+    super('The requested user does not exist in this business.');
+    this.name = 'UserNotFoundError';
+  }
+}
+
+/** A role outside the assignable set (`owner` included) was requested (S11). */
+export class RoleNotAssignableError extends Error {
+  constructor() {
+    super('The requested role cannot be assigned.');
+    this.name = 'RoleNotAssignableError';
+  }
+}
+
 /** No session, or an expired, revoked or orphaned one (S4, S5). */
 export class UnauthenticatedError extends Error {
   constructor() {

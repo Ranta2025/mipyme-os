@@ -1,4 +1,4 @@
-import type { SessionUser, UserRole } from '@mipyme-os/contracts';
+import type { SessionUser, UserRole, UserSummary } from '@mipyme-os/contracts';
 
 /**
  * A user of the business. `passwordHash` is the argon2id string and never leaves
@@ -22,5 +22,16 @@ export function toSessionUser(user: User): SessionUser {
     fullName: user.fullName,
     username: user.username,
     role: user.role,
+  };
+}
+
+/** One row of the user list (S20): no password, hash or session either (S6). */
+export function toUserSummary(user: User): UserSummary {
+  return {
+    id: user.id,
+    fullName: user.fullName,
+    username: user.username,
+    role: user.role,
+    isActive: user.isActive,
   };
 }

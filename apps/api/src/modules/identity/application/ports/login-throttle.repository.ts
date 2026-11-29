@@ -31,6 +31,10 @@ export interface LoginThrottleRepository {
    * makes a check-then-act on the failure count safe.
    */
   lock(key: LoginAttemptKey): Promise<void>;
-  /** Failures recorded for this username **or** from this address since `since`. */
+  /**
+   * Failures recorded for this username **or** from this address since `since`.
+   * Counts the failed logins and the failed own-password changes: both spend the
+   * same per-username and per-address budget (S22).
+   */
   countFailures(query: LoginFailureWindow): Promise<number>;
 }

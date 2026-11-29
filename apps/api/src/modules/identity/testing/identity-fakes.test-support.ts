@@ -26,7 +26,19 @@ import type {
   LoginThrottleRepository,
 } from '../application/ports/login-throttle.repository';
 import type { NewSession, SessionRepository } from '../application/ports/session.repository';
+import type {
+  RevokeUserSessionsInput,
+  SessionRevocationRepository,
+} from '../application/ports/session-revocation.repository';
 import type { NewUser, UserRepository } from '../application/ports/user.repository';
+import type {
+  UserActiveChange,
+  UserListQuery,
+  UserManagementRepository,
+  UserNameAndRoleChange,
+  UserPasswordHashChange,
+} from '../application/ports/user-management.repository';
+import { UsernameAlreadyTakenError } from '../domain/identity-errors';
 import { normalizeUsername } from '../domain/username';
 
 export interface IdentitySnapshot {
@@ -166,10 +178,14 @@ export class FakeBusinessRepository implements BusinessRepository {
   }
 }
 
-export class FakeUserRepository implements UserRepository {
+export class FakeUserRepository implements UserRepository, UserManagementRepository {
   constructor(private readonly store: FakeIdentityStore) {}
 
   create(input: NewUser): Promise<User> {
+    const normalized = normalizeUsername(input.username);
+    if (this.store.users.some((user) => normalizeUsername(user.username) === normalized)) {
+      return Promise.reject(new UsernameAlreadyTakenError());
+    }
     const user: User = {
       id: randomUUID(),
       businessId: input.businessId,
@@ -194,14 +210,68 @@ export class FakeUserRepository implements UserRepository {
     return Promise.resolve(this.store.users.find((user) => user.id === id));
   }
 
-  setActive(id: string, isActive: boolean): void {
-    this.store.users = this.store.users.map((user) =>
-      user.id === id ? { ...user, isActive } : user,
+  createUser(input: NewUser): Promise<User> {
+    return this.create(input);
+  }
+
+  list(query: UserListQuery): Promise<readonly User[]> {
+    return Promise.resolve(
+      this.store.users
+        .filter((user) => user.businessId === query.businessId)
+        .sort((left, right) => left.fullName.localeCompare(right.fullName)),
     );
+  }
+
+  findInBusiness(id: string, businessId: string): Promise<User | undefined> {
+    return Promise.resolve(
+      this.store.users.find((user) => user.id === id && user.businessId === businessId),
+    );
+  }
+
+  lockByIds(ids: readonly string[]): Promise<readonly User[]> {
+    const wanted = new Set(ids);
+    return Promise.resolve(
+      this.store.users
+        .filter((user) => wanted.has(user.id))
+        .sort((left, right) => left.id.localeCompare(right.id)),
+    );
+  }
+
+  updateNameAndRole(input: UserNameAndRoleChange): Promise<User | undefined> {
+    let updated: User | undefined;
+    this.store.users = this.store.users.map((user) => {
+      if (user.id !== input.id || user.businessId !== input.businessId) {
+        return user;
+      }
+      updated = { ...user, fullName: input.fullName, role: input.role };
+      return updated;
+    });
+    return Promise.resolve(updated);
+  }
+
+  setActive(input: UserActiveChange): Promise<User | undefined> {
+    let updated: User | undefined;
+    this.store.users = this.store.users.map((user) => {
+      if (user.id !== input.id || user.businessId !== input.businessId) {
+        return user;
+      }
+      updated = { ...user, isActive: input.isActive };
+      return updated;
+    });
+    return Promise.resolve(updated);
+  }
+
+  setPasswordHash(input: UserPasswordHashChange): Promise<void> {
+    this.store.users = this.store.users.map((user) =>
+      user.id === input.id && user.businessId === input.businessId
+        ? { ...user, passwordHash: input.passwordHash }
+        : user,
+    );
+    return Promise.resolve();
   }
 }
 
-export class FakeSessionRepository implements SessionRepository {
+export class FakeSessionRepository implements SessionRepository, SessionRevocationRepository {
   constructor(private readonly store: FakeIdentityStore) {}
 
   create(input: NewSession): Promise<Session> {
@@ -236,6 +306,17 @@ export class FakeSessionRepository implements SessionRepository {
   revoke(sessionId: string, at: Date): Promise<void> {
     this.store.sessions = this.store.sessions.map((session) =>
       session.id === sessionId ? { ...session, revokedAt: at } : session,
+    );
+    return Promise.resolve();
+  }
+
+  revokeAllForUser(input: RevokeUserSessionsInput): Promise<void> {
+    this.store.sessions = this.store.sessions.map((session) =>
+      session.userId === input.userId &&
+      session.revokedAt === null &&
+      session.id !== input.exceptSessionId
+        ? { ...session, revokedAt: input.at }
+        : session,
     );
     return Promise.resolve();
   }
@@ -276,7 +357,7 @@ export class FakeLoginThrottleRepository implements LoginThrottleRepository {
   countFailures(query: LoginFailureWindow): Promise<number> {
     const failures = this.store.audit.filter(
       (entry) =>
-        entry.event === 'login_failed' &&
+        (entry.event === 'login_failed' || entry.event === 'password_change_failed') &&
         entry.occurredAt.getTime() >= query.since.getTime() &&
         (entry.username === query.username || entry.address === query.address),
     );
