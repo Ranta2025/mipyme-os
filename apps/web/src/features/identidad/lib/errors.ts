@@ -1,4 +1,9 @@
-import { IDENTITY_ERROR_CODES, IDENTITY_ERROR_MESSAGES } from '@mipyme-os/contracts';
+import {
+  IDENTITY_ERROR_CODES,
+  IDENTITY_ERROR_MESSAGES,
+  IDENTITY_VALIDATION_FIELD_BY_MESSAGE,
+  type IdentityField,
+} from '@mipyme-os/contracts';
 import type { ApiFailure } from '../../../shared/api/api-result';
 import { THROTTLED_MESSAGE, UNEXPECTED_MESSAGE, UNREACHABLE_MESSAGE } from './copy';
 
@@ -40,4 +45,73 @@ export function setupErrorMessage(failure: ApiFailure): string {
     return THROTTLED_MESSAGE;
   }
   return failure.message.trim() === '' ? UNEXPECTED_MESSAGE : failure.message;
+}
+
+/** Every body field the setup and login forms own, taken from the contract. */
+const IDENTITY_FIELDS: ReadonlySet<string> = new Set(
+  Object.values(IDENTITY_VALIDATION_FIELD_BY_MESSAGE),
+);
+
+function isIdentityField(value: string): value is IdentityField {
+  return IDENTITY_FIELDS.has(value);
+}
+
+/**
+ * A rejected payload, split by where each message belongs on the screen: next
+ * to the input the server named, or under the form when it names none.
+ */
+export interface ServerFieldErrors {
+  /** Messages to render under their own input. */
+  readonly fields: Partial<Record<IdentityField, string>>;
+  /** Messages with no field of their own; the form lists them as before. */
+  readonly others: readonly string[];
+}
+
+/**
+ * Places the validation messages of a failed call next to their field (S8).
+ *
+ * The server names the field of each message, so its `fieldErrors` win; a
+ * message it only sent as a bare `details` string still finds its field through
+ * `IDENTITY_VALIDATION_FIELD_BY_MESSAGE`, matched exactly (that table is the one
+ * place that says which input owns which message). A message outside the table,
+ * or one that names a field these forms do not have, stays in the form-level
+ * list rather than disappearing or crashing.
+ */
+export function splitServerFieldErrors(failure: ApiFailure): ServerFieldErrors {
+  const fields: Partial<Record<IdentityField, string>> = {};
+  const others: string[] = [];
+  if (failure.kind !== 'http') {
+    return { fields, others };
+  }
+
+  // The first message for a field wins, so `fieldErrors` take precedence over the
+  // bare `details` the same envelope repeats.
+  const place = (field: IdentityField, message: string): void => {
+    if (fields[field] === undefined) {
+      fields[field] = message;
+    }
+  };
+  const keep = (message: string): void => {
+    if (!others.includes(message)) {
+      others.push(message);
+    }
+  };
+
+  for (const { field, message } of failure.fieldErrors ?? []) {
+    if (isIdentityField(field)) {
+      place(field, message);
+    } else {
+      keep(message);
+    }
+  }
+  for (const detail of failure.details) {
+    const field: IdentityField | undefined = IDENTITY_VALIDATION_FIELD_BY_MESSAGE[detail];
+    if (field === undefined) {
+      keep(detail);
+    } else {
+      place(field, detail);
+    }
+  }
+
+  return { fields, others };
 }

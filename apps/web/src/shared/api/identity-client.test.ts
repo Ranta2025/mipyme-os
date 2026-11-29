@@ -2,7 +2,9 @@ import {
   IDENTITY_ERROR_CODES,
   IDENTITY_ERROR_MESSAGES,
   IDENTITY_PATHS,
+  IDENTITY_VALIDATION_MESSAGES,
   type ApiErrorEnvelope,
+  type FieldError,
 } from '@mipyme-os/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { TEST_SESSION } from '../../test/identity-fixtures';
@@ -19,6 +21,7 @@ function errorEnvelope(input: {
   readonly code: string;
   readonly message: string;
   readonly details?: readonly string[];
+  readonly fieldErrors?: readonly FieldError[];
 }): ApiErrorEnvelope {
   return {
     error: {
@@ -26,6 +29,7 @@ function errorEnvelope(input: {
       message: input.message,
       requestId: 'request-1',
       ...(input.details !== undefined ? { details: input.details } : {}),
+      ...(input.fieldErrors !== undefined ? { fieldErrors: input.fieldErrors } : {}),
     },
   };
 }
@@ -161,14 +165,86 @@ describe('identity client', () => {
   });
 
   it('falls back to the HTTP_<status> code when the body is not an envelope', async () => {
-    const fetchImpl = vi.fn<typeof fetch>(() => Promise.resolve(jsonResponse({}, 503)));
+    const fetchImpl = vi.fn<typeof fetch>(() => Promise.resolve(jsonResponse({}, 500)));
 
     const result = await createIdentityClient({ fetchImpl }).session();
 
     expect(result).toEqual({
       ok: false,
-      failure: { kind: 'http', status: 503, code: 'HTTP_503', message: '', details: [] },
+      failure: { kind: 'http', status: 500, code: 'HTTP_500', message: '', details: [] },
     });
+  });
+
+  it('treats a gateway status as unreachable even when the body is an envelope', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(() =>
+      Promise.resolve(
+        jsonResponse(
+          errorEnvelope({
+            code: 'SERVICE_UNAVAILABLE',
+            message: 'El servicio no está disponible.',
+          }),
+          503,
+        ),
+      ),
+    );
+
+    const result = await createIdentityClient({ fetchImpl }).session();
+
+    expect(result).toEqual({ ok: false, failure: { kind: 'unreachable' } });
+  });
+
+  it('keeps the field errors of a rejected payload paired with their field', async () => {
+    const message = IDENTITY_VALIDATION_MESSAGES.passwordMinLength;
+    const fetchImpl = vi.fn<typeof fetch>(() =>
+      Promise.resolve(
+        jsonResponse(
+          errorEnvelope({
+            code: 'VALIDATION_ERROR',
+            message: 'La solicitud tiene datos inválidos.',
+            details: [message],
+            fieldErrors: [{ field: 'password', message }],
+          }),
+          400,
+        ),
+      ),
+    );
+
+    const result = await createIdentityClient({ fetchImpl }).setup({
+      businessName: 'Bodega',
+      ownerFullName: 'Ana Pérez',
+      username: 'ana',
+      password: 'x',
+    });
+
+    expect(result.ok).toBe(false);
+    if (result.ok || result.failure.kind !== 'http') {
+      throw new Error('esperaba un fallo HTTP');
+    }
+    expect(result.failure.fieldErrors).toEqual([{ field: 'password', message }]);
+  });
+
+  it('drops field errors that are not pairs of strings', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(() =>
+      Promise.resolve(
+        jsonResponse(
+          errorEnvelope({
+            code: 'VALIDATION_ERROR',
+            message: 'La solicitud tiene datos inválidos.',
+            // A foreign body never becomes a field error the screen would render.
+            fieldErrors: [{ field: 1 }, null, 'password'] as unknown as readonly FieldError[],
+          }),
+          400,
+        ),
+      ),
+    );
+
+    const result = await createIdentityClient({ fetchImpl }).session();
+
+    expect(result.ok).toBe(false);
+    if (result.ok || result.failure.kind !== 'http') {
+      throw new Error('esperaba un fallo HTTP');
+    }
+    expect(result.failure.fieldErrors).toBeUndefined();
   });
 
   it('reports an unreachable API instead of a rejection when the request throws', async () => {

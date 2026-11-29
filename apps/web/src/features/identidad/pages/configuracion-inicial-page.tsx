@@ -2,7 +2,7 @@ import type { FormEvent, JSX } from 'react';
 import { useState } from 'react';
 import { useSession } from '../../../shared/session/session-provider';
 import { Button } from '../../../shared/ui/button';
-import { setupErrorMessage } from '../lib/errors';
+import { setupErrorMessage, splitServerFieldErrors } from '../lib/errors';
 import { validateSetup, type FieldErrors, type SetupValues } from '../lib/validation';
 import { AuthLayout } from '../ui/auth-layout';
 import { FormField } from '../ui/form-field';
@@ -55,9 +55,13 @@ export function ConfiguracionInicialPage(): JSX.Element {
         return;
       }
       setPending(false);
+      // A message the server paired with a field is shown under that input; only
+      // the leftovers stay in the form-level list (S8).
+      const server = splitServerFieldErrors(result.failure);
+      setErrors(server.fields);
       setFormError({
         message: setupErrorMessage(result.failure),
-        details: result.failure.kind === 'http' ? result.failure.details : [],
+        details: server.others,
       });
     });
   };

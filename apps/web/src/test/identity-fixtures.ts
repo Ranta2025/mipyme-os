@@ -1,4 +1,4 @@
-import type { SessionResponse } from '@mipyme-os/contracts';
+import type { FieldError, SessionResponse } from '@mipyme-os/contracts';
 import type { ApiResult } from '../shared/api/api-result';
 import type { IdentityClient } from '../shared/api/identity-client';
 import type { SessionState } from '../shared/session/session-provider';
@@ -32,8 +32,20 @@ export function httpFailure(
   code: string,
   message = '',
   details: readonly string[] = [],
+  fieldErrors: readonly FieldError[] = [],
 ): ApiResult<never> {
-  return { ok: false, failure: { kind: 'http', status, code, message, details } };
+  return {
+    ok: false,
+    failure: {
+      kind: 'http',
+      status,
+      code,
+      message,
+      details,
+      // Omitted when empty, exactly like the client does for an envelope without it.
+      ...(fieldErrors.length === 0 ? {} : { fieldErrors }),
+    },
+  };
 }
 
 export function unreachableFailure(): ApiResult<never> {

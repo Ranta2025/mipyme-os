@@ -1,6 +1,7 @@
 import {
   IDENTITY_ERROR_CODES,
   IDENTITY_ERROR_MESSAGES,
+  IDENTITY_VALIDATION_MESSAGES,
   type SetupRequest,
 } from '@mipyme-os/contracts';
 import { fireEvent, screen } from '@testing-library/react';
@@ -160,6 +161,76 @@ describe('ConfiguracionInicialPage', () => {
     expect(await screen.findByRole('alert')).toBeTruthy();
     expect(alertText()).toContain('La solicitud tiene datos inválidos.');
     expect(alertText()).toContain('password: demasiado corta');
+  });
+
+  it('places a server field error next to its field instead of under the form', async () => {
+    const message = IDENTITY_VALIDATION_MESSAGES.passwordMinLength;
+    const setup = vi.fn(() =>
+      Promise.resolve(
+        httpFailure(
+          400,
+          'VALIDATION_ERROR',
+          'La solicitud tiene datos inválidos.',
+          [message],
+          [{ field: 'password', message }],
+        ),
+      ),
+    );
+    renderSetup(createIdentityStub({ setup }));
+
+    fill(SETUP_VALUES);
+    submit();
+
+    await screen.findByText(message);
+    const password = screen.getByLabelText('Contraseña');
+    expect(password.getAttribute('aria-invalid')).toBe('true');
+    expect(password.getAttribute('aria-describedby')).toBe('setup-password-error');
+    expect(document.getElementById('setup-password-error')?.textContent).toBe(message);
+    // A message already shown under its input is not repeated in the form list.
+    expect(alertText()).toBe('La solicitud tiene datos inválidos.');
+  });
+
+  it('places a bare details message next to the field it belongs to', async () => {
+    const message = IDENTITY_VALIDATION_MESSAGES.usernameLength;
+    const setup = vi.fn(() =>
+      Promise.resolve(
+        httpFailure(400, 'VALIDATION_ERROR', 'La solicitud tiene datos inválidos.', [message]),
+      ),
+    );
+    renderSetup(createIdentityStub({ setup }));
+
+    fill(SETUP_VALUES);
+    submit();
+
+    await screen.findByText(message);
+    expect(screen.getByLabelText('Nombre de usuario').getAttribute('aria-invalid')).toBe('true');
+    expect(document.getElementById('setup-username-error')?.textContent).toBe(message);
+    expect(alertText()).toBe('La solicitud tiene datos inválidos.');
+  });
+
+  it('keeps a field error with an unknown field name in the form-level list', async () => {
+    const message = 'El teléfono no es válido.';
+    const setup = vi.fn(() =>
+      Promise.resolve(
+        httpFailure(
+          400,
+          'VALIDATION_ERROR',
+          'La solicitud tiene datos inválidos.',
+          [message],
+          [{ field: 'phone', message }],
+        ),
+      ),
+    );
+    renderSetup(createIdentityStub({ setup }));
+
+    fill(SETUP_VALUES);
+    submit();
+
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(alertText()).toContain(message);
+    for (const label of ['Nombre de la empresa', 'Nombre completo del propietario', 'Contraseña']) {
+      expect(screen.getByLabelText(label).getAttribute('aria-invalid')).toBeNull();
+    }
   });
 
   it('keeps 44 px targets and a phone-width layout', () => {

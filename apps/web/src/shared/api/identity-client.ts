@@ -1,6 +1,7 @@
 import {
   IDENTITY_PATHS,
   type ApiErrorEnvelope,
+  type FieldError,
   type LoginRequest,
   type LoginResponse,
   type LogoutResponse,
@@ -36,6 +37,13 @@ export interface IdentityClientOptions {
 }
 
 const DEFAULT_TIMEOUT_MS = 5_000;
+
+/**
+ * Statuses only a gateway or proxy answers, never the API itself (S8):
+ * no envelope of ours can come with them, so the panel reports an unreachable
+ * API instead of blaming the data the user typed.
+ */
+const GATEWAY_FAILURE_STATUSES: ReadonlySet<number> = new Set([502, 503, 504]);
 
 /**
  * Absolute in production (`VITE_API_BASE_URL`), relative in development so the
@@ -84,6 +92,23 @@ function isApiErrorEnvelope(value: unknown): value is ApiErrorEnvelope {
   );
 }
 
+/**
+ * `true` only for a list whose every entry pairs a string field with a string
+ * message: a foreign or partial body never becomes a field error the screen
+ * would render next to an input.
+ */
+function isFieldErrorArray(value: unknown): value is readonly FieldError[] {
+  return (
+    Array.isArray(value) &&
+    value.every(
+      (entry: unknown) =>
+        isRecord(entry) &&
+        typeof entry['field'] === 'string' &&
+        typeof entry['message'] === 'string',
+    )
+  );
+}
+
 async function toHttpFailure(response: Response): Promise<HttpFailure> {
   const fallback: HttpFailure = {
     kind: 'http',
@@ -97,11 +122,13 @@ async function toHttpFailure(response: Response): Promise<HttpFailure> {
     if (!isApiErrorEnvelope(body)) {
       return fallback;
     }
+    const fieldErrors = body.error.fieldErrors;
     return {
       ...fallback,
       code: body.error.code,
       message: body.error.message,
       details: body.error.details ?? [],
+      ...(isFieldErrorArray(fieldErrors) && fieldErrors.length > 0 ? { fieldErrors } : {}),
     };
   } catch {
     return fallback;
@@ -133,6 +160,9 @@ async function requestJson<T>(
       },
     });
     if (!response.ok) {
+      if (GATEWAY_FAILURE_STATUSES.has(response.status)) {
+        return { ok: false, failure: { kind: 'unreachable' } };
+      }
       return { ok: false, failure: await toHttpFailure(response) };
     }
     return { ok: true, data: (await response.json()) as T };

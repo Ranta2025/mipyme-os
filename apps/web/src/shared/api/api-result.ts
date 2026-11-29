@@ -1,3 +1,5 @@
+import type { FieldError } from '@mipyme-os/contracts';
+
 /**
  * Result of one API call.
  *
@@ -15,6 +17,12 @@ export interface HttpFailure {
   readonly message: string;
   /** Diagnostic details of the envelope, for example the invalid fields. */
   readonly details: readonly string[];
+  /**
+   * The same messages as `details`, each paired with the body field it belongs
+   * to. Absent when the envelope carries none, so the screen falls back to the
+   * flat list and to `IDENTITY_VALIDATION_FIELD_BY_MESSAGE`.
+   */
+  readonly fieldErrors?: readonly FieldError[];
 }
 
 /** The request never got an answer: no status, no envelope. */
