@@ -72,6 +72,7 @@ describe('SessionService (S4, S5)', () => {
       sessionId,
       businessId: 'business-1',
       userId: 'user-1',
+      role: 'owner',
     });
     expect(store.sessions[0]?.lastUsedAt).toEqual(new Date(NOW.getTime() + 5_000));
   });
@@ -105,12 +106,14 @@ describe('SessionService (S4, S5)', () => {
     });
   });
 
-  it('refuses the session of a user that is gone or deactivated', async () => {
-    const { sessionService, startSession } = harness({ isActive: false });
-    const { token } = await startSession();
-    const identity = await sessionService.resolve(token);
+  it('refuses the session of a user that is gone or deactivated on every endpoint (S13)', async () => {
+    const inactive = harness({ isActive: false });
+    const inactiveSession = await inactive.startSession();
+    await expect(inactive.sessionService.resolve(inactiveSession.token)).resolves.toBeUndefined();
 
-    await expect(sessionService.current(identity!)).rejects.toBeInstanceOf(UnauthenticatedError);
+    const gone = harness({ withUser: false });
+    const goneSession = await gone.startSession();
+    await expect(gone.sessionService.resolve(goneSession.token)).resolves.toBeUndefined();
   });
 
   it('refuses a session whose business disappeared', async () => {

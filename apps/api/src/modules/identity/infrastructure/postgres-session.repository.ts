@@ -1,6 +1,10 @@
-import { eq } from 'drizzle-orm';
+import { eq, and, isNull, ne } from 'drizzle-orm';
 import type { Session } from '../domain/session';
 import type { NewSession, SessionRepository } from '../application/ports/session.repository';
+import type {
+  RevokeUserSessionsInput,
+  SessionRevocationRepository,
+} from '../application/ports/session-revocation.repository';
 import type { PostgresUnitOfWork } from '../../../platform/database/postgres-unit-of-work';
 import { identitySession as sessionTable } from './identity.schema';
 
@@ -43,7 +47,7 @@ function toSession(row: SessionRow): Session {
   };
 }
 
-export class PostgresSessionRepository implements SessionRepository {
+export class PostgresSessionRepository implements SessionRepository, SessionRevocationRepository {
   constructor(private readonly unitOfWork: PostgresUnitOfWork) {}
 
   async create(input: NewSession): Promise<Session> {
@@ -90,5 +94,17 @@ export class PostgresSessionRepository implements SessionRepository {
       .update(sessionTable)
       .set({ revokedAt: at })
       .where(eq(sessionTable.id, sessionId));
+  }
+
+  async revokeAllForUser(input: RevokeUserSessionsInput): Promise<void> {
+    const conditions = [eq(sessionTable.userId, input.userId), isNull(sessionTable.revokedAt)];
+    if (input.exceptSessionId !== undefined) {
+      conditions.push(ne(sessionTable.id, input.exceptSessionId));
+    }
+    await this.unitOfWork
+      .currentTransaction()
+      .update(sessionTable)
+      .set({ revokedAt: input.at })
+      .where(and(...conditions));
   }
 }

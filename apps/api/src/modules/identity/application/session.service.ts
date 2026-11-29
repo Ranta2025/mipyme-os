@@ -1,4 +1,4 @@
-import type { SessionResponse } from '@mipyme-os/contracts';
+import type { SessionResponse, UserRole } from '@mipyme-os/contracts';
 import type { UnitOfWork } from '../../../kernel/unit-of-work';
 import type { BusinessRepository } from './ports/business.repository';
 import type { SessionRepository } from './ports/session.repository';
@@ -19,6 +19,8 @@ export interface AuthenticatedSession {
   readonly sessionId: string;
   readonly userId: string;
   readonly businessId: string;
+  /** Role read from the database on this request, never from the cookie (S12). */
+  readonly role: UserRole;
 }
 
 export interface SessionServiceDependencies {
@@ -35,6 +37,11 @@ export interface SessionServiceDependencies {
  * Reads the session cookie and decides whether it is still a live session (S4):
  * known hash, not revoked, inside the absolute limit and inside the idle limit.
  * Every accepted request refreshes the idle window.
+ *
+ * The user is read from the database here, on every request (S12): an inactive
+ * user's session is refused on every protected endpoint, and the role the guard
+ * checks comes from the row, never from the client or from what the session
+ * looked like when it started (S13).
  */
 export const SESSION_SERVICE = Symbol('SessionService');
 
@@ -51,11 +58,20 @@ export class SessionService {
       if (isSessionExpired(session, this.deps.sessionPolicy, now)) {
         return undefined;
       }
+      const user = await this.deps.users.findById(session.userId);
+      if (
+        user === undefined ||
+        !user.isActive ||
+        user.businessId !== session.businessId
+      ) {
+        return undefined;
+      }
       await this.deps.sessions.touchLastUsed(session.id, now);
       return {
         sessionId: session.id,
         userId: session.userId,
         businessId: session.businessId,
+        role: user.role,
       };
     });
   }

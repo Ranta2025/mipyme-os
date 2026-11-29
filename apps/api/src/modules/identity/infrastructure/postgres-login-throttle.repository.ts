@@ -1,4 +1,4 @@
-import { and, eq, gte, or, sql } from 'drizzle-orm';
+import { and, eq, gte, inArray, or, sql } from 'drizzle-orm';
 import type {
   LoginAttemptKey,
   LoginFailureWindow,
@@ -10,15 +10,17 @@ import { identityAuditLog as auditTable } from './identity.schema';
 /**
  * Drizzle adapter of the login throttle (S3, S7).
  *
- * The count reads the `login_failed` rows of the audit trail, so the throttle and
- * the audit screen can never disagree and no extra state has to be written or
- * pruned. The rows are what make the check safe: two parallel logins would both
- * read "no failures yet" and both verify a password, so each attempt first takes
- * the throttle locks of its username and its address. Advisory locks are held by
- * the transaction that takes them, they are released when it commits, and both
- * the count and the new `login_failed` row happen inside that same transaction —
- * the second attempt of a burst therefore sees the first one's row
- * (reserve-then-verify).
+ * The count reads the `login_failed` and `password_change_failed` rows of the
+ * audit trail, so the throttle and the audit screen can never disagree and no
+ * extra state has to be written or pruned. A wrong current password spends the
+ * same per-username and per-address budget as a failed login (S22), so both
+ * events are counted. The rows are what make the check safe: two parallel
+ * attempts would both read "no failures yet" and both verify a password, so each
+ * attempt first takes the throttle locks of its username and its address.
+ * Advisory locks are held by the transaction that takes them, they are released
+ * when it commits, and both the count and the new failure row happen inside that
+ * same transaction — the second attempt of a burst therefore sees the first one's
+ * row (reserve-then-verify).
  */
 export class PostgresLoginThrottleRepository implements LoginThrottleRepository {
   constructor(private readonly unitOfWork: PostgresUnitOfWork) {}
@@ -41,7 +43,7 @@ export class PostgresLoginThrottleRepository implements LoginThrottleRepository 
       .from(auditTable)
       .where(
         and(
-          eq(auditTable.event, 'login_failed'),
+          inArray(auditTable.event, ['login_failed', 'password_change_failed']),
           gte(auditTable.occurredAt, query.since),
           or(eq(auditTable.username, query.username), eq(auditTable.address, query.address)),
         ),

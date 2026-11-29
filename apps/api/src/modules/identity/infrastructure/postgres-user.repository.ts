@@ -1,6 +1,13 @@
-import { eq, sql } from 'drizzle-orm';
+import { eq, inArray, and, asc, sql } from 'drizzle-orm';
 import type { User } from '../domain/user';
 import type { NewUser, UserRepository } from '../application/ports/user.repository';
+import type {
+  UserActiveChange,
+  UserManagementRepository,
+  UserNameAndRoleChange,
+  UserPasswordHashChange,
+  UserListQuery,
+} from '../application/ports/user-management.repository';
 import type { PostgresUnitOfWork } from '../../../platform/database/postgres-unit-of-work';
 import { UsernameAlreadyTakenError } from '../domain/identity-errors';
 import { identityUser as userTable } from './identity.schema';
@@ -45,7 +52,7 @@ function toUser(row: UserRow): User {
   };
 }
 
-export class PostgresUserRepository implements UserRepository {
+export class PostgresUserRepository implements UserRepository, UserManagementRepository {
   constructor(private readonly unitOfWork: PostgresUnitOfWork) {}
 
   async create(input: NewUser): Promise<User> {
@@ -95,5 +102,79 @@ export class PostgresUserRepository implements UserRepository {
       .limit(1);
     const row = rows[0];
     return row === undefined ? undefined : toUser(row);
+  }
+
+  async createUser(input: NewUser): Promise<User> {
+    // The rule and its unique-index mapping live in `create` (S21): this port
+    // exposes the same operation to the management use case, not a copy of it.
+    return await this.create(input);
+  }
+
+  async list(query: UserListQuery): Promise<readonly User[]> {
+    const rows = await this.unitOfWork
+      .currentTransaction()
+      .select(columns)
+      .from(userTable)
+      .where(eq(userTable.businessId, query.businessId))
+      .orderBy(asc(userTable.fullName), asc(userTable.username));
+    return rows.map(toUser);
+  }
+
+  async findInBusiness(id: string, businessId: string): Promise<User | undefined> {
+    const rows = await this.unitOfWork
+      .currentTransaction()
+      .select(columns)
+      .from(userTable)
+      .where(and(eq(userTable.id, id), eq(userTable.businessId, businessId)))
+      .limit(1);
+    const row = rows[0];
+    return row === undefined ? undefined : toUser(row);
+  }
+
+  async lockByIds(ids: readonly string[]): Promise<readonly User[]> {
+    const unique = [...new Set(ids)];
+    if (unique.length === 0) {
+      return [];
+    }
+    const rows = await this.unitOfWork
+      .currentTransaction()
+      .select(columns)
+      .from(userTable)
+      .where(inArray(userTable.id, unique))
+      // Locked in id order: two managers of each other take the same order and
+      // cannot deadlock (S19).
+      .orderBy(asc(userTable.id))
+      .for('update');
+    return rows.map(toUser);
+  }
+
+  async updateNameAndRole(input: UserNameAndRoleChange): Promise<User | undefined> {
+    const rows = await this.unitOfWork
+      .currentTransaction()
+      .update(userTable)
+      .set({ fullName: input.fullName, role: input.role })
+      .where(and(eq(userTable.id, input.id), eq(userTable.businessId, input.businessId)))
+      .returning(columns);
+    const row = rows[0];
+    return row === undefined ? undefined : toUser(row);
+  }
+
+  async setActive(input: UserActiveChange): Promise<User | undefined> {
+    const rows = await this.unitOfWork
+      .currentTransaction()
+      .update(userTable)
+      .set({ isActive: input.isActive })
+      .where(and(eq(userTable.id, input.id), eq(userTable.businessId, input.businessId)))
+      .returning(columns);
+    const row = rows[0];
+    return row === undefined ? undefined : toUser(row);
+  }
+
+  async setPasswordHash(input: UserPasswordHashChange): Promise<void> {
+    await this.unitOfWork
+      .currentTransaction()
+      .update(userTable)
+      .set({ passwordHash: input.passwordHash })
+      .where(and(eq(userTable.id, input.id), eq(userTable.businessId, input.businessId)));
   }
 }
