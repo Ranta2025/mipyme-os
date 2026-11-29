@@ -1,9 +1,16 @@
 import { Body, Controller, Get, HttpCode, Inject, Post, Req, Res } from '@nestjs/common';
-import type { LoginResponse, LogoutResponse, SessionResponse } from '@mipyme-os/contracts';
+import type {
+  LoginResponse,
+  LogoutResponse,
+  PasswordChangedResponse,
+  SessionResponse,
+} from '@mipyme-os/contracts';
 import type { LoginService } from '../application/login.service';
 import { LOGIN_SERVICE } from '../application/login.service';
 import type { LogoutService } from '../application/logout.service';
 import { LOGOUT_SERVICE } from '../application/logout.service';
+import type { OwnPasswordService } from '../application/own-password.service';
+import { OWN_PASSWORD_SERVICE } from '../application/own-password.service';
 import type { SessionService } from '../application/session.service';
 import { SESSION_SERVICE } from '../application/session.service';
 import { UnauthenticatedError } from '../domain/identity-errors';
@@ -13,9 +20,15 @@ import {
   type ClientAddressPolicy,
 } from './client-address';
 import type { IdentityResponse } from './identity-response';
-import { parseLoginRequest } from './identity.dto';
-import { invalidCredentials, throttled, unauthenticated } from './identity-http-errors';
+import { parseChangeOwnPasswordRequest, parseLoginRequest } from './identity.dto';
+import {
+  currentPasswordWrong,
+  invalidCredentials,
+  throttled,
+  unauthenticated,
+} from './identity-http-errors';
 import { Public } from '../../../platform/http/public-route';
+import { AnySignedIn } from './permission-route';
 import type { IdentityRequest } from './session.guard';
 import {
   clearSessionCookie,
@@ -37,6 +50,7 @@ export class SessionController {
     @Inject(LOGIN_SERVICE) private readonly loginService: LoginService,
     @Inject(LOGOUT_SERVICE) private readonly logoutService: LogoutService,
     @Inject(SESSION_SERVICE) private readonly sessionService: SessionService,
+    @Inject(OWN_PASSWORD_SERVICE) private readonly ownPassword: OwnPasswordService,
     @Inject(SESSION_COOKIE_SETTINGS) private readonly cookie: SessionCookieSettings,
     @Inject(CLIENT_ADDRESS_POLICY) private readonly addresses: ClientAddressPolicy,
   ) {}
@@ -69,6 +83,7 @@ export class SessionController {
 
   @Post('logout')
   @HttpCode(200)
+  @AnySignedIn()
   async logout(
     @Req() request: IdentityRequest,
     @Res({ passthrough: true }) response: IdentityResponse,
@@ -83,6 +98,7 @@ export class SessionController {
   }
 
   @Get('session')
+  @AnySignedIn()
   async session(@Req() request: IdentityRequest): Promise<SessionResponse> {
     const identity = request.identity;
     if (identity === undefined) {
@@ -97,5 +113,33 @@ export class SessionController {
       }
       throw error;
     }
+  }
+
+  /** `POST /auth/password`: the signed-in user changes its own password (S14). */
+  @Post('password')
+  @HttpCode(200)
+  @AnySignedIn()
+  async changePassword(
+    @Body() body: unknown,
+    @Req() request: IdentityRequest,
+  ): Promise<PasswordChangedResponse> {
+    const identity = request.identity;
+    if (identity === undefined) {
+      throw unauthenticated();
+    }
+    const input = parseChangeOwnPasswordRequest(body);
+    const result = await this.ownPassword.change({
+      identity,
+      currentPassword: input.currentPassword,
+      newPassword: input.newPassword,
+      address: clientAddress(request, this.addresses),
+    });
+    if (result.kind === 'throttled') {
+      throw throttled();
+    }
+    if (result.kind === 'wrong') {
+      throw currentPasswordWrong();
+    }
+    return { passwordChanged: true };
   }
 }

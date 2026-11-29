@@ -4,8 +4,10 @@ import { Reflector } from '@nestjs/core';
 import { PUBLIC_ROUTE_KEY } from '../../../platform/http/public-route';
 import type { AuthenticatedSession, SessionService } from '../application/session.service';
 import { SESSION_SERVICE } from '../application/session.service';
-import { foreignOrigin, unauthenticated } from './identity-http-errors';
+import { hasPermission } from '../domain/permissions';
+import { foreignOrigin, forbidden, unauthenticated } from './identity-http-errors';
 import { isForeignOrigin } from './origin-check';
+import { PERMISSION_ROUTE_KEY, type RouteDeclaration } from './permission-route';
 import {
   readSessionCookie,
   SESSION_COOKIE_SETTINGS,
@@ -23,8 +25,13 @@ import {
  * Order matters: the origin check runs first, before the session is even looked
  * at, so a cross-site request is refused without touching the database. Then a
  * public route gets through, and everything else needs a live session, whose
- * identity (session, user, business) is attached to the request for the
+ * identity (session, user, business, role) is attached to the request for the
  * controller — never read from the body or the URL.
+ *
+ * The route declaration is checked after the session is resolved, because the
+ * capability depends on the role the database just returned. A private route
+ * that declares nothing is refused (closed by default), and a declared
+ * permission the role does not carry answers 403 with the Spanish message (S12).
  */
 export interface IdentityRequest {
   readonly method: string;
@@ -75,6 +82,18 @@ export class SessionGuard implements CanActivate {
     const identity = await this.sessions.resolve(token);
     if (identity === undefined) {
       throw unauthenticated();
+    }
+
+    const declaration = this.reflector.getAllAndOverride<RouteDeclaration>(PERMISSION_ROUTE_KEY, [
+      context.getHandler(),
+      context.getClass(),
+    ]);
+    if (declaration === undefined) {
+      // Closed by default: a private route must say what it needs (S12).
+      throw forbidden();
+    }
+    if (declaration.kind === 'permission' && !hasPermission(identity.role, declaration.permission)) {
+      throw forbidden();
     }
 
     request.identity = identity;

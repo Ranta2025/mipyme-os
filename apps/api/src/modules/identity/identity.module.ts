@@ -12,11 +12,24 @@ import {
   type LoginThrottleRepository,
 } from './application/ports/login-throttle.repository';
 import { SESSION_REPOSITORY, type SessionRepository } from './application/ports/session.repository';
+import {
+  SESSION_REVOCATION_REPOSITORY,
+  type SessionRevocationRepository,
+} from './application/ports/session-revocation.repository';
+import {
+  USER_MANAGEMENT_REPOSITORY,
+  type UserManagementRepository,
+} from './application/ports/user-management.repository';
 import { USER_REPOSITORY, type UserRepository } from './application/ports/user.repository';
 import { LOGIN_SERVICE, LoginService } from './application/login.service';
 import { LOGOUT_SERVICE, LogoutService } from './application/logout.service';
+import { OWN_PASSWORD_SERVICE, OwnPasswordService } from './application/own-password.service';
 import { SESSION_SERVICE, SessionService } from './application/session.service';
 import { SETUP_SERVICE, SetupService } from './application/setup.service';
+import {
+  USER_MANAGEMENT_SERVICE,
+  UserManagementService,
+} from './application/user-management.service';
 import type { Clock } from './domain/ports/clock.port';
 import { CLOCK } from './domain/ports/clock.port';
 import { PASSWORD_HASHER, type PasswordHasher } from './domain/ports/password-hasher.port';
@@ -35,6 +48,7 @@ import { SystemClock } from './infrastructure/system-clock';
 import { CLIENT_ADDRESS_POLICY, clientAddressPolicyFrom } from './interface/client-address';
 import { SessionController } from './interface/session.controller';
 import { SessionGuard } from './interface/session.guard';
+import { UsersController } from './interface/users.controller';
 import {
   loginThrottlePolicyFrom,
   sessionCookieSettingsFrom,
@@ -56,10 +70,11 @@ import { SetupController } from './interface/setup.controller';
  * without creating a second pool.
  *
  * The session guard is registered globally here: every route of the API requires a
- * session unless its handler carries `@Public()` (S5).
+ * session unless its handler carries `@Public()` (S5), and every private route
+ * must also declare `@AnySignedIn()` or `@RequirePermission(...)` (S12).
  */
 @Module({
-  controllers: [SetupController, SessionController],
+  controllers: [SetupController, SessionController, UsersController],
   providers: [
     {
       provide: SESSION_COOKIE_SETTINGS,
@@ -91,6 +106,18 @@ import { SetupController } from './interface/setup.controller';
       provide: SESSION_REPOSITORY,
       useFactory: (unitOfWork: PostgresUnitOfWork): SessionRepository =>
         new PostgresSessionRepository(unitOfWork),
+      inject: [PostgresUnitOfWork],
+    },
+    {
+      provide: SESSION_REVOCATION_REPOSITORY,
+      useFactory: (unitOfWork: PostgresUnitOfWork): SessionRevocationRepository =>
+        new PostgresSessionRepository(unitOfWork),
+      inject: [PostgresUnitOfWork],
+    },
+    {
+      provide: USER_MANAGEMENT_REPOSITORY,
+      useFactory: (unitOfWork: PostgresUnitOfWork): UserManagementRepository =>
+        new PostgresUserRepository(unitOfWork),
       inject: [PostgresUnitOfWork],
     },
     {
@@ -225,6 +252,59 @@ import { SetupController } from './interface/setup.controller';
         clock: Clock,
       ): LogoutService => new LogoutService({ unitOfWork, sessions, audit, clock }),
       inject: [PostgresUnitOfWork, SESSION_REPOSITORY, AUDIT_REPOSITORY, CLOCK],
+    },
+    {
+      provide: USER_MANAGEMENT_SERVICE,
+      useFactory: (
+        unitOfWork: PostgresUnitOfWork,
+        users: UserManagementRepository,
+        sessions: SessionRevocationRepository,
+        audit: AuditRepository,
+        passwordHasher: PasswordHasher,
+        clock: Clock,
+      ): UserManagementService =>
+        new UserManagementService({ unitOfWork, users, sessions, audit, passwordHasher, clock }),
+      inject: [
+        PostgresUnitOfWork,
+        USER_MANAGEMENT_REPOSITORY,
+        SESSION_REVOCATION_REPOSITORY,
+        AUDIT_REPOSITORY,
+        PASSWORD_HASHER,
+        CLOCK,
+      ],
+    },
+    {
+      provide: OWN_PASSWORD_SERVICE,
+      useFactory: (
+        unitOfWork: PostgresUnitOfWork,
+        users: UserManagementRepository,
+        sessions: SessionRevocationRepository,
+        audit: AuditRepository,
+        throttleAttempts: LoginThrottleRepository,
+        passwordHasher: PasswordHasher,
+        clock: Clock,
+        config: AppConfig,
+      ): OwnPasswordService =>
+        new OwnPasswordService({
+          unitOfWork,
+          users,
+          sessions,
+          audit,
+          throttleAttempts,
+          passwordHasher,
+          clock,
+          throttle: loginThrottlePolicyFrom(config),
+        }),
+      inject: [
+        PostgresUnitOfWork,
+        USER_MANAGEMENT_REPOSITORY,
+        SESSION_REVOCATION_REPOSITORY,
+        AUDIT_REPOSITORY,
+        LOGIN_THROTTLE_REPOSITORY,
+        PASSWORD_HASHER,
+        CLOCK,
+        APP_CONFIG,
+      ],
     },
     { provide: APP_GUARD, useClass: SessionGuard },
   ],
