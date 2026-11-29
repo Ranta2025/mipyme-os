@@ -20,6 +20,14 @@ export const IDENTITY_ERROR_CODES = {
   throttled: 'TOO_MANY_REQUESTS',
   /** State-changing request whose `Origin` is not the app's own (HTTP 403). */
   foreignOrigin: 'FORBIDDEN',
+  /** Signed in, but the role does not have the capability the endpoint needs (HTTP 403). */
+  forbidden: 'FORBIDDEN',
+  /** Target user of a manager action, outside the session's business (HTTP 404). */
+  notFound: 'NOT_FOUND',
+  /** Username already taken, ignoring case and including deactivated users (HTTP 409). */
+  usernameTaken: 'CONFLICT',
+  /** Rejected user-management body, including a wrong current password (HTTP 400). */
+  validation: 'VALIDATION_ERROR',
 } as const;
 
 /** Any code `IDENTITY_ERROR_CODES` maps to. */

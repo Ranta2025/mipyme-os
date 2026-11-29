@@ -23,7 +23,31 @@ export const IDENTITY_PATHS = {
   logout: `${API_V1_BASE_PATH}/auth/logout`,
   /** `GET`: the signed-in user and its business. Requires a session. */
   session: `${API_V1_BASE_PATH}/auth/session`,
+  /** `GET` the user list (S20) and `POST` to create a user (S10); needs a permission. */
+  users: `${API_V1_BASE_PATH}/users`,
+  /** `PATCH`: full name and role of one user; needs a permission. */
+  user: `${API_V1_BASE_PATH}/users/:userId`,
+  /** `POST`: deactivates one user; `POST /reactivate` brings it back (S10). */
+  userDeactivate: `${API_V1_BASE_PATH}/users/:userId/deactivate`,
+  /** `POST`: reactivates one user; repeating it succeeds without a new audit row. */
+  userReactivate: `${API_V1_BASE_PATH}/users/:userId/reactivate`,
+  /** `POST`: a manager sets a new password for one user (S15). */
+  userPassword: `${API_V1_BASE_PATH}/users/:userId/password`,
+  /** `POST`: the signed-in user changes its own password with the current one (S14). */
+  ownPassword: `${API_V1_BASE_PATH}/auth/password`,
 } as const;
+
+/** Manager actions of one user, the suffix of its path. */
+export type IdentityUserAction = 'deactivate' | 'reactivate' | 'password';
+
+/**
+ * Path of one user, with or without a manager action: the panel builds it from
+ * the id the list returned, so no screen has to concatenate paths by hand.
+ */
+export function identityUserPath(userId: string, action?: IdentityUserAction): string {
+  const base = `${API_V1_BASE_PATH}/users/${encodeURIComponent(userId)}`;
+  return action === undefined ? base : `${base}/${action}`;
+}
 
 /** Any path `IDENTITY_PATHS` maps to. */
 export type IdentityPath = (typeof IDENTITY_PATHS)[keyof typeof IDENTITY_PATHS];
@@ -33,6 +57,96 @@ export type IdentityPath = (typeof IDENTITY_PATHS)[keyof typeof IDENTITY_PATHS];
  * with user management, so the web must already display them.
  */
 export type UserRole = 'owner' | 'admin' | 'cashier' | 'warehouse';
+
+/**
+ * Roles a user may be created with or changed to. `owner` is missing on
+ * purpose: there is exactly one per business and setup is the only thing that
+ * creates it (S11).
+ */
+export type AssignableUserRole = Exclude<UserRole, 'owner'>;
+
+/** The roles `POST /users` can create and `PATCH /users/:id` can assign. */
+export const IDENTITY_ASSIGNABLE_ROLES: readonly AssignableUserRole[] = [
+  'admin',
+  'cashier',
+  'warehouse',
+];
+
+/**
+ * One row of the S11 table. `manageBasicUsers` covers every manager action
+ * (create, edit, deactivate, reactivate, reset password) on a `cashier` or a
+ * `warehouse`; `manageAdmins` is the owner-only right to create an `admin`,
+ * change a role to or from `admin`, or manage an `admin`. Changing the own role
+ * and deactivating oneself is never a capability: it is refused to everyone.
+ */
+export interface RolePermissions {
+  readonly viewUserList: boolean;
+  readonly manageBasicUsers: boolean;
+  readonly manageAdmins: boolean;
+  /** Only the owner may hand in a different full name for itself (S11). */
+  readonly changeOwnFullName: boolean;
+  readonly changeOwnPassword: boolean;
+}
+
+/**
+ * The permission matrix of S11, row by row.
+ *
+ * The API decides with these values, and the panel hides the actions they deny
+ * (S17), so both read the same table instead of repeating it.
+ */
+export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermissions>> = {
+  owner: {
+    viewUserList: true,
+    manageBasicUsers: true,
+    manageAdmins: true,
+    changeOwnFullName: true,
+    changeOwnPassword: true,
+  },
+  admin: {
+    viewUserList: true,
+    manageBasicUsers: true,
+    manageAdmins: false,
+    changeOwnFullName: false,
+    changeOwnPassword: true,
+  },
+  cashier: {
+    viewUserList: false,
+    manageBasicUsers: false,
+    manageAdmins: false,
+    changeOwnFullName: false,
+    changeOwnPassword: true,
+  },
+  warehouse: {
+    viewUserList: false,
+    manageBasicUsers: false,
+    manageAdmins: false,
+    changeOwnFullName: false,
+    changeOwnPassword: true,
+  },
+};
+
+/**
+ * Roles a manager may act on with the actions of S10, per actor role. `owner`
+ * is in no list: nobody gives or removes that role, and the owner's own full
+ * name is the `changeOwnFullName` capability, not a manager action.
+ */
+export const IDENTITY_MANAGED_ROLES: Readonly<Record<UserRole, readonly AssignableUserRole[]>> = {
+  owner: ['admin', 'cashier', 'warehouse'],
+  admin: ['cashier', 'warehouse'],
+  cashier: [],
+  warehouse: [],
+};
+
+/**
+ * Whether a manager of `actorRole` may manage a user whose role is `targetRole`.
+ *
+ * Self-management is not asked here: the caller compares the ids first, because
+ * nobody changes its own role or deactivates itself (S11).
+ */
+export function canManageUser(actorRole: UserRole, targetRole: UserRole): boolean {
+  const managed: readonly UserRole[] = IDENTITY_MANAGED_ROLES[actorRole];
+  return managed.includes(targetRole);
+}
 
 /** The business the session belongs to. One business per install. */
 export interface BusinessSummary {
@@ -52,6 +166,69 @@ export interface SessionUser {
 export interface SessionResponse {
   readonly user: SessionUser;
   readonly business: BusinessSummary;
+}
+
+/**
+ * One user as the management screen lists it (S20): full name, username, role
+ * and active state. Never a password, a hash or a session (S6).
+ */
+export interface UserSummary {
+  readonly id: string;
+  readonly fullName: string;
+  readonly username: string;
+  readonly role: UserRole;
+  readonly isActive: boolean;
+}
+
+/** Body of `GET /api/v1/users`: every user of the business, ordered by full name (S20). */
+export interface UserListResponse {
+  readonly users: readonly UserSummary[];
+}
+
+/** Result of creating, editing, deactivating or reactivating one user. */
+export interface UserResponse {
+  readonly user: UserSummary;
+}
+
+/**
+ * Body of `POST /api/v1/users` (S10): a manager creates a user with an initial
+ * password it types (S15). `owner` is not a valid role here (S11).
+ */
+export interface CreateUserRequest {
+  readonly fullName: string;
+  readonly username: string;
+  readonly role: UserRole;
+  readonly password: string;
+}
+
+/**
+ * Body of `PATCH /api/v1/users/:userId`: the editable fields of a user, sent
+ * whole so the same request says what the name and the role must become. The
+ * username cannot be changed (S10).
+ */
+export interface UpdateUserRequest {
+  readonly fullName: string;
+  readonly role: UserRole;
+}
+
+/** Body of `POST /api/v1/users/:userId/password`: the manager types the new password. */
+export interface ResetUserPasswordRequest {
+  readonly password: string;
+}
+
+/**
+ * Body of `POST /api/v1/auth/password` (S14): the current password proves it is
+ * the owner of the session; a wrong one changes nothing and is throttled like a
+ * failed login.
+ */
+export interface ChangeOwnPasswordRequest {
+  readonly currentPassword: string;
+  readonly newPassword: string;
+}
+
+/** Result of a password change or reset: the new password never comes back (S6). */
+export interface PasswordChangedResponse {
+  readonly passwordChanged: true;
 }
 
 /** Body of `GET /api/v1/setup/status`. Public. */
@@ -112,6 +289,20 @@ export const IDENTITY_ERROR_MESSAGES = {
   /** 403, `FORBIDDEN`: state-changing request sent from a foreign origin. */
   foreignOrigin:
     'No se pudo verificar el origen de la solicitud. Recarga la página e inténtalo de nuevo.',
+  /** 403, `FORBIDDEN`: the signed-in role does not have the capability (S12). */
+  forbidden: 'No tienes permiso para realizar esta acción.',
+  /** 404, `NOT_FOUND`: no such user inside the session's business (S12). */
+  userNotFound: 'El usuario no existe.',
+  /** 409, `CONFLICT`: the username is taken, ignoring case, also after deactivation (S21). */
+  usernameTaken: 'Ese nombre de usuario ya está en uso.',
+  /** 403, `FORBIDDEN`: the owner is only reachable for its own name and password (S11). */
+  ownerImmutable: 'El dueño de la empresa no se puede modificar desde aquí.',
+  /** 403, `FORBIDDEN`: nobody changes its own role or deactivates itself (S11). */
+  selfManagement: 'No puedes cambiar tu propio rol ni desactivar tu cuenta.',
+  /** 403, `FORBIDDEN`: the manager action cannot reset the own password (S21). */
+  ownPasswordViaManager: 'Para cambiar tu contraseña usa la opción "Cambiar contraseña".',
+  /** 400, `VALIDATION_ERROR`: the current password of S14 does not match. */
+  currentPasswordWrong: 'La contraseña actual no es correcta.',
 } as const;
 
 /**
@@ -136,10 +327,33 @@ export const IDENTITY_VALIDATION_MESSAGES = {
   passwordRequired: 'La contraseña es obligatoria.',
   passwordMinLength: 'La contraseña debe tener al menos 8 caracteres.',
   passwordTooLong: 'La contraseña no puede superar los 200 caracteres.',
+  fullNameRequired: 'El nombre completo es obligatorio.',
+  fullNameTooLong: 'El nombre completo no puede superar los 120 caracteres.',
+  fullNameInvalid: 'El nombre completo contiene caracteres no válidos.',
+  roleRequired: 'El rol es obligatorio.',
+  roleInvalid: 'El rol seleccionado no es válido.',
+  roleNotAssignable: 'No puedes asignar ese rol.',
+  currentPasswordRequired: 'La contraseña actual es obligatoria.',
+  /** Same text as `IDENTITY_ERROR_MESSAGES.currentPasswordWrong`, next to the field. */
+  currentPasswordWrong: 'La contraseña actual no es correcta.',
+  newPasswordRequired: 'La nueva contraseña es obligatoria.',
+  newPasswordMinLength: 'La nueva contraseña debe tener al menos 8 caracteres.',
+  newPasswordTooLong: 'La nueva contraseña no puede superar los 200 caracteres.',
 } as const;
 
-/** Body field a validation message belongs to. */
-export type IdentityField = 'businessName' | 'ownerFullName' | 'username' | 'password';
+/**
+ * Body field a message belongs to: the setup and login inputs, plus the user
+ * management and own-password ones.
+ */
+export type IdentityField =
+  | 'businessName'
+  | 'ownerFullName'
+  | 'fullName'
+  | 'username'
+  | 'role'
+  | 'password'
+  | 'currentPassword'
+  | 'newPassword';
 
 /**
  * Every setup and login validation message, mapped to the input that produced
@@ -159,4 +373,18 @@ export const IDENTITY_VALIDATION_FIELD_BY_MESSAGE: Readonly<Record<string, Ident
   [IDENTITY_VALIDATION_MESSAGES.passwordRequired]: 'password',
   [IDENTITY_VALIDATION_MESSAGES.passwordMinLength]: 'password',
   [IDENTITY_VALIDATION_MESSAGES.passwordTooLong]: 'password',
+  [IDENTITY_VALIDATION_MESSAGES.fullNameRequired]: 'fullName',
+  [IDENTITY_VALIDATION_MESSAGES.fullNameTooLong]: 'fullName',
+  [IDENTITY_VALIDATION_MESSAGES.fullNameInvalid]: 'fullName',
+  [IDENTITY_VALIDATION_MESSAGES.roleRequired]: 'role',
+  [IDENTITY_VALIDATION_MESSAGES.roleInvalid]: 'role',
+  [IDENTITY_VALIDATION_MESSAGES.roleNotAssignable]: 'role',
+  [IDENTITY_VALIDATION_MESSAGES.currentPasswordRequired]: 'currentPassword',
+  [IDENTITY_VALIDATION_MESSAGES.currentPasswordWrong]: 'currentPassword',
+  [IDENTITY_VALIDATION_MESSAGES.newPasswordRequired]: 'newPassword',
+  [IDENTITY_VALIDATION_MESSAGES.newPasswordMinLength]: 'newPassword',
+  [IDENTITY_VALIDATION_MESSAGES.newPasswordTooLong]: 'newPassword',
+  // A taken username is a 409, not a validation error, and it still belongs next
+  // to the field that produced it (S21).
+  [IDENTITY_ERROR_MESSAGES.usernameTaken]: 'username',
 };

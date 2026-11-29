@@ -22,6 +22,13 @@
       "when": 1767225602000,
       "tag": "0002_identity_no_truncate",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1767225603000,
+      "tag": "0003_identity_users_and_permissions",
+      "breakpoints": true
     }
   ]
 }
