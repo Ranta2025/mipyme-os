@@ -3,12 +3,20 @@ import {
   IDENTITY_ERROR_MESSAGES,
   IDENTITY_PATHS,
   IDENTITY_VALIDATION_MESSAGES,
+  identityUserPath,
   type ApiErrorEnvelope,
   type FieldError,
 } from '@mipyme-os/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { TEST_SESSION } from '../../test/identity-fixtures';
-import { createIdentityClient, identityUrl, isSessionResponse } from './identity-client';
+import {
+  createIdentityClient,
+  createUserManagementClient,
+  identityUrl,
+  isSessionResponse,
+  isUserListResponse,
+  isUserResponse,
+} from './identity-client';
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
@@ -267,6 +275,82 @@ describe('identity client', () => {
     expect(identityUrl(IDENTITY_PATHS.login, 'http://api.local/')).toBe(
       `http://api.local${IDENTITY_PATHS.login}`,
     );
+  });
+
+  it('reads the user list from the contract path', async () => {
+    const users = [
+      { id: 'user-1', fullName: 'Ana Pérez', username: 'ana', role: 'owner', isActive: true },
+    ];
+    const fetchImpl = vi.fn<typeof fetch>(() => Promise.resolve(jsonResponse({ users })));
+
+    const result = await createUserManagementClient({ fetchImpl }).listUsers();
+
+    expect(fetchImpl).toHaveBeenCalledWith(
+      IDENTITY_PATHS.users,
+      expect.objectContaining({ method: 'GET', credentials: 'same-origin' }),
+    );
+    expect(result).toEqual({ ok: true, data: { users } });
+  });
+
+  it('sends every manager action to its contract path and body', async () => {
+    const user = {
+      id: 'user-3',
+      fullName: 'Carla Díaz',
+      username: 'carla',
+      role: 'cashier',
+      isActive: true,
+    };
+    const fetchImpl = vi.fn<typeof fetch>(() =>
+      Promise.resolve(jsonResponse({ user, passwordChanged: true })),
+    );
+    const client = createUserManagementClient({ fetchImpl });
+
+    await client.createUser({
+      fullName: 'Carla Díaz',
+      username: 'carla',
+      role: 'cashier',
+      password: 'clave-123',
+    });
+    await client.updateUser('user-3', { fullName: 'Carla Díaz', role: 'warehouse' });
+    await client.deactivateUser('user-3');
+    await client.reactivateUser('user-3');
+    await client.resetUserPassword('user-3', { password: 'otra-clave' });
+    await client.changeOwnPassword({ currentPassword: 'clave-123', newPassword: 'nueva-123' });
+
+    expect(fetchImpl.mock.calls.map((call) => call[0])).toEqual([
+      IDENTITY_PATHS.users,
+      identityUserPath('user-3'),
+      identityUserPath('user-3', 'deactivate'),
+      identityUserPath('user-3', 'reactivate'),
+      identityUserPath('user-3', 'password'),
+      IDENTITY_PATHS.ownPassword,
+    ]);
+    expect(fetchImpl.mock.calls.map((call) => call[1]?.body)).toEqual([
+      JSON.stringify({
+        fullName: 'Carla Díaz',
+        username: 'carla',
+        role: 'cashier',
+        password: 'clave-123',
+      }),
+      JSON.stringify({ fullName: 'Carla Díaz', role: 'warehouse' }),
+      undefined,
+      undefined,
+      JSON.stringify({ password: 'otra-clave' }),
+      JSON.stringify({ currentPassword: 'clave-123', newPassword: 'nueva-123' }),
+    ]);
+  });
+
+  it('never turns a foreign user body into a user or a list', async () => {
+    const foreign = vi.fn<typeof fetch>(() =>
+      Promise.resolve(jsonResponse({ users: [{ id: 1, role: 'root' }] })),
+    );
+
+    const list = await createUserManagementClient({ fetchImpl: foreign }).listUsers();
+
+    expect(list).toEqual({ ok: false, failure: { kind: 'unexpected' } });
+    expect(isUserListResponse({ users: [] })).toBe(true);
+    expect(isUserListResponse({ users: [{ id: 'user-1' }] })).toBe(false);
+    expect(isUserResponse({ user: null })).toBe(false);
   });
 
   it('accepts only bodies shaped like SessionResponse', () => {

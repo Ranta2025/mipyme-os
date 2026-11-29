@@ -1,15 +1,24 @@
 import {
   IDENTITY_PATHS,
+  identityUserPath,
   type ApiErrorEnvelope,
+  type ChangeOwnPasswordRequest,
+  type CreateUserRequest,
   type FieldError,
   type LoginRequest,
   type LoginResponse,
   type LogoutResponse,
+  type PasswordChangedResponse,
+  type ResetUserPasswordRequest,
   type SessionResponse,
   type SetupRequest,
   type SetupResponse,
   type SetupStatusResponse,
+  type UpdateUserRequest,
+  type UserListResponse,
+  type UserResponse,
   type UserRole,
+  type UserSummary,
 } from '@mipyme-os/contracts';
 import { type ApiResult, type HttpFailure } from './api-result';
 
@@ -27,6 +36,32 @@ export interface IdentityClient {
   setup(input: SetupRequest): Promise<ApiResult<SetupResponse>>;
   login(input: LoginRequest): Promise<ApiResult<LoginResponse>>;
   logout(): Promise<ApiResult<LogoutResponse>>;
+}
+
+/**
+ * Transport of the user-management and own-password endpoints (S10-S15, S17).
+ *
+ * Separate from `IdentityClient` on purpose: the session provider only needs
+ * setup, login, logout and the session, while the Ajustes screens own the
+ * manager actions. Both talk through the same `requestJson`, so an unreachable
+ * API and an error envelope are reported the same way on every screen.
+ */
+export interface UserManagementClient {
+  readonly listUsers: () => Promise<ApiResult<UserListResponse>>;
+  readonly createUser: (input: CreateUserRequest) => Promise<ApiResult<UserResponse>>;
+  readonly updateUser: (
+    userId: string,
+    input: UpdateUserRequest,
+  ) => Promise<ApiResult<UserResponse>>;
+  readonly deactivateUser: (userId: string) => Promise<ApiResult<UserResponse>>;
+  readonly reactivateUser: (userId: string) => Promise<ApiResult<UserResponse>>;
+  readonly resetUserPassword: (
+    userId: string,
+    input: ResetUserPasswordRequest,
+  ) => Promise<ApiResult<PasswordChangedResponse>>;
+  readonly changeOwnPassword: (
+    input: ChangeOwnPasswordRequest,
+  ) => Promise<ApiResult<PasswordChangedResponse>>;
 }
 
 export interface IdentityClientOptions {
@@ -80,6 +115,32 @@ export function isSessionResponse(value: unknown): value is SessionResponse {
     typeof business['id'] === 'string' &&
     typeof business['name'] === 'string'
   );
+}
+
+function isUserSummary(value: unknown): value is UserSummary {
+  return (
+    isRecord(value) &&
+    typeof value['id'] === 'string' &&
+    typeof value['fullName'] === 'string' &&
+    typeof value['username'] === 'string' &&
+    isUserRole(value['role']) &&
+    typeof value['isActive'] === 'boolean'
+  );
+}
+
+/** Guards a user list read: a foreign row never reaches the management screen. */
+export function isUserListResponse(value: unknown): value is UserListResponse {
+  return isRecord(value) && Array.isArray(value['users']) && value['users'].every(isUserSummary);
+}
+
+/** Guards the body of a create, edit, deactivate or reactivate call (S10). */
+export function isUserResponse(value: unknown): value is UserResponse {
+  return isRecord(value) && isUserSummary(value['user']);
+}
+
+/** Guards the body of a password change or reset: the new password never comes back (S6). */
+export function isPasswordChangedResponse(value: unknown): value is PasswordChangedResponse {
+  return isRecord(value) && value['passwordChanged'] === true;
 }
 
 function isApiErrorEnvelope(value: unknown): value is ApiErrorEnvelope {
@@ -139,6 +200,7 @@ async function requestJson<T>(
   path: string,
   init: RequestInit,
   options: IdentityClientOptions,
+  validate?: (value: unknown) => value is T,
 ): Promise<ApiResult<T>> {
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   if (typeof fetchImpl !== 'function') {
@@ -165,7 +227,11 @@ async function requestJson<T>(
       }
       return { ok: false, failure: await toHttpFailure(response) };
     }
-    return { ok: true, data: (await response.json()) as T };
+    const body: unknown = await response.json();
+    if (validate !== undefined && !validate(body)) {
+      return { ok: false, failure: { kind: 'unexpected' } };
+    }
+    return { ok: true, data: body as T };
   } catch {
     return { ok: false, failure: { kind: 'unreachable' } };
   } finally {
@@ -191,5 +257,56 @@ export function createIdentityClient(options: IdentityClientOptions = {}): Ident
         options,
       ),
     logout: () => requestJson<LogoutResponse>(IDENTITY_PATHS.logout, { method: 'POST' }, options),
+  };
+}
+
+export function createUserManagementClient(
+  options: IdentityClientOptions = {},
+): UserManagementClient {
+  return {
+    listUsers: () =>
+      requestJson<UserListResponse>(IDENTITY_PATHS.users, { method: 'GET' }, options, isUserListResponse),
+    createUser: (input) =>
+      requestJson<UserResponse>(
+        IDENTITY_PATHS.users,
+        { method: 'POST', body: JSON.stringify(input) },
+        options,
+        isUserResponse,
+      ),
+    updateUser: (userId, input) =>
+      requestJson<UserResponse>(
+        identityUserPath(userId),
+        { method: 'PATCH', body: JSON.stringify(input) },
+        options,
+        isUserResponse,
+      ),
+    deactivateUser: (userId) =>
+      requestJson<UserResponse>(
+        identityUserPath(userId, 'deactivate'),
+        { method: 'POST' },
+        options,
+        isUserResponse,
+      ),
+    reactivateUser: (userId) =>
+      requestJson<UserResponse>(
+        identityUserPath(userId, 'reactivate'),
+        { method: 'POST' },
+        options,
+        isUserResponse,
+      ),
+    resetUserPassword: (userId, input) =>
+      requestJson<PasswordChangedResponse>(
+        identityUserPath(userId, 'password'),
+        { method: 'POST', body: JSON.stringify(input) },
+        options,
+        isPasswordChangedResponse,
+      ),
+    changeOwnPassword: (input) =>
+      requestJson<PasswordChangedResponse>(
+        IDENTITY_PATHS.ownPassword,
+        { method: 'POST', body: JSON.stringify(input) },
+        options,
+        isPasswordChangedResponse,
+      ),
   };
 }

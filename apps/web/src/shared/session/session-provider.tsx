@@ -48,6 +48,11 @@ export interface SessionContextValue {
   readonly login: (input: LoginRequest) => Promise<ApiResult<SessionResponse>>;
   readonly setup: (input: SetupRequest) => Promise<ApiResult<SessionResponse>>;
   readonly logout: () => Promise<ApiResult<LogoutResponse>>;
+  /**
+   * Ends the session locally because the API answered 401: the cookie is gone
+   * or the session was revoked, so the shell must return to the login (S8).
+   */
+  readonly expireSession: () => void;
   /** Boots again: the retry of the unreachable notice. */
   readonly reload: () => void;
 }
@@ -96,6 +101,18 @@ export function SessionProvider({
   const [notice, setNotice] = useState<string | null>(null);
   const mountedRef = useRef(true);
   const stateRef = useRef<SessionState>(state);
+  /**
+   * Every transition bumps this counter. A focus revalidation captures it
+   * before asking the API, so an answer that arrives after a logout (or a
+   * login) is dropped instead of overwriting the newer state.
+   */
+  const generationRef = useRef(0);
+
+  const commit = useCallback((next: SessionState) => {
+    generationRef.current += 1;
+    stateRef.current = next;
+    setState(next);
+  }, []);
 
   useEffect(() => {
     stateRef.current = state;
@@ -109,13 +126,13 @@ export function SessionProvider({
   }, []);
 
   const boot = useCallback(() => {
-    setState({ status: 'loading' });
+    commit({ status: 'loading' });
     void bootSession(client).then((next) => {
       if (mountedRef.current) {
-        setState(next);
+        commit(next);
       }
     });
-  }, [client]);
+  }, [client, commit]);
 
   const injectedRef = useRef(initialState !== undefined);
   useEffect(() => {
@@ -134,10 +151,10 @@ export function SessionProvider({
         return unexpectedResult<SessionResponse>();
       }
       setNotice(null);
-      setState({ status: 'authenticated', session: result.data });
+      commit({ status: 'authenticated', session: result.data });
       return result;
     },
-    [client],
+    [client, commit],
   );
 
   const setup = useCallback(
@@ -148,7 +165,7 @@ export function SessionProvider({
           return unexpectedResult<SessionResponse>();
         }
         setNotice(null);
-        setState({ status: 'authenticated', session: result.data });
+        commit({ status: 'authenticated', session: result.data });
         return result;
       }
       // The business already exists: setup is refused for good, so the login
@@ -158,21 +175,26 @@ export function SessionProvider({
         result.failure.code === IDENTITY_ERROR_CODES.setupAlreadyCompleted
       ) {
         setNotice(IDENTITY_ERROR_MESSAGES.setupAlreadyCompleted);
-        setState({ status: 'anonymous', setupRequired: false });
+        commit({ status: 'anonymous', setupRequired: false });
       }
       return result;
     },
-    [client],
+    [client, commit],
   );
 
   const logout = useCallback(async (): Promise<ApiResult<LogoutResponse>> => {
     const result = await client.logout();
     if (result.ok || isUnauthenticated(result)) {
       setNotice(null);
-      setState({ status: 'anonymous', setupRequired: false });
+      commit({ status: 'anonymous', setupRequired: false });
     }
     return result;
-  }, [client]);
+  }, [client, commit]);
+
+  const expireSession = useCallback(() => {
+    setNotice(null);
+    commit({ status: 'anonymous', setupRequired: false });
+  }, [commit]);
 
   const reload = useCallback(() => {
     boot();
@@ -184,19 +206,26 @@ export function SessionProvider({
     if (stateRef.current.status !== 'authenticated') {
       return;
     }
+    const generation = generationRef.current;
     void client.session().then((result) => {
-      if (!mountedRef.current) {
+      // A logout, a login or another transition happened meanwhile: this answer
+      // belongs to a session that is no longer current (S8).
+      if (
+        !mountedRef.current ||
+        generation !== generationRef.current ||
+        stateRef.current.status !== 'authenticated'
+      ) {
         return;
       }
       if (isUnauthenticated(result)) {
-        setState({ status: 'anonymous', setupRequired: false });
+        commit({ status: 'anonymous', setupRequired: false });
         return;
       }
       if (result.ok && isSessionResponse(result.data)) {
-        setState({ status: 'authenticated', session: result.data });
+        commit({ status: 'authenticated', session: result.data });
       }
     });
-  }, [client]);
+  }, [client, commit]);
 
   useEffect(() => {
     if (!revalidateOnFocus) {
@@ -220,9 +249,10 @@ export function SessionProvider({
       login,
       setup,
       logout,
+      expireSession,
       reload,
     }),
-    [state, notice, login, setup, logout, reload],
+    [state, notice, login, setup, logout, expireSession, reload],
   );
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
