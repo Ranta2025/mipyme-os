@@ -13,9 +13,42 @@ Objective: phase 1, Identidad. Branch: feat/phase-1-identity (from feat/phase-0-
 - S9 persistence: first real schema with drizzle-kit migrations as versioned SQL, applied explicitly and on `docker compose up`; repositories use `currentTransaction()` on every statement and never keep the handle. `docker compose up -d --build --wait` works from an empty volume.
 - Assumptions (not asked by the user, changeable): roles are `owner`, `admin`, `cashier`, `warehouse`; block 1 only creates the owner; one business per install, with `business_id` on every table.
 
+### Block 2: users, roles and permissions (S1, "usuarios, roles y permisos")
+Everything marked **proposal** comes from the orchestrator, not from the user. D1-D3 must be approved or changed before B2 is delegated.
+
+- S10 user management (proposal): the people allowed by S11 list users and create one (full name, username, role, initial password), edit full name and role, deactivate and reactivate, and set a new password. Users are never deleted. The username cannot be changed. Username rules, password rules and argon2id parameters are the ones of S2, S3 and S6, through the same code.
+- S11 permissions (proposal, D1 and D2). There is exactly one `owner` per business; it is created only by setup. Nobody can give or remove the `owner` role or deactivate the owner, also under concurrent requests, and the database enforces the single owner.
+
+  | Capability | owner | admin | cashier | warehouse |
+  |---|---|---|---|---|
+  | See the user list | yes | yes | no | no |
+  | Create, edit, deactivate, reactivate, reset password of `cashier` and `warehouse` | yes | yes | no | no |
+  | Create an `admin`, change a role to or from `admin`, or manage an `admin` | yes | no | no | no |
+  | Change own full name | yes | no | no | no |
+  | Change own password | yes | yes | yes | yes |
+
+  Nobody changes their own role or deactivates themselves. An admin cannot manage the owner, another admin, or themselves (except their own password). For everyone but the owner, a manager allowed by this table changes the full name.
+- S12 enforcement: the server decides. It is closed by default: every endpoint that is not public declares either the permission it needs or "any signed-in user", and an endpoint that declares nothing is refused (a test covers all registered routes). No session gives 401; a signed-in user without the permission gets 403 with a Spanish message and nothing changes. Role and active state are read from the database on every request, never taken from the client or cached in the session. Target users are looked up inside the session's `business_id`; one outside it gives 404.
+- S13 immediate effect: an inactive user's session is rejected on every protected endpoint (today only `/auth/session` checks `is_active`). Deactivation, role change and password reset revoke all sessions of that user in the same transaction. Changing your own password keeps the current session and revokes the others.
+- S14 own password (proposal): requires the current password. A wrong current password changes nothing and is throttled like a failed login (S3), including under parallel requests.
+- S15 passwords set by a manager (proposal, D3): the manager types the initial or new password. No forced change at the next sign-in. No password appears in responses, logs or audit records (S6), including validation and database errors.
+- S16 audit: user created, name or role changed, deactivated, reactivated, password reset by a manager, and own password changed are audit records with actor, target user, time and business (plus old and new role for a role change), in the same transaction as the change, append-only (S7). Needs a new migration for the new events and the target user.
+- S17 web: users screen under "Ajustes" with the actions S11 allows to the signed-in role; actions that are not allowed are not shown, and opening the URL without permission shows a no-permission screen. A change-own-password screen for everyone. Field errors next to the field, Spanish neutral copy, 44 px targets, phone width, light and dark, unreachable API message (S8). Any 401 returns to login, and a late focus revalidation must not bring back the signed-in shell after logout (review finding on `session-provider.tsx`). Per-role navigation of the other modules is defined by each module's own document.
+- S18 migrations: first restore the missing drizzle-kit snapshots so that `npm run db:generate` with an unchanged schema produces no migration. New migrations are generated and reviewed as SQL; applied migrations are never edited; they apply over a database that already holds B1 data and from an empty volume.
+
+#### Decisions waiting for the user
+- D1: the permission table of S11.
+- D2: only the owner creates and manages admins.
+- D3: no forced password change at first sign-in (adding it means one more screen and session state).
+
 ## Tasks
 - B1 (S2-S9) delegated to gentle-shell, done: 091fa6f, 781b1a1, e2efcfb, 6ea7bd4, b5b459f; corrections 5225b69, 68aff92, 81bb9df, fe3bd44, 305b36a, 30fb61d. Verified; native review partial (see Log).
-- B2 (S1) pending: user management, roles and permission guard. First: restore drizzle-kit snapshots (review 1, R3-001) and make the session guard check `is_active`.
+- B2 (S1, S10-S18) ready, NOT delegated: waits for D1-D3. Route: delegated to gentle-shell (user rule).
+  - B2.1 (S18) drizzle-kit snapshots, alone in its commit. Pending.
+  - B2.2 (S11, S16) contracts and migrations (single owner, audit events and target user). Pending, before B2.3 and B2.4.
+  - B2.3 (S10-S16) API, parallel with B2.4. Pending.
+  - B2.4 (S17) web, parallel with B2.3. Pending.
+  - B2.5 docs: decision 0007 (permissions) and README. Pending.
 - B3 (S1) pending: branches and audit screen.
 - B4 (S1) pending: backups and restore.
 
@@ -37,4 +70,8 @@ Objective: phase 1, Identidad. Branch: feat/phase-1-identity (from feat/phase-0-
 - 2026-11-29: non-blocking review findings, later work. Persistence: no drizzle-kit snapshots under drizzle/meta, so the next `db:generate` would likely recreate existing tables (confirmed by the parent: only `_journal.json`); weak statement-breakpoint test; applyMigrations/CLI behaviour test noted missing in that slice; TRUNCATE gap (fixed later by 0002). Web: focus revalidation can restore the signed-in shell after logout (session-provider.tsx); a 2xx non-JSON body reports unreachable; offline help is hidden when the API is down at boot; `details` shape is not validated. Corrections: the throttle lock holds pool connections through argon2 (same as the flood advisory); explicit default port in Host is refused behind TLS; a non-400 array message is labelled VALIDATION_ERROR; login truncates usernames to 40 characters.
 - 2026-11-29: rule from B2 on: delegate small work-unit commits so each fits the native review budget (slices of 2248 lines passed, 4535 did not).
 - 2026-11-29: `.env.example` edited by the user, checked against compose.yaml and the API config from the output the user pasted, committed in 62b0817.
+- 2026-11-29 (user): "si deja el odd listo pero no delegues dejalo todo listo para continuas en otro momento"
+- 2026-11-29: B2 specified from the code at 120330e. `SessionService.resolve` does not read the user (`is_active` only checked by `current`); `drizzle/meta` holds only `_journal.json`.
+- 2026-11-29: delivery notes for B2. Commits of at most about 600 authored changed lines, one behaviour each, tests with their code: native review rejected 4535 lines in one commit and the lockfile-heavy contracts commit, while slices up to 2248 lines passed. No new dependencies expected; any lockfile change goes alone and is reported. Verification must exercise the shipped Compose defaults (in B1 a regression test passed while the shipped configuration stayed vulnerable).
+- Resume here: (1) get D1-D3 from the user and update S11/S15; (2) check the draft `~/Trabajo/Tesis-worktrees/.bridge/inbox/mipyme-p1-b2.md` against any change and `bridge.sh lint mipyme-p1-b2`; (3) `bridge.sh send gentle mipyme-p1-b2 /home/ranta/programacion/mipyme-os` and `bridge.sh wait` in the background (do not edit bridge.sh while a wait runs); (4) on the report: check delegation and commits, rerun a check, independent verifier over the whole document, then native review per slice (consent is the user's); corrections to the same agent; (5) close. Review base for B2: the commit that adds this specification.
 
