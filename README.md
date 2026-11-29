@@ -54,7 +54,7 @@ se construyen en imágenes multi-etapa y el stack levanta los tres servicios.
 ```bash
 cp .env.example .env                    # puertos, credenciales y URLs locales
 docker compose up -d --build --wait     # PostgreSQL + API + panel
-curl -s http://localhost:3100/api/v1/health
+curl -s http://localhost:8180/api/v1/health
 # abre http://localhost:8180 en el navegador
 ```
 
@@ -82,19 +82,28 @@ deja el stack como recién instalado.
 
 | Servicio | Variable en `.env` | Por defecto | URL |
 |---|---|---|---|
-| API | `API_PORT` | `3100` | http://localhost:3100/api/v1/health |
-| Panel | `WEB_PORT` | `8180` | http://localhost:8180 |
+| Panel | `WEB_PORT` | `8180` | http://localhost:8180 (y `/api/v1/health` en ese mismo puerto) |
 | PostgreSQL | `POSTGRES_PORT` | `5432` | `postgres://mipyme:mipyme@127.0.0.1:5432/mipyme` |
 
-Ningún puerto está escrito en `compose.yaml`: los tres se publican desde el entorno.
+**La API no publica puerto en el host.** Publicarlo hacía que quien llamara directo
+apareciera como la puerta de enlace de Docker (172.18.0.1), una dirección dentro de los
+rangos privados que Compose declara de confianza para `X-Real-IP`: bastaba alternar ese
+encabezado en cada petición para que el límite por dirección no se disparara nunca, y
+al revés, para gastar el cubo de la dirección del panel y dejar al dueño sin ingreso.
+Estrechar los rangos no arregla nada —el encabezado lo falsifica cualquiera que alcance
+un puerto publicado— así que la única entrada HTTP es el panel, que reenvía `/api` por la
+red privada (ver [decisiones/0006-identidad-sesiones.md](docs/decisiones/0006-identidad-sesiones.md),
+que documenta el override explícito para hablar con la API sin pasar por el panel).
+
+Ningún puerto está escrito en `compose.yaml`: los dos publicados se toman del entorno.
 Para cambiar uno, edita `.env` y ejecuta `docker compose up -d --wait` sin reconstruir
 nada: el contenedor se recrea en el puerto nuevo.
 
-Los valores por defecto no chocan con nada del proyecto ni de la máquina: 3100 y 8180
-no son los puertos de los servidores de desarrollo (3000 y 5173) y tampoco los que ya
-usan otros proyectos locales (`despensa` 3000/8080/5433, `salon-saas` 8080/8081/5432).
-5432 se mantiene porque es el mismo PostgreSQL al que apunta el desarrollo local; para
-correr dos bases a la vez, cambia `POSTGRES_PORT` en `.env`.
+Los valores por defecto no chocan con nada del proyecto ni de la máquina: 8180 no es el
+puerto del panel en desarrollo (5173) ni el de la API en desarrollo (3000), y tampoco los
+que ya usan otros proyectos locales (`despensa` 3000/8080/5433, `salon-saas`
+8080/8081/5432). 5432 se mantiene porque es el mismo PostgreSQL al que apunta el
+desarrollo local; para correr dos bases a la vez, cambia `POSTGRES_PORT` en `.env`.
 
 `.env` es opcional para `docker compose` (los valores por defecto ya funcionan) y
 obligatorio para el desarrollo local, porque la API que corre en el host sí necesita
@@ -103,13 +112,17 @@ obligatorio para el desarrollo local, porque la API que corre en el host sí nec
 ### Cómo se hablan los servicios
 
 ```
-navegador ──► web (nginx, :8180) ──/api──► api (NestJS, :3100) ──► postgres (:5432)
+navegador ──► web (nginx, :8180) ──/api──► api (NestJS, :3000, red interna) ──► postgres (:5432)
 ```
 
 El panel pide `/api` a su propio origen y nginx lo reenvía al servicio `api` por la red
-privada de Compose, igual que el proxy de Vite en desarrollo. Por eso **la API no tiene
-CORS**: un solo contrato de red en todos los entornos (ver
-[decisiones/0005-entrega-docker.md](docs/decisiones/0005-entrega-docker.md)).
+privada de Compose, igual que el proxy de Vite en desarrollo. La API **no publica puerto
+en el host**: el panel es la única entrada HTTP, y por eso nadie de fuera de la red de
+Compose puede abrirle una conexión ni falsificar el `X-Real-IP` con el que nginx separa
+un cliente de otro en el freno de ingreso. Por eso **la API no tiene CORS**: un solo
+contrato de red en todos los entornos (ver
+[decisiones/0005-entrega-docker.md](docs/decisiones/0005-entrega-docker.md) y
+[0006](docs/decisiones/0006-identidad-sesiones.md)).
 
 La sonda de la API acepta HTTP 200 y nada más. Si PostgreSQL se cae, la API sigue viva
 y el cuerpo de `/api/v1/health` dice `degraded` con `checks.database.status: "down"`
@@ -159,7 +172,7 @@ build; en producción ese es el único ajuste de red del panel.
 | `IDENTITY_SESSION_IDLE_TTL_SECONDS` | no | `1800` | Entero entre 60 y 31536000 y nunca mayor que el absoluto: sin peticiones la sesión vence (30 min). |
 | `IDENTITY_LOGIN_MAX_FAILURES` | no | `5` | Entero entre 1 y 100: ingresos fallidos por usuario o por dirección antes del `429`. |
 | `IDENTITY_LOGIN_THROTTLE_WINDOW_SECONDS` | no | `900` | Entero entre 1 y 86400: ventana en la que se cuentan esos fallos (15 min). |
-| `IDENTITY_TRUSTED_PROXY_CIDRS` | no | — (ninguno) | Lista de CIDR separada por comas cuyos pares son proxies de confianza (`X-Real-IP`); vacío no confía en ninguno y cada cliente cuenta por su dirección de conexión. |
+| `IDENTITY_TRUSTED_PROXY_CIDRS` | no | — (ninguno) | Lista de CIDR separada por comas cuyos pares son proxies de confianza (`X-Real-IP`); vacío no confía en ninguno y cada cliente cuenta por su dirección de conexión. Un valor vacío explícito vale como vacío: `compose.yaml` interpola `${IDENTITY_TRUSTED_PROXY_CIDRS-…}` (guion, no `:-`), así que dejar la variable vacía en `.env` no cae en los rangos por defecto, sino que deja de creer el encabezado. |
 
 Las siete `IDENTITY_*` son opcionales y sus valores por defecto son también los del
 ejemplo: `IDENTITY_SESSION_COOKIE_NAME=mipyme_session`, `IDENTITY_SESSION_COOKIE_SECURE=auto`,

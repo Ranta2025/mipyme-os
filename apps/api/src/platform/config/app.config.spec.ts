@@ -73,13 +73,19 @@ describe('loadAppConfig', () => {
 
   it('trusts no proxy by default and refuses a value that is not a CIDR list (S3)', () => {
     expect(loadAppConfig(validEnv()).trustedProxyCidrs).toEqual([]);
-    expect(loadAppConfig({ ...validEnv(), IDENTITY_TRUSTED_PROXY_CIDRS: '  ' }).trustedProxyCidrs).toEqual(
-      [],
-    );
+    expect(
+      loadAppConfig({ ...validEnv(), IDENTITY_TRUSTED_PROXY_CIDRS: '  ' }).trustedProxyCidrs,
+    ).toEqual([]);
+    // A variable set to the empty string — what `compose.yaml` passes when
+    // `.env` leaves it empty with the `${VAR-default}` form — trusts nobody,
+    // instead of silently trusting every peer (S3, blocker V4).
+    expect(
+      loadAppConfig({ ...validEnv(), IDENTITY_TRUSTED_PROXY_CIDRS: '' }).trustedProxyCidrs,
+    ).toEqual([]);
     for (const value of ['10.0.0.0', '10.0.0.0/33', 'proxies/8', '10.0.0.0/8,nada']) {
-      expect(() =>
-        loadAppConfig({ ...validEnv(), IDENTITY_TRUSTED_PROXY_CIDRS: value }),
-      ).toThrow(EnvironmentValidationError);
+      expect(() => loadAppConfig({ ...validEnv(), IDENTITY_TRUSTED_PROXY_CIDRS: value })).toThrow(
+        EnvironmentValidationError,
+      );
     }
   });
 

@@ -14,13 +14,21 @@
 | `api` | construcción multi-etapa de `apps/api/Dockerfile` sobre `node:26-alpine` | Corre `node apps/api/dist/main.js` como usuario `node`, sin migraciones (la fase 0 no tiene tablas) y sirve `GET /api/v1/health` contra `DATABASE_URL`. |
 | `web` | construcción multi-etapa de `apps/web/Dockerfile` + `nginx:stable-alpine` | Sirve el `dist` de Vite y reenvía `/api` al servicio `api`. |
 
-Los tres publican en el host solo puertos que vienen del entorno
-(`POSTGRES_PORT`, `API_PORT`, `WEB_PORT`), con valores por defecto que no chocan
-con los servidores de desarrollo documentados (API 3000, panel 5173) ni con los
-valores por defecto de los otros proyectos locales (`despensa` 3000/8080/5433,
-`salon-saas` 8080/8081/5432): **3100** para la API y **8180** para el panel. La
-base de datos sí queda en 5432 porque es el mismo PostgreSQL que usa el
-desarrollo local, no otra instancia.
+El panel y la base publican en el host solo puertos que vienen del entorno
+(`WEB_PORT` y `POSTGRES_PORT`), con valores por defecto que no chocan con los
+servidores de desarrollo documentados (API 3000, panel 5173) ni con los valores
+por defecto de los otros proyectos locales (`despensa` 3000/8080/5433,
+`salon-saas` 8080/8081/5432): **8180** para el panel. La base de datos sí queda en
+5432 porque es el mismo PostgreSQL que usa el desarrollo local, no otra instancia.
+
+**La API no publica ningún puerto en el host.** Se llega a ella solo por el proxy
+del panel. La primera versión sí la publicaba (`API_PORT`, 3100) y eso convertía
+el freno de ingreso en algo elegible por el cliente: quien llamaba directo
+aparecía como la puerta de enlace de Docker, una dirección dentro de los rangos
+privados que Compose declara de confianza para `X-Real-IP`, así que podía elegir
+su propio cubo con un encabezado en cada petición. La corrección y su porqué
+están en [0006-identidad-sesiones.md](0006-identidad-sesiones.md); `API_PORT`
+quedó sin uso.
 
 ## Proxy en `web`, no CORS en la API
 

@@ -178,10 +178,69 @@ fila de auditoría del fallo.
   propio cubo del freno y, además, dejar sin servicio la dirección de otro cliente.
   `compose.yaml` declara los rangos privados de la red de Docker
   (`10.0.0.0/8,172.16.0.0/12,192.168.0.0/16`), así que a través de nginx cada navegador
-  cuenta por separado y un cliente que llegue al puerto publicado de la API cuenta por
-  su dirección real. Con el proxy de Vite en desarrollo todas las peticiones llegan del
-  loopback: un solo cliente, que es lo que hay. Un valor reenviado que no sea una
-  dirección IP se ignora, porque termina en la auditoría.
+  cuenta por separado. Eso solo es seguro porque la API no publica puerto (sección
+  siguiente): el único par que puede abrirle una conexión es el nginx del panel, que es
+  justamente el que escribe el encabezado. Con el proxy de Vite en desarrollo todas las
+  peticiones llegan del loopback: un solo cliente, que es lo que hay. Un valor reenviado
+  que no sea una dirección IP se ignora, porque termina en la auditoría.
+
+## El puerto de la API no se publica (S3)
+
+La entrega publicaba la API en el host (`API_PORT`, 3100). Con esa configuración, quien
+llamaba directo no llegaba como sí mismo: llegaba desde la puerta de enlace de Docker
+(`172.18.0.1`), una dirección dentro de los rangos privados que `compose.yaml` declara de
+confianza para `X-Real-IP`. Bastaba alternar ese encabezado en cada petición para
+estrenar un cubo por dirección del freno cada vez —el límite por dirección no llegaba a
+dispararse— y, al revés, para gastar el cubo de la dirección del panel y dejar al dueño
+sin ingreso. Estrechar los rangos no arregla nada: con la API
+alcanzable desde el host cualquiera falsifica el encabezado. Tampoco sirve dejarla en «no
+confiar en nadie» dentro de Compose, porque entonces todas las peticiones llegan desde el
+nginx del panel y comparten un solo cubo, que es el defecto que la lista de rangos existe
+para evitar.
+
+Por eso `compose.yaml` **no publica ningún puerto del servicio `api`**: la única entrada
+HTTP es el puerto del panel, que reenvía `/api` al servicio `api` por la red privada. El
+encabezado que escribe nginx sigue siendo creíble porque el par que lo escribe es el
+propio nginx y nadie más puede abrir una conexión al contenedor. La sonda de la API no
+cambia (sigue siendo `fetch('http://127.0.0.1:3000/api/v1/health')` desde dentro del
+contenedor); desde el host la salud se consulta por el panel,
+`http://localhost:8180/api/v1/health`.
+
+- **Valor explícito vacío:** la interpolación es `${IDENTITY_TRUSTED_PROXY_CIDRS-…}`
+  (guion), no `${…:-…}` (guion y dos puntos). La segunda forma trata un valor vacío como
+  ausente y vuelve al valor por defecto, así que un `.env` con
+  `IDENTITY_TRUSTED_PROXY_CIDRS=` seguía confiando en la red privada, lo contrario de lo
+  que documenta el README. Con la primera, vacío es vacío y no se confía en ningún par; la
+  API ya lo interpreta como lista vacía, y `app.config.spec.ts` lo fija.
+- **Acceso directo, opt-in:** quien necesite hablar con la API sin pasar por el panel
+  escribe su propio archivo de override —fuera del repo, nunca versionado— y lo
+  superpone:
+
+  ```yaml
+  # depuracion.local.yaml: NO se versiona. Reabre el puerto solo en el loopback y, a la
+  # vez, deja de creer proxy alguno: cada llamada cuenta por su dirección de conexión y
+  # el encabezado X-Real-IP se ignora.
+  services:
+    api:
+      ports:
+        - '127.0.0.1:3100:3000'
+      environment:
+        IDENTITY_TRUSTED_PROXY_CIDRS: ''
+  ```
+
+  ```bash
+  docker compose -f compose.yaml -f depuracion.local.yaml up -d --wait
+  ```
+
+  Ese override es seguro justamente porque vacía la lista y escucha solo en el loopback:
+  el puerto publicado deja de ser un cubo elegible por el cliente. Con los rangos privados
+  de confianza **y** el puerto publicado se vuelve al defecto que esta corrección cierra,
+  y por eso no hay un archivo así en el repo: versionarlo sería abrir el agujero por
+  defecto.
+- **Prueba del despliegue:** `apps/api/src/platform/config/compose-publish.spec.ts` lee
+  `compose.yaml` sin dependencias y exige que el bloque de `api` no tenga `ports:`, que el
+  panel sí lo tenga y que la interpolación de los CIDR sea la de guion. Corre en
+  `npm test`.
 
 ## Migraciones (S9)
 
@@ -231,7 +290,10 @@ mantiene el lint como está. El mismo patrón se usa para las políticas
   `IDENTITY_SESSION_IDLE_TTL_SECONDS`, `IDENTITY_LOGIN_MAX_FAILURES`,
   `IDENTITY_LOGIN_THROTTLE_WINDOW_SECONDS` y `IDENTITY_TRUSTED_PROXY_CIDRS`, todas
   opcionales y validadas al arrancar. La última es una lista de CIDR separada por comas
-  (por defecto vacía) y `compose.yaml` fija los rangos privados de su red.
+  (por defecto vacía) y `compose.yaml` fija los rangos privados de su red con la forma
+  `${VAR-default}`, así que un valor vacío en `.env` significa no confiar en nadie.
+- **La API no publica puerto en el host** y `API_PORT` quedó sin uso: el panel es la
+  única entrada HTTP del sistema desplegado.
 - **Errores de validación con campo:** el contrato agrega `FieldError` y
   `fieldErrors?` al sobre de error. Un cuerpo rechazado sigue mandando los mensajes en
   `details` (compatible con lo anterior) y ahora también en `fieldErrors`, cada uno con
