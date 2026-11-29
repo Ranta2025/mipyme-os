@@ -7,7 +7,11 @@ import { LOGOUT_SERVICE } from '../application/logout.service';
 import type { SessionService } from '../application/session.service';
 import { SESSION_SERVICE } from '../application/session.service';
 import { UnauthenticatedError } from '../domain/identity-errors';
-import { clientAddress } from './client-address';
+import {
+  clientAddress,
+  CLIENT_ADDRESS_POLICY,
+  type ClientAddressPolicy,
+} from './client-address';
 import type { IdentityResponse } from './identity-response';
 import { parseLoginRequest } from './identity.dto';
 import { invalidCredentials, throttled, unauthenticated } from './identity-http-errors';
@@ -34,6 +38,7 @@ export class SessionController {
     @Inject(LOGOUT_SERVICE) private readonly logoutService: LogoutService,
     @Inject(SESSION_SERVICE) private readonly sessionService: SessionService,
     @Inject(SESSION_COOKIE_SETTINGS) private readonly cookie: SessionCookieSettings,
+    @Inject(CLIENT_ADDRESS_POLICY) private readonly addresses: ClientAddressPolicy,
   ) {}
 
   @Post('login')
@@ -48,7 +53,7 @@ export class SessionController {
     const result = await this.loginService.login({
       username: input.username,
       password: input.password,
-      address: clientAddress(request),
+      address: clientAddress(request, this.addresses),
     });
 
     if (result.kind === 'throttled') {

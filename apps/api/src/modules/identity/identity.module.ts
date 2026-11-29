@@ -7,6 +7,10 @@ import {
   BUSINESS_REPOSITORY,
   type BusinessRepository,
 } from './application/ports/business.repository';
+import {
+  LOGIN_THROTTLE_REPOSITORY,
+  type LoginThrottleRepository,
+} from './application/ports/login-throttle.repository';
 import { SESSION_REPOSITORY, type SessionRepository } from './application/ports/session.repository';
 import { USER_REPOSITORY, type UserRepository } from './application/ports/user.repository';
 import { LOGIN_SERVICE, LoginService } from './application/login.service';
@@ -24,9 +28,11 @@ import { CryptoSessionTokenProvider } from './infrastructure/crypto-session-toke
 import { NodeArgon2PasswordHasher } from './infrastructure/node-argon2-password-hasher';
 import { PostgresAuditRepository } from './infrastructure/postgres-audit.repository';
 import { PostgresBusinessRepository } from './infrastructure/postgres-business.repository';
+import { PostgresLoginThrottleRepository } from './infrastructure/postgres-login-throttle.repository';
 import { PostgresSessionRepository } from './infrastructure/postgres-session.repository';
 import { PostgresUserRepository } from './infrastructure/postgres-user.repository';
 import { SystemClock } from './infrastructure/system-clock';
+import { CLIENT_ADDRESS_POLICY, clientAddressPolicyFrom } from './interface/client-address';
 import { SessionController } from './interface/session.controller';
 import { SessionGuard } from './interface/session.guard';
 import {
@@ -94,6 +100,17 @@ import { SetupController } from './interface/setup.controller';
       inject: [PostgresUnitOfWork],
     },
     {
+      provide: LOGIN_THROTTLE_REPOSITORY,
+      useFactory: (unitOfWork: PostgresUnitOfWork): LoginThrottleRepository =>
+        new PostgresLoginThrottleRepository(unitOfWork),
+      inject: [PostgresUnitOfWork],
+    },
+    {
+      provide: CLIENT_ADDRESS_POLICY,
+      useFactory: (config: AppConfig) => clientAddressPolicyFrom(config.trustedProxyCidrs),
+      inject: [APP_CONFIG],
+    },
+    {
       provide: SETUP_SERVICE,
       useFactory: (
         unitOfWork: PostgresUnitOfWork,
@@ -137,6 +154,7 @@ import { SetupController } from './interface/setup.controller';
         users: UserRepository,
         sessions: SessionRepository,
         audit: AuditRepository,
+        throttleAttempts: LoginThrottleRepository,
         passwordHasher: PasswordHasher,
         tokens: SessionTokenProvider,
         clock: Clock,
@@ -148,6 +166,7 @@ import { SetupController } from './interface/setup.controller';
           users,
           sessions,
           audit,
+          throttleAttempts,
           passwordHasher,
           tokens,
           clock,
@@ -160,6 +179,7 @@ import { SetupController } from './interface/setup.controller';
         USER_REPOSITORY,
         SESSION_REPOSITORY,
         AUDIT_REPOSITORY,
+        LOGIN_THROTTLE_REPOSITORY,
         PASSWORD_HASHER,
         SESSION_TOKEN_PROVIDER,
         CLOCK,

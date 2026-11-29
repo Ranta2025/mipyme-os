@@ -27,6 +27,7 @@ export function testConfig(
     sessionCookieSecure: false,
     loginMaxFailures: 5,
     loginThrottleWindowSeconds: 900,
+    trustedProxyCidrs: [],
     ...overrides,
   };
 }

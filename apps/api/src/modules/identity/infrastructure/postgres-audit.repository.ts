@@ -1,19 +1,16 @@
-import { and, eq, gte, or, sql } from 'drizzle-orm';
 import type { AuditEntry } from '../domain/audit';
-import type { AuditRepository, LoginFailureQuery } from '../application/ports/audit.repository';
+import type { AuditRepository } from '../application/ports/audit.repository';
 import type { PostgresUnitOfWork } from '../../../platform/database/postgres-unit-of-work';
 import { identityAuditLog as auditTable } from './identity.schema';
 
 /**
- * Drizzle adapter of `AuditRepository` (S3, S7, S9).
+ * Drizzle adapter of `AuditRepository` (S7, S9).
  *
- * Only `insert` and `select` exist here, and the table refuses UPDATE and DELETE
- * with a trigger: the append-only rule is enforced by the database, not by the
- * absence of a method.
- *
- * The failure count of the throttle reads the same rows the audit screen will
- * show, so the throttle cannot disagree with the trail and no extra state is
- * written per attempt.
+ * Only `insert` exists here, and the table refuses UPDATE, DELETE and TRUNCATE
+ * with a trigger each: the append-only rule is enforced by the database, not by
+ * the absence of a method. The failure count the login throttle reads lives in
+ * `postgres-login-throttle.repository.ts`, next to the locks that make it
+ * atomic; it reads these same rows.
  */
 export class PostgresAuditRepository implements AuditRepository {
   constructor(private readonly unitOfWork: PostgresUnitOfWork) {}
@@ -27,20 +24,5 @@ export class PostgresAuditRepository implements AuditRepository {
       address: entry.address,
       occurredAt: entry.occurredAt,
     });
-  }
-
-  async countRecentFailedLogins(query: LoginFailureQuery): Promise<number> {
-    const rows = await this.unitOfWork
-      .currentTransaction()
-      .select({ total: sql<number>`count(*)::int` })
-      .from(auditTable)
-      .where(
-        and(
-          eq(auditTable.event, 'login_failed'),
-          gte(auditTable.occurredAt, query.since),
-          or(eq(auditTable.username, query.username), eq(auditTable.address, query.address)),
-        ),
-      );
-    return rows[0]?.total ?? 0;
   }
 }

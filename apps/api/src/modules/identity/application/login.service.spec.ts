@@ -4,12 +4,14 @@ import {
   FakeBusinessRepository,
   FakeClock,
   FakeIdentityStore,
+  FakeLoginThrottleRepository,
   FakePasswordHasher,
   FakeSessionRepository,
   FakeSessionTokenProvider,
   FakeUnitOfWork,
   FakeUserRepository,
 } from '../testing/identity-fakes.test-support';
+import { DUMMY_PASSWORD_HASH } from '../domain/password';
 import { LoginService } from './login.service';
 
 const NOW = new Date('2026-01-01T00:00:00.000Z');
@@ -34,6 +36,7 @@ function harness(options: { limit?: number } = {}) {
   const clock = new FakeClock(NOW);
   const users = new FakeUserRepository(store);
   const audit = new FakeAuditRepository(store);
+  const throttleAttempts = new FakeLoginThrottleRepository(store);
   const passwordHasher = new FakePasswordHasher();
   const sessionRepository = new FakeSessionRepository(store);
   const service = new LoginService({
@@ -42,6 +45,7 @@ function harness(options: { limit?: number } = {}) {
     users,
     sessions: sessionRepository,
     audit,
+    throttleAttempts,
     passwordHasher,
     tokens: new FakeSessionTokenProvider(),
     clock,
@@ -49,7 +53,7 @@ function harness(options: { limit?: number } = {}) {
     throttle: { ...THROTTLE, maxFailures: options.limit ?? THROTTLE.maxFailures },
   });
 
-  return { service, store, unitOfWork, audit, passwordHasher, users, clock };
+  return { service, store, unitOfWork, audit, passwordHasher, users, clock, throttleAttempts };
 }
 
 async function fail(service: LoginService, times: number, username = 'ana'): Promise<void> {
@@ -103,7 +107,7 @@ describe('LoginService (S3)', () => {
   });
 
   it('answers a wrong user, a wrong password and an inactive user exactly the same', async () => {
-    const { service, users, store } = harness();
+    const { service, users, store, passwordHasher } = harness();
 
     const wrongUser = await service.login({
       username: 'nadie',
@@ -125,6 +129,9 @@ describe('LoginService (S3)', () => {
     expect(wrongUser).toEqual({ kind: 'invalid' });
     expect(wrongPassword).toEqual({ kind: 'invalid' });
     expect(inactive).toEqual({ kind: 'invalid' });
+    // One verification each: an unknown user, a wrong password and an inactive
+    // user cost exactly the same argon2 work (S3).
+    expect(passwordHasher.verified).toHaveLength(3);
     expect(store.sessions).toHaveLength(0);
     expect(store.audit.map((entry) => entry.event)).toEqual([
       'login_failed',
@@ -133,12 +140,20 @@ describe('LoginService (S3)', () => {
     ]);
   });
 
-  it('does not hash anything when the username does not exist', async () => {
+  it('spends exactly one verification, against the dummy hash, when the username does not exist (S3)', async () => {
     const { service, passwordHasher } = harness();
 
     await service.login({ username: 'nadie', password: PASSWORD, address: '10.0.0.5' });
 
-    expect(passwordHasher.verified).toEqual([]);
+    expect(passwordHasher.verified).toEqual([DUMMY_PASSWORD_HASH]);
+  });
+
+  it('takes the throttle locks of the username and the address before counting (S3)', async () => {
+    const { service, throttleAttempts } = harness();
+
+    await service.login({ username: ' Nadie ', password: PASSWORD, address: '10.0.0.5' });
+
+    expect(throttleAttempts.locks).toEqual([{ username: 'nadie', address: '10.0.0.5' }]);
   });
 
   it('audits the failure with the normalized username and no business when the user is unknown', async () => {

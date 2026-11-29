@@ -2,6 +2,7 @@ import type { LoginRequest, SessionResponse } from '@mipyme-os/contracts';
 import type { UnitOfWork } from '../../../kernel/unit-of-work';
 import type { AuditRepository } from './ports/audit.repository';
 import type { BusinessRepository } from './ports/business.repository';
+import type { LoginThrottleRepository } from './ports/login-throttle.repository';
 import type { SessionRepository } from './ports/session.repository';
 import type { UserRepository } from './ports/user.repository';
 import type { Clock } from '../domain/ports/clock.port';
@@ -13,6 +14,7 @@ import {
   throttleWindowStart,
   type LoginThrottlePolicy,
 } from '../domain/login-throttle';
+import { DUMMY_PASSWORD_HASH } from '../domain/password';
 import { normalizeUsername } from '../domain/username';
 import { toSessionUser } from '../domain/user';
 
@@ -35,6 +37,7 @@ export interface LoginServiceDependencies {
   readonly users: UserRepository;
   readonly sessions: SessionRepository;
   readonly audit: AuditRepository;
+  readonly throttleAttempts: LoginThrottleRepository;
   readonly passwordHasher: PasswordHasher;
   readonly tokens: SessionTokenProvider;
   readonly clock: Clock;
@@ -51,9 +54,17 @@ export interface LoginInput extends LoginRequest {
  * Login (S3).
  *
  * A wrong user, a wrong password and an inactive user take different paths but
- * answer the same `invalid` result, so the client cannot tell them apart. The
- * throttle is counted before the user is even read: while the limit holds, a
- * correct password does not get in either.
+ * answer the same `invalid` result, and every one of them spends exactly one
+ * password verification — an unknown username verifies the fixed dummy hash — so
+ * neither the body, the status nor the response time says which case it was (S3).
+ *
+ * The throttle is counted before anything is verified, and the count is taken
+ * under the throttle locks of the username and the address: while the limit
+ * holds, a correct password does not get in either, and a parallel burst cannot
+ * pass the check more times than the limit because the check and the row that
+ * records the failure are one atomic step. Serialising the check also means the
+ * argon2 work happens with the lock held: a burst verifies at most as many
+ * passwords as the limit allows.
  */
 export const LOGIN_SERVICE = Symbol('LoginService');
 
@@ -62,12 +73,14 @@ export class LoginService {
 
   async login(input: LoginInput): Promise<LoginResult> {
     const username = normalizeUsername(input.username);
+    const address = input.address;
 
     return await this.deps.unitOfWork.run(async () => {
       const now = this.deps.clock.now();
-      const failures = await this.deps.audit.countRecentFailedLogins({
+      await this.deps.throttleAttempts.lock({ username, address });
+      const failures = await this.deps.throttleAttempts.countFailures({
         username,
-        address: input.address,
+        address,
         since: throttleWindowStart(this.deps.throttle, now),
       });
       if (isThrottled(this.deps.throttle, failures)) {
@@ -76,17 +89,21 @@ export class LoginService {
 
       const user = await this.deps.users.findByUsername(username);
       if (user === undefined) {
-        await this.recordFailure({ businessId: null, username, address: input.address, at: now });
+        // Same work as a real user: the dummy hash keeps the timing of an unknown
+        // username indistinguishable from a wrong password (S3).
+        await this.deps.passwordHasher.verify(DUMMY_PASSWORD_HASH, input.password);
+        await this.recordFailure({ businessId: null, username, address, at: now });
         return { kind: 'invalid' };
       }
 
-      const matches =
-        user.isActive && (await this.deps.passwordHasher.verify(user.passwordHash, input.password));
-      if (!matches) {
+      // Verified before `isActive` is read, and regardless of it: an inactive user
+      // costs the same verification and answers the same 401 (S3).
+      const matches = await this.deps.passwordHasher.verify(user.passwordHash, input.password);
+      if (!matches || !user.isActive) {
         await this.recordFailure({
           businessId: user.businessId,
           username,
-          address: input.address,
+          address,
           at: now,
         });
         return { kind: 'invalid' };
@@ -99,7 +116,7 @@ export class LoginService {
         await this.recordFailure({
           businessId: user.businessId,
           username,
-          address: input.address,
+          address,
           at: now,
         });
         return { kind: 'invalid' };
@@ -118,7 +135,7 @@ export class LoginService {
         event: 'login_succeeded',
         actorUserId: user.id,
         username,
-        address: input.address,
+        address,
         occurredAt: now,
       });
 

@@ -18,8 +18,13 @@ import type { Clock } from '../domain/ports/clock.port';
 import type { PasswordHasher, PasswordHasherOptions } from '../domain/ports/password-hasher.port';
 import type { SessionToken, SessionTokenProvider } from '../domain/ports/session-token.port';
 import type { Session } from '../domain/session';
-import type { AuditRepository, LoginFailureQuery } from '../application/ports/audit.repository';
+import type { AuditRepository } from '../application/ports/audit.repository';
 import type { BusinessRepository, NewBusiness } from '../application/ports/business.repository';
+import type {
+  LoginAttemptKey,
+  LoginFailureWindow,
+  LoginThrottleRepository,
+} from '../application/ports/login-throttle.repository';
 import type { NewSession, SessionRepository } from '../application/ports/session.repository';
 import type { NewUser, UserRepository } from '../application/ports/user.repository';
 import { normalizeUsername } from '../domain/username';
@@ -251,8 +256,24 @@ export class FakeAuditRepository implements AuditRepository {
     this.store.audit.push(entry);
     return Promise.resolve();
   }
+}
 
-  countRecentFailedLogins(query: LoginFailureQuery): Promise<number> {
+/**
+ * The throttle over the same fake rows the audit adapter reads. The real
+ * serialisation (advisory locks in PostgreSQL) is proven by the integration
+ * suite; here the fake only shows that the locks are taken before the count.
+ */
+export class FakeLoginThrottleRepository implements LoginThrottleRepository {
+  readonly locks: LoginAttemptKey[] = [];
+
+  constructor(private readonly store: FakeIdentityStore) {}
+
+  lock(key: LoginAttemptKey): Promise<void> {
+    this.locks.push(key);
+    return Promise.resolve();
+  }
+
+  countFailures(query: LoginFailureWindow): Promise<number> {
     const failures = this.store.audit.filter(
       (entry) =>
         entry.event === 'login_failed' &&
