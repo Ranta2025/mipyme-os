@@ -63,6 +63,13 @@ termina con error en vez de dejar un contenedor a medias en segundo plano. Despu
 `docker compose ps` muestra la salud de cada servicio y `docker compose logs -f api`
 (o `web`, o `postgres`) sus registros.
 
+Antes de la primera respuesta, el servicio `migrate` aplica el SQL versionado de
+`apps/api/drizzle` sobre el volumen nuevo y termina; la API espera a que salga bien
+(`service_completed_successfully`), así que nunca atiende contra un esquema sin migrar.
+Las migraciones no corren al arrancar la API: un segundo `up` no repite nada. Los datos
+sobreviven a `docker compose down`; solo `docker compose down --volumes` los borra y
+deja el stack como recién instalado.
+
 | Comando | Qué hace |
 |---|---|
 | `docker compose up -d --build --wait` | Construye lo que cambió y levanta todo |
@@ -146,6 +153,18 @@ build; en producción ese es el único ajuste de red del panel.
 | `NODE_ENV` | no | `development` | `development`, `test` o `production`. |
 | `LOG_LEVEL` | no | `info` | `error`, `warn`, `info` o `debug`. |
 | `DATABASE_PROBE_TIMEOUT_MS` | no | `1000` | Entero entre 100 y 10000: presupuesto del chequeo de base de datos en `/health`. |
+| `IDENTITY_SESSION_COOKIE_NAME` | no | `mipyme_session` | Nombre de la cookie de sesión: letras, números, punto, guion y guion bajo. |
+| `IDENTITY_SESSION_COOKIE_SECURE` | no | `auto` | `auto`, `true` o `false`. `auto` enciende `Secure` en `production` y lo apaga fuera de ella; `compose.yaml` fija `false` para la instalación local por HTTP y la demo en línea pone `true`. |
+| `IDENTITY_SESSION_ABSOLUTE_TTL_SECONDS` | no | `43200` | Entero entre 60 y 31536000: vida máxima de una sesión, con actividad o sin ella (12 h). |
+| `IDENTITY_SESSION_IDLE_TTL_SECONDS` | no | `1800` | Entero entre 60 y 31536000 y nunca mayor que el absoluto: sin peticiones la sesión vence (30 min). |
+| `IDENTITY_LOGIN_MAX_FAILURES` | no | `5` | Entero entre 1 y 100: ingresos fallidos por usuario o por dirección antes del `429`. |
+| `IDENTITY_LOGIN_THROTTLE_WINDOW_SECONDS` | no | `900` | Entero entre 1 y 86400: ventana en la que se cuentan esos fallos (15 min). |
+
+Las seis `IDENTITY_*` son opcionales y sus valores por defecto son también los del
+ejemplo: `IDENTITY_SESSION_COOKIE_NAME=mipyme_session`, `IDENTITY_SESSION_COOKIE_SECURE=auto`,
+`IDENTITY_SESSION_ABSOLUTE_TTL_SECONDS=43200`, `IDENTITY_SESSION_IDLE_TTL_SECONDS=1800`,
+`IDENTITY_LOGIN_MAX_FAILURES=5`, `IDENTITY_LOGIN_THROTTLE_WINDOW_SECONDS=900`. No hace
+falta escribirlas en `.env`; solo para cambiarlas.
 
 Si falta o está mal una variable, el arranque falla con una línea JSON en `stderr`
 (`config.invalid`) que enumera todas las variables inválidas a la vez.
@@ -162,10 +181,11 @@ Si falta o está mal una variable, el arranque falla con una línea JSON en `std
 | `npm run test:arch` | Prueba cada regla de frontera contra un fixture roto |
 | `npm run format` | Formatea con Prettier |
 
-## Panel web: base visual, navegación y PWA
+## Panel web: shell, identidad, navegación y PWA
 
-Fase 0 deja el panel listo para recibir pantallas de producto: no hay lógica de negocio,
-solo la cáscara y las diez páginas vacías del menú.
+Fase 0 dejó el panel listo para recibir pantallas de producto y la fase 1 le puso encima
+lo primero que hacía falta: sin sesión no se ve nada. Las diez páginas del menú siguen
+vacías; el arranque, el ingreso y la sesión ya son reales.
 
 ```
 apps/web/src/
@@ -174,12 +194,14 @@ apps/web/src/
     layout/                  # AppShell, sidebar, drawer móvil, navegación
     pages/                   # sin conexión y página no encontrada
   features/<módulo>/pages/   # una página por módulo (inicio, vender, inventario, …)
+  features/identidad/        # configuración inicial, ingreso, guardas y menú de sesión
   shared/
-    api/                     # sonda GET /api/v1/health
+    api/                     # sonda GET /api/v1/health y cliente de identidad
     lib/                     # cn, temas y el registro de los 10 módulos
     offline/                 # proveedor e indicador de conexión
+    session/                 # proveedor de sesión (estado, ingreso, salida, revalidación)
     theme/                   # proveedor y botón de tema claro/oscuro
-    ui/                      # componentes copiados al repo (button, drawer, …)
+    ui/                      # componentes copiados al repo (button, drawer, input, …)
   test/                      # setup de Vitest y helpers de render
 ```
 
@@ -219,6 +241,31 @@ El menú sigue el trabajo, no las tablas: Inicio · Vender · Inventario · Comp
 Clientes · Dinero · Personal · Contabilidad y fisco · Reportes · Ajustes. Cada módulo
 vive en `features/<módulo>/pages/` y muestra su nombre y una nota de «Próximamente»
 neutra; cuando llegue la pantalla real, reemplaza ese archivo sin mover la ruta.
+
+### Pantallas de identidad y guardas de ruta
+
+- **Sin sesión solo hay dos pantallas:** `/configuracion-inicial` mientras la instalación
+  no tenga empresa, e `/iniciar-sesion` después. Cualquier otra ruta redirige a la que
+  corresponda; el shell y su menú no se dibujan para quien no entró.
+- **Configuración inicial:** un formulario pide el nombre de la empresa y el propietario
+  (nombre completo, nombre de usuario y contraseña). Se crean juntos y la persona queda
+  con la sesión iniciada, sin un segundo paso de ingreso. Si alguien abre la ruta cuando
+  la empresa ya existe, el panel pasa al ingreso con el mensaje del contrato («La empresa
+  ya está configurada. Inicia sesión para continuar.»).
+- **Ingreso:** nombre de usuario y contraseña, sin correo. Usuario inexistente, contraseña
+  incorrecta y usuario inactivo muestran el mismo mensaje («Usuario o contraseña
+  incorrectos.»); los intentos repetidos responden con el aviso de demasiadas solicitudes.
+- **Shell con sesión:** el encabezado muestra el nombre completo, el rol traducido
+  (Propietario, Administrador, Cajero, Almacenero) y el botón «Cerrar sesión». Si el
+  cierre falla por falta de conexión el panel se queda y lo dice: la sesión vive en el
+  servidor, así que borrarla solo en el navegador dejaría la cookie válida.
+- **Sesión vencida:** la sesión se comprueba al arrancar y cada vez que la ventana
+  recupera el foco; si el servidor responde `401` (vencida o revocada), el panel vuelve
+  al ingreso en vez de quedarse en un shell que falla en la petición siguiente.
+- **API inalcanzable:** un fallo de red no es una contraseña equivocada. El ingreso y la
+  configuración inicial dicen «No se pudo conectar con el servidor…» y, si el fallo
+  ocurre al comprobar la sesión, la pantalla entera lo explica y ofrece «Reintentar».
+  Nunca se culpa a las credenciales por un servidor apagado.
 
 ## API: salud, errores y registros
 
@@ -292,6 +339,41 @@ Cada petición recibe un `x-request-id` (se reutiliza el que llega si es seguro)
 un evento `http.request` con la latencia; los errores emiten `http.error`, con la traza
 solo dentro del registro, nunca en la respuesta. El nivel se filtra con `LOG_LEVEL` y
 los errores van a `stderr`.
+
+## Identidad: primer arranque, ingreso y sesión
+
+Cinco endpoints, definidos en `packages/contracts/src/identity.ts`. El estado del
+arranque, el arranque y el ingreso son públicos; la salida y la lectura de la sesión
+exigen sesión.
+
+| Método y ruta | Respuesta | Qué hace |
+|---|---|---|
+| `GET /api/v1/setup/status` | `200 { setupRequired }` | Dice si la instalación todavía no tiene empresa. |
+| `POST /api/v1/setup` | `201` + cuerpo de sesión | Crea empresa y propietario en una sola transacción. `409` desde la segunda vez y también cuando dos arranques llegan a la vez: exactamente uno gana y el perdedor no deja usuarios ni sesiones sueltas. |
+| `POST /api/v1/auth/login` | `200` + cuerpo de sesión | Usuario y contraseña. Un único mensaje cubre usuario inexistente, contraseña incorrecta y usuario inactivo; los fallos repetidos por usuario o por dirección responden `429`. |
+| `POST /api/v1/auth/logout` | `200 { loggedOut: true }` | Revoca la sesión en el servidor y borra la cookie. |
+| `GET /api/v1/auth/session` | `200 { user, business }` | Devuelve el usuario y la empresa de la sesión. |
+
+- **La cookie es el único secreto en el navegador:** un token opaco de 256 bits en una
+  cookie `HttpOnly; SameSite=Lax; Path=/`, con `Secure` configurable (`auto` lo enciende
+  en producción y lo apaga fuera de ella). En PostgreSQL se guarda solo el hash SHA-256
+  del token: una copia de la tabla no se puede reenviar como cookie.
+- **Sesiones en PostgreSQL con dos vencimientos:** absoluto (12 h por defecto) e inactivo
+  (30 min por defecto sin peticiones), ambos configurables; salir marca `revoked_at` en
+  la fila, no la borra.
+- **Contraseñas con argon2id** (`m=19456 KiB`, `t=2`, `p=1`, sal de 128 bits, parámetros de
+  OWASP para la versión de Node fijada). El valor guardado es la forma PHC, así que un
+  hash viejo sigue verificando aunque cambien los parámetros. Ni contraseñas, ni hashes,
+  ni tokens aparecen en respuestas, registros o auditoría.
+- **Auditoría append-only:** el arranque, el ingreso correcto, el ingreso fallido y la
+  salida se guardan en `identity_audit_log` (quién, cuándo, qué, negocio) en la misma
+  transacción que el cambio que describen, y un trigger rechaza `UPDATE` y `DELETE`.
+- **Origen comprobado:** una petición que cambia estado y llega con `Origin` de otro host
+  responde `403 FORBIDDEN`. Una petición sin `Origin` pasa: los navegadores lo envían en
+  esos métodos, así que su ausencia es un cliente que no es un navegador (`curl`, una
+  sonda) y no se le puede robar la cookie. El `business_id` y el usuario salen de la
+  sesión, nunca del cuerpo ni de la URL: la guarda es global y una ruta se abre solo con
+  `@Public()` (salud, estado del arranque, arranque e ingreso).
 
 ## Persistencia: puerto `UnitOfWork` y Drizzle
 
@@ -415,3 +497,12 @@ listos. La persistencia elegida es Drizzle (ver
 tiene su base visual (tokens, tema claro/oscuro, shell responsivo, navegación con las
 diez páginas vacías, indicador de conexión e instalación PWA con carga sin red); la
 cola offline de ventas y las pantallas de negocio siguen en [docs/plan.md](docs/plan.md).
+
+Fase 1 (Identidad), bloque 1: primer arranque con empresa y propietario, ingreso por
+usuario y contraseña, sesión opaca en PostgreSQL con vencimiento absoluto e inactivo,
+auditoría append-only, guarda global con rutas públicas explícitas, migraciones
+versionadas aplicadas por Compose y las pantallas de configuración inicial, ingreso y
+sesión en el shell. La decisión está en
+[decisiones/0006-identidad-sesiones.md](docs/decisiones/0006-identidad-sesiones.md); la
+gestión de usuarios y roles, las sucursales con la auditoría en pantalla y los respaldos
+siguen en [odd/tasks/identity.md](odd/tasks/identity.md).
