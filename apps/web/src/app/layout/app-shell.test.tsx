@@ -1,6 +1,12 @@
 import { fireEvent, screen, within } from '@testing-library/react';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { LOGOUT_FAILED_MESSAGE } from '../../features/identidad/lib/copy';
 import { APP_MODULES } from '../../shared/lib/modules';
+import {
+  SIGNED_IN_STATE,
+  createIdentityStub,
+  unreachableFailure,
+} from '../../test/identity-fixtures';
 import { renderApp } from '../../test/render-app';
 
 describe('app shell', () => {
@@ -31,7 +37,9 @@ describe('app shell', () => {
     expect(within(nav).getByRole('link', { name: 'Inventario' }).getAttribute('aria-current')).toBe(
       'page',
     );
-    expect(within(nav).getByRole('link', { name: 'Vender' }).getAttribute('aria-current')).toBeNull();
+    expect(
+      within(nav).getByRole('link', { name: 'Vender' }).getAttribute('aria-current'),
+    ).toBeNull();
   });
 
   it('opens the mobile drawer and closes it with Escape', () => {
@@ -70,5 +78,41 @@ describe('app shell', () => {
 
     expect(await screen.findByText(/la api no responde/i)).toBeTruthy();
     expect(screen.getByRole('link', { name: 'Ver qué hacer sin conexión' })).toBeTruthy();
+  });
+});
+
+describe('app shell session', () => {
+  it('shows the signed-in user, the role and a logout action in the header', () => {
+    renderApp('/', { session: SIGNED_IN_STATE });
+
+    const header = screen.getByRole('banner');
+    expect(within(header).getByText('Ana Pérez')).toBeTruthy();
+    expect(within(header).getByText('Propietario')).toBeTruthy();
+    expect(within(header).getByRole('button', { name: 'Cerrar sesión' })).toBeTruthy();
+  });
+
+  it('returns to the login screen after logging out', async () => {
+    const logout = vi.fn(() =>
+      Promise.resolve({ ok: true as const, data: { loggedOut: true as const } }),
+    );
+    renderApp('/', { session: SIGNED_IN_STATE, identity: createIdentityStub({ logout }) });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar sesión' }));
+
+    expect(
+      (await screen.findByRole('heading', { level: 1, name: 'Iniciar sesión' })).textContent,
+    ).toBe('Iniciar sesión');
+    expect(logout).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the session and explains when the logout cannot reach the API', async () => {
+    const logout = vi.fn(() => Promise.resolve(unreachableFailure()));
+    renderApp('/', { session: SIGNED_IN_STATE, identity: createIdentityStub({ logout }) });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Cerrar sesión' }));
+
+    expect(await screen.findByRole('alert')).toBeTruthy();
+    expect(screen.getByRole('alert').textContent).toBe(LOGOUT_FAILED_MESSAGE);
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Inicio');
   });
 });

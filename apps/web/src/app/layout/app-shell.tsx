@@ -1,5 +1,6 @@
 import { Link, Outlet } from 'react-router';
 import type { JSX } from 'react';
+import { SessionMenu } from '../../features/identidad/ui/session-menu';
 import { ConnectivityIndicator } from '../../shared/offline/connectivity-indicator';
 import { useConnectivity } from '../../shared/offline/connectivity-provider';
 import { ThemeToggle } from '../../shared/theme/theme-toggle';
@@ -8,7 +9,7 @@ import { AppSidebar } from './app-sidebar';
 
 /**
  * Responsive shell: sidebar on desktop, drawer on mobile, and a header that
- * always shows the connection status and the theme toggle.
+ * always shows the connection status, the theme toggle and the signed-in user.
  */
 export function AppShell(): JSX.Element {
   const { status } = useConnectivity();
@@ -34,6 +35,7 @@ export function AppShell(): JSX.Element {
             <div className="ml-auto flex flex-wrap items-center gap-2">
               <ConnectivityIndicator />
               <ThemeToggle />
+              <SessionMenu />
             </div>
           </header>
 
@@ -44,7 +46,10 @@ export function AppShell(): JSX.Element {
                   ? 'Estás sin conexión: el panel sigue abierto, pero los datos no se actualizan.'
                   : 'La API no responde: revisa que el servicio esté encendido.'}
               </p>
-              <Link to="/sin-conexion" className="font-medium text-primary underline underline-offset-4">
+              <Link
+                to="/sin-conexion"
+                className="font-medium text-primary underline underline-offset-4"
+              >
                 Ver qué hacer sin conexión
               </Link>
             </div>

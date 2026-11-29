@@ -1,0 +1,39 @@
+import type { UserRole } from '@mipyme-os/contracts';
+
+/**
+ * Spanish copy of the identity screens that the contracts do not define.
+ *
+ * The wording that is part of the contract lives in
+ * `IDENTITY_ERROR_MESSAGES` (`packages/contracts/src/identity.ts`) and is
+ * imported, never retyped. These strings are the local complements: what the
+ * panel says when the API does not answer, and the labels of the roles.
+ */
+
+/** The request never got an answer. Never shown as a wrong password (S8). */
+export const UNREACHABLE_MESSAGE =
+  'No se pudo conectar con el servidor. Revisa que la API esté encendida e inténtalo de nuevo.';
+
+/** The API answered something the panel cannot use. */
+export const UNEXPECTED_MESSAGE = 'No se pudo completar la solicitud. Inténtalo de nuevo.';
+
+/** Platform default of the error envelope for HTTP 429 (see `identity.ts`). */
+export const THROTTLED_MESSAGE = 'Demasiadas solicitudes. Inténtalo de nuevo más tarde.';
+
+/** Logout needs the API: without it the session stays valid server-side. */
+export const LOGOUT_FAILED_MESSAGE =
+  'No se pudo cerrar la sesión. Revisa la conexión e inténtalo de nuevo.';
+
+export const SESSION_LOADING_MESSAGE = 'Comprobando la sesión…';
+
+export const SESSION_UNREACHABLE_TITLE = 'No hay conexión con el servidor';
+
+export const SESSION_UNREACHABLE_BODY =
+  'La API no responde, así que no se puede comprobar la sesión ni iniciar sesión. Revisa que el servicio esté encendido y vuelve a intentarlo.';
+
+/** Role names the shell displays; every role of the contract has one. */
+export const ROLE_LABELS: Readonly<Record<UserRole, string>> = {
+  owner: 'Propietario',
+  admin: 'Administrador',
+  cashier: 'Cajero',
+  warehouse: 'Almacenero',
+};
