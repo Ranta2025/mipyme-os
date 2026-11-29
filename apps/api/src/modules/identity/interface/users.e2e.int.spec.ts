@@ -259,7 +259,7 @@ describe('immediate effect of a change (S13, S16, S21)', () => {
 
     const changed = await request('PATCH', IDENTITY_PATHS.user.replace(':userId', cashier.user.id), {
       cookie: owner,
-      body: { fullName: 'Carla Nueva', role: 'warehouse' },
+      body: { fullName: 'Carla Actualizada', role: 'warehouse' },
     });
     expect(changed.status).toBe(200);
     expect((changed.body as UserResponse).user.role).toBe('warehouse');
@@ -365,7 +365,8 @@ describe('own password (S13, S14, S22)', () => {
     expect(wrong.status).toBe(400);
     expect(errorOf(wrong)).toMatchObject({
       code: 'VALIDATION_ERROR',
-      message: 'La solicitud tiene datos inválidos.',
+      message: IDENTITY_ERROR_MESSAGES.currentPasswordWrong,
+      details: [IDENTITY_ERROR_MESSAGES.currentPasswordWrong],
     });
     expect(errorOf(wrong).fieldErrors).toEqual([
       { field: 'currentPassword', message: IDENTITY_ERROR_MESSAGES.currentPasswordWrong },

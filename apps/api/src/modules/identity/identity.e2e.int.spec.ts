@@ -105,6 +105,37 @@ async function login(password = SETUP_BODY.password): Promise<HttpResponse> {
   return await post(IDENTITY_PATHS.login, { username: SETUP_BODY.username, password });
 }
 
+/**
+ * A cashier created through the users API and then deactivated through it.
+ *
+ * S11 keeps the owner active in the database, so the inactive-login case of S3
+ * cannot use the owner any more: it needs a non-owner row that was deactivated by
+ * a manager, exactly like the panel does it.
+ */
+const INACTIVE_CASHIER = {
+  fullName: 'Carla Cajera',
+  username: 'carla',
+  role: 'cashier',
+  password: 'clave cajera 123',
+};
+
+async function deactivateCashier(ownerCookie: string): Promise<typeof INACTIVE_CASHIER> {
+  const created = await post(IDENTITY_PATHS.users, INACTIVE_CASHIER, { cookie: ownerCookie });
+  if (created.status !== 201) {
+    throw new Error(`no se pudo crear la cajera: ${created.status}`);
+  }
+  const userId = (created.body as { user: { id: string } }).user.id;
+  const deactivated = await post(
+    IDENTITY_PATHS.userDeactivate.replace(':userId', userId),
+    undefined,
+    { cookie: ownerCookie },
+  );
+  if (deactivated.status !== 200) {
+    throw new Error(`no se pudo desactivar la cajera: ${deactivated.status}`);
+  }
+  return INACTIVE_CASHIER;
+}
+
 function errorOf(response: HttpResponse): ApiErrorEnvelope['error'] {
   return (response.body as ApiErrorEnvelope).error;
 }
@@ -237,15 +268,18 @@ describe('login (S3)', () => {
   });
 
   it('answers a wrong user, a wrong password and an inactive user with the same 401 and message', async () => {
-    await setup();
+    const owner = await setup();
+    const cashier = await deactivateCashier(sessionCookie(owner));
 
     const wrongUser = await post(IDENTITY_PATHS.login, {
       username: 'nadie',
       password: 'lo que sea',
     });
     const wrongPassword = await login('otra clave');
-    await target?.query('update identity_user set is_active = false');
-    const inactive = await login();
+    const inactive = await post(IDENTITY_PATHS.login, {
+      username: cashier.username,
+      password: cashier.password,
+    });
 
     for (const response of [wrongUser, wrongPassword, inactive]) {
       expect(response.status).toBe(401);
