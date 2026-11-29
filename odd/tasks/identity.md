@@ -14,7 +14,7 @@ Objective: phase 1, Identidad. Branch: feat/phase-1-identity (from feat/phase-0-
 - Assumptions (not asked by the user, changeable): roles are `owner`, `admin`, `cashier`, `warehouse`; block 1 only creates the owner; one business per install, with `business_id` on every table.
 
 ### Block 2: users, roles and permissions (S1, "usuarios, roles y permisos")
-Everything marked **proposal** comes from the orchestrator, not from the user. D1-D3 must be approved or changed before B2 is delegated.
+Everything marked **proposal** comes from the orchestrator, not from the user. D1-D3 stand as proposed (see Log, 2026-11-29); the user may still change them.
 
 - S10 user management (proposal): the people allowed by S11 list users and create one (full name, username, role, initial password), edit full name and role, deactivate and reactivate, and set a new password. Users are never deleted. The username cannot be changed. Username rules, password rules and argon2id parameters are the ones of S2, S3 and S6, through the same code.
 - S11 permissions (proposal, D1 and D2). There is exactly one `owner` per business; it is created only by setup. Nobody can give or remove the `owner` role or deactivate the owner, also under concurrent requests, and the database enforces the single owner.
@@ -36,21 +36,36 @@ Everything marked **proposal** comes from the orchestrator, not from the user. D
 - S17 web: users screen under "Ajustes" with the actions S11 allows to the signed-in role; actions that are not allowed are not shown, and opening the URL without permission shows a no-permission screen. A change-own-password screen for everyone. Field errors next to the field, Spanish neutral copy, 44 px targets, phone width, light and dark, unreachable API message (S8). Any 401 returns to login, and a late focus revalidation must not bring back the signed-in shell after logout (review finding on `session-provider.tsx`). Per-role navigation of the other modules is defined by each module's own document.
 - S18 migrations: first restore the missing drizzle-kit snapshots so that `npm run db:generate` with an unchanged schema produces no migration. New migrations are generated and reviewed as SQL; applied migrations are never edited; they apply over a database that already holds B1 data and from an empty volume.
 
-#### Decisions waiting for the user
+#### Decisions (taken as proposed)
 - D1: the permission table of S11.
 - D2: only the owner creates and manages admins.
-- D3: no forced password change at first sign-in (adding it means one more screen and session state).
+- D3: no forced password change at first sign-in.
+
+#### Defaults so implementation does not stop to ask (proposal)
+- S19 behaviour: the permission check and the change it allows run in the same transaction, so a manager deactivated or demoted concurrently cannot complete it. Concurrent edits of the same user leave one consistent result with its matching audit records.
+- S20 user list: everyone allowed to see it sees all users of the business, with the owner and, for an admin, other admins read-only. It shows full name, username, role and active state, ordered by full name. No search or pagination in this block.
+- S21 edge rules: a username stays taken after deactivation; a duplicate username (ignoring case) gives 409 next to the field, also under concurrent creation. An admin may change a user between `cashier` and `warehouse`. Resetting one's own password through the manager action is refused; the own-password screen is the only way. Repeating a deactivation or reactivation succeeds without a second audit record.
+- S22 own-password throttle: wrong current passwords count in the same per-username and per-address limit as failed logins, answer 429 when exceeded, and are audited as failed password changes.
+
+### Hardening before the online demo (H, after B2)
+Open findings of the verifier and the native reviews. Not part of B2.
+- S23 load: a burst of logins on one username or address does not hold database connections while it waits or hashes; with 3000 concurrent attempts, session checks and another user's login answer under 5 s and without 500s. The per-window limit of S3 still holds. An unhandled database pool error does not crash the API.
+- S24 database and audit: the application connects with a role that does not own the tables and cannot disable triggers; failed logins of unknown users and throttled attempts are audited; 500 logs carry a safe database error code besides the class, never driver text.
+- S25 edges: behind TLS, an explicit default port in `Host` is accepted; a non-400 error is not labelled as a validation error; input past the username limit is rejected at login instead of truncated; setup checks whether a business exists before hashing; `/auth/session` sends `Cache-Control: no-store`; `package.json` requires the Node version argon2 needs.
+- S26 web: a 2xx answer that is not JSON is reported as unexpected, not unreachable; the offline help stays reachable when the API is down at start; the shape of error `details` is checked.
+- S27 tests: the migration breakpoint test checks what its comment claims, and `applyMigrations` and the migrate CLI have behaviour tests.
 
 ## Tasks
 - B1 (S2-S9) delegated to gentle-shell, done: 091fa6f, 781b1a1, e2efcfb, 6ea7bd4, b5b459f; corrections 5225b69, 68aff92, 81bb9df, fe3bd44, 305b36a, 30fb61d. Verified; native review partial (see Log).
-- B2 (S1, S10-S18) ready, NOT delegated: waits for D1-D3. Route: delegated to gentle-shell (user rule).
+- B2 (S1, S10-S22) ready to delegate, NOT sent yet (user: continue later). Route: delegated to gentle-shell (user rule).
   - B2.1 (S18) drizzle-kit snapshots, alone in its commit. Pending.
-  - B2.2 (S11, S16) contracts and migrations (single owner, audit events and target user). Pending, before B2.3 and B2.4.
-  - B2.3 (S10-S16) API, parallel with B2.4. Pending.
+  - B2.2 (S11, S16, S19-S22) contracts and migrations (single owner, audit events and target user). Pending, before B2.3 and B2.4.
+  - B2.3 (S10-S16, S19-S22) API, parallel with B2.4. Pending.
   - B2.4 (S17) web, parallel with B2.3. Pending.
   - B2.5 docs: decision 0007 (permissions) and README. Pending.
 - B3 (S1) pending: branches and audit screen.
 - B4 (S1) pending: backups and restore.
+- H (S23-S27) specified, pending: after B2 and before publishing the demo. It can run before B3.
 
 ## Log
 - L1: "ya cuando termines de configurar todo, revisa lo de la fase 0 que todo este bien y si pasa todo sigue con la siguente"
@@ -74,4 +89,6 @@ Everything marked **proposal** comes from the orchestrator, not from the user. D
 - 2026-11-29: B2 specified from the code at 120330e. `SessionService.resolve` does not read the user (`is_active` only checked by `current`); `drizzle/meta` holds only `_journal.json`.
 - 2026-11-29: delivery notes for B2. Commits of at most about 600 authored changed lines, one behaviour each, tests with their code: native review rejected 4535 lines in one commit and the lockfile-heavy contracts commit, while slices up to 2248 lines passed. No new dependencies expected; any lockfile change goes alone and is reported. Verification must exercise the shipped Compose defaults (in B1 a regression test passed while the shipped configuration stayed vulnerable).
 - Resume here: (1) get D1-D3 from the user and update S11/S15; (2) check the draft `~/Trabajo/Tesis-worktrees/.bridge/inbox/mipyme-p1-b2.md` against any change and `bridge.sh lint mipyme-p1-b2`; (3) `bridge.sh send gentle mipyme-p1-b2 /home/ranta/programacion/mipyme-os` and `bridge.sh wait` in the background (do not edit bridge.sh while a wait runs); (4) on the report: check delegation and commits, rerun a check, independent verifier over the whole document, then native review per slice (consent is the user's); corrections to the same agent; (5) close. Review base for B2: the commit that adds this specification.
+- 2026-11-29 (user): "todo lo pendiente dejalo listo para cuando empecemos directo sea directo a codigo". Taken as: D1-D3 stand as proposed and the next session starts by delegating B2, without further questions.
+- Start here (replaces the earlier "Resume here" note): run `bridge.sh lint mipyme-p1-b2`, then `bridge.sh send gentle mipyme-p1-b2 /home/ranta/programacion/mipyme-os`, then `bridge.sh wait mipyme-p1-b2` in the background (do not edit bridge.sh while it waits). On the report: check delegation (two parallel writers) and commit sizes, rerun a check, independent verifier over this whole document (B2 scope), then native review per commit slice (consent is the user's); corrections to the same agent; close. Review base for B2: the commit HEAD points to when the task is sent. B3, B4, catalog and inventory are specified later, while the previous block is being implemented.
 
