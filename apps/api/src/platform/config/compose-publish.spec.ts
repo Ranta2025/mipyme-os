@@ -80,3 +80,51 @@ describe('compose.yaml deployment shape (S3)', () => {
     expect(trustedProxies()).toContain('10.0.0.0/8,172.16.0.0/12,192.168.0.0/16');
   });
 });
+
+/** The value of a `KEY: value` line of a service block. */
+function environmentValue(block: readonly string[], key: string): string {
+  const line = block.find((candidate) => candidate.trim().startsWith(`${key}:`));
+  expect(line, `falta ${key} en el servicio`).toBeDefined();
+  return (line as string).slice((line as string).indexOf(':') + 1).trim();
+}
+
+describe('compose.yaml database roles (S24)', () => {
+  const source = (): string => readFileSync(COMPOSE_PATH, 'utf8');
+
+  it('connects the API with the limited login role, never with the owner', () => {
+    const api = serviceBlock(source(), 'api');
+    const databaseUrl = environmentValue(api, 'DATABASE_URL');
+
+    expect(databaseUrl).toContain('${POSTGRES_APP_USER:-mipyme_app}');
+    expect(databaseUrl).toContain('${POSTGRES_APP_PASSWORD:-mipyme_app}');
+    // The owner of the schema must not be the role that serves requests: it owns
+    // the audit trail and can disable its triggers (S24).
+    expect(databaseUrl).not.toContain('POSTGRES_USER');
+    expect(databaseUrl).not.toContain('POSTGRES_PASSWORD');
+  });
+
+  it('runs the migrations and the role step with the owner, so the API role never owns anything', () => {
+    const migrate = serviceBlock(source(), 'migrate');
+
+    expect(environmentValue(migrate, 'DATABASE_URL')).toContain('${POSTGRES_USER:-mipyme}');
+    // Both names of the role are configuration: a deployment can rename it in
+    // `.env` and the migrate step and the API follow the same values.
+    expect(environmentValue(migrate, 'DATABASE_APP_USER')).toBe('${POSTGRES_APP_USER:-mipyme_app}');
+    expect(environmentValue(migrate, 'DATABASE_APP_PASSWORD')).toBe(
+      '${POSTGRES_APP_PASSWORD:-mipyme_app}',
+    );
+  });
+
+  it('keeps every credential in a variable with a local default, so nothing is hardcoded', () => {
+    for (const service of ['postgres', 'api', 'migrate']) {
+      for (const line of serviceBlock(source(), service)) {
+        const password = /^\s*[A-Z_]*PASSWORD[^:]*:\s*(.+)$/u.exec(line)?.[1];
+        if (password !== undefined) {
+          // Either `${VAR…}` or a URL built from one: a bare secret would ship in
+          // the image and in every clone of the repository.
+          expect(password, `${service}: ${line.trim()}`).toMatch(/\$\{/u);
+        }
+      }
+    }
+  });
+});

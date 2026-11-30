@@ -9,6 +9,14 @@
 # avoid the ports the documented dev servers use (API 3000, panel 5173) and the
 # defaults of the other local projects on this machine (despensa: 3000/8080/5433,
 # salon-saas: 8080/8081/5432). See the README and decision 0005.
+#
+# Two database roles (S24). `POSTGRES_USER` owns the schema and runs the
+# migrations; the API connects with `POSTGRES_APP_USER`, a login role the migrate
+# step creates or updates, that owns no table, cannot create objects, cannot alter
+# or disable the append-only triggers of the audit trail and has only the
+# privileges the application uses. Its password is `POSTGRES_APP_PASSWORD`: the
+# defaults are local development values, so a real deployment must set both in
+# `.env`. Passwords are never logged.
 name: mipyme-os
 
 services:
@@ -47,7 +55,13 @@ services:
     command: ['node', 'apps/api/dist/platform/database/migrate.js']
     environment:
       NODE_ENV: production
+      # Owner of the schema: applies the pending SQL and, after it, creates or
+      # updates the login role the API uses and re-applies its grants (S24).
+      # Running it on every `up` is what leaves an existing volume with data in
+      # the same state as a fresh install.
       DATABASE_URL: postgres://${POSTGRES_USER:-mipyme}:${POSTGRES_PASSWORD:-mipyme}@postgres:5432/${POSTGRES_DB:-mipyme}
+      DATABASE_APP_USER: ${POSTGRES_APP_USER:-mipyme_app}
+      DATABASE_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-mipyme_app}
     depends_on:
       postgres:
         condition: service_healthy
@@ -69,9 +83,10 @@ services:
     environment:
       NODE_ENV: production
       PORT: 3000
-      # Derived from the service name on the private network: the published
-      # `POSTGRES_PORT` is only for clients running on the host.
-      DATABASE_URL: postgres://${POSTGRES_USER:-mipyme}:${POSTGRES_PASSWORD:-mipyme}@postgres:5432/${POSTGRES_DB:-mipyme}
+      # The API never connects as the owner: this is the limited login role that
+      # the `migrate` service reconciled just above (S24). The service name, not
+      # the published `POSTGRES_PORT`, which is only for clients on the host.
+      DATABASE_URL: postgres://${POSTGRES_APP_USER:-mipyme_app}:${POSTGRES_APP_PASSWORD:-mipyme_app}@postgres:5432/${POSTGRES_DB:-mipyme}
       LOG_LEVEL: ${LOG_LEVEL:-info}
       # Identity block (S4, S3). The API runs with NODE_ENV=production, so its own
       # default for `Secure` is on; a local install is plain HTTP and the browser
