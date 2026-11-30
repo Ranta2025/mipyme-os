@@ -74,7 +74,10 @@ Found by the block 2 verify and native reviews (see Log). Same rule: the earlier
   - B2.5 done: 399cb07.
 - B3 (S1) pending: branches and audit screen.
 - B4 (S1) pending: backups and restore.
-- H1 (S25-S33) next: edges and block 2 follow-ups, before the online demo. Route: delegated to gentle-shell (user rule), API and web writers in parallel.
+- H1 (S25-S33) next: edges and block 2 follow-ups, before the online demo. Route: delegated to gentle-shell (user rule).
+  - T7 (S25, S27, S28, S29, S30, S33) API writer. Pending.
+  - T8 (S26, S31, S32) web writer, parallel with T7. Pending.
+  - T9 docs: decision 0007 and README, after T7 and T8, only if behaviour or lock order changed. Pending.
 - H2 (S23, S24) pending: login load and database role. After H1, before publishing the demo.
 
 ## Log
@@ -114,3 +117,4 @@ Found by the block 2 verify and native reviews (see Log). Same rule: the earlier
 - 2026-11-30: no new dependency and no new environment variable in block 2.
 - Next: user decision on pushing; then F, hardening S23-S27, and the B3 specification.
 - 2026-11-30 (user): "si haz el push y continua". `feat/phase-1-identity` pushed to origin (b38def4..0a85a97) after checking the range for env files and secrets. CI: GitHub still lists no workflow and no run for the repository (Actions enabled; only claude and vercel check suites, queued); cause unverified. "continua" taken as the proposal just made: fix the follow-ups with the hardening work before the demo. Split by the parent into H1 (S25-S33: concrete fixes) and H2 (S23, S24: load and database role) so each fits one review round. S28-S33 written from the recorded findings. The review base for H1 is the commit that adds this line.
+- 2026-11-30: first H1 attempt ended partial with no code: the gentle-shell harness admits a writer only for an existing task id of the form `Spec: odd/tasks/<feature>.md, T<n>` (and an allowed-surfaces section holding only paths). The document named the round H1 without T ids (parent error). T7-T9 added; same agent, correction sent.
