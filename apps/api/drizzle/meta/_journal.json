@@ -29,6 +29,13 @@
       "when": 1767225603000,
       "tag": "0003_identity_users_and_permissions",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796023032130,
+      "tag": "0004_identity_attempt_throttled_event",
+      "breakpoints": true
     }
   ]
 }

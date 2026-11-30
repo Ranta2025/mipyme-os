@@ -140,13 +140,14 @@ export const identityAuditLog = pgTable(
   },
   (table) => [
     /**
-     * The events of S7 (auth) and S16 (user management). The list lives in the
-     * database too, so an event name that nobody specified cannot be stored by
-     * accident and the audit screen can switch on a closed set.
+     * The events of S7 (auth), S16 (user management) and the throttled attempt of
+     * S24. The list lives in the database too, so an event name that nobody
+     * specified cannot be stored by accident and the audit screen can switch on a
+     * closed set.
      */
     check(
       'identity_audit_log_event_check',
-      sql`${table.event} in ('setup', 'login_succeeded', 'login_failed', 'logout', 'user_created', 'user_name_changed', 'user_role_changed', 'user_deactivated', 'user_reactivated', 'user_password_reset', 'own_password_changed', 'password_change_failed')`,
+      sql`${table.event} in ('setup', 'login_succeeded', 'login_failed', 'logout', 'user_created', 'user_name_changed', 'user_role_changed', 'user_deactivated', 'user_reactivated', 'user_password_reset', 'own_password_changed', 'password_change_failed', 'attempt_throttled')`,
     ),
     /** A role change carries both roles; every other event carries none (S16). */
     check(

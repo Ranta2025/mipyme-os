@@ -1,0 +1,2 @@
+ALTER TABLE "identity_audit_log" DROP CONSTRAINT "identity_audit_log_event_check";--> statement-breakpoint
+ALTER TABLE "identity_audit_log" ADD CONSTRAINT "identity_audit_log_event_check" CHECK ("identity_audit_log"."event" in ('setup', 'login_succeeded', 'login_failed', 'logout', 'user_created', 'user_name_changed', 'user_role_changed', 'user_deactivated', 'user_reactivated', 'user_password_reset', 'own_password_changed', 'password_change_failed', 'attempt_throttled'));

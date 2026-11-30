@@ -15,6 +15,12 @@ import type { UserRole } from '@mipyme-os/contracts';
  * they are about in `targetUserId` (S16), and a role change also carries the role
  * before and after it; every other event leaves both of those null, which is what
  * the database check enforces.
+ *
+ * `attempt_throttled` is the one row a refused attempt leaves (S24): the login and
+ * the own-password paths store it before they answer 429, one row per attempt, and
+ * it names the attempt with the same `username` and `address` the limit counts. It
+ * is not a failure: the throttle never counts it, and reusing `login_failed` would
+ * make every throttled request extend the limit it just hit.
  */
 export type AuditEvent =
   | 'setup'
@@ -28,7 +34,8 @@ export type AuditEvent =
   | 'user_reactivated'
   | 'user_password_reset'
   | 'own_password_changed'
-  | 'password_change_failed';
+  | 'password_change_failed'
+  | 'attempt_throttled';
 
 export interface AuditEntry {
   readonly businessId: string | null;
