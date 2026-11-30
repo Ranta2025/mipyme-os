@@ -24,15 +24,14 @@
  * POST/PUT/PATCH/DELETE, so a missing one comes from a non-browser client such as
  * `curl` or a health check, which cannot be tricked into replaying a cookie.
  *
- * The explicit default port of either scheme counts as no port (S25): `URL`
- * already drops the default of the origin's own scheme, but the `Host` header has
- * no scheme, and behind a TLS proxy it arrives as `app.local:443` for a browser
- * origin of `https://app.local`. Any other explicit port still has to match.
+ * One default port is implicitly accepted (S25): behind the TLS proxy the browser
+ * sends `Origin: https://app.local` with no port while nginx forwards the `Host`
+ * it received, `app.local:443`. Only that pair is the same origin. No other port
+ * is normalized, default or not, so `Origin: http://app.local:443`, or
+ * `https://app.local:80`, against `Host: app.local` is still another origin and
+ * stays refused (S5).
  */
 const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
-
-/** Default ports of the two schemes the panel can be served from. */
-const DEFAULT_PORTS = new Set(['80', '443']);
 
 export interface OriginCheckInput {
   readonly method: string;
@@ -49,22 +48,17 @@ interface HostAndPort {
 /**
  * Host and port of a `Host`-style header value, or `undefined` when unreadable.
  *
- * The port is empty when the value carries none or the default of either scheme,
- * so `app.local`, `app.local:80` and `app.local:443` compare equal to an origin
- * without an explicit port.
+ * The value is read as `http://`, the scheme the proxy forwards, so the parser
+ * drops only its own default: `app.local` and `app.local:80` carry no port, and
+ * `app.local:443` keeps the explicit `443` that the TLS case compares (S25).
  */
 function parseHost(host: string): HostAndPort | undefined {
   try {
     const url = new URL(`http://${host.trim()}`);
-    return { hostname: url.hostname.toLowerCase(), port: portOf(url) };
+    return { hostname: url.hostname.toLowerCase(), port: url.port };
   } catch {
     return undefined;
   }
-}
-
-/** The explicit port, or empty when it is the implicit one of either scheme. */
-function portOf(url: URL): string {
-  return DEFAULT_PORTS.has(url.port) ? '' : url.port;
 }
 
 export function isForeignOrigin(input: OriginCheckInput): boolean {
@@ -83,12 +77,16 @@ export function isForeignOrigin(input: OriginCheckInput): boolean {
   }
 
   let originHost: HostAndPort;
+  let originIsHttps: boolean;
   try {
     const url = new URL(origin);
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
       return true;
     }
-    originHost = { hostname: url.hostname.toLowerCase(), port: portOf(url) };
+    // `URL` already drops the default port of the origin's own scheme, so a
+    // portless `https` origin and `https://app.local:443` both compare as empty.
+    originIsHttps = url.protocol === 'https:';
+    originHost = { hostname: url.hostname.toLowerCase(), port: url.port };
   } catch {
     // `Origin: null` (opaque origin) and malformed values are not our own.
     return true;
@@ -98,5 +96,13 @@ export function isForeignOrigin(input: OriginCheckInput): boolean {
   if (requestHost === undefined) {
     return false;
   }
-  return originHost.hostname !== requestHost.hostname || originHost.port !== requestHost.port;
+  if (originHost.hostname !== requestHost.hostname) {
+    return true;
+  }
+  if (originHost.port === requestHost.port) {
+    return false;
+  }
+  // The only implicit port is the 443 a TLS proxy forwards in `Host` for an
+  // origin that carries no port at all (S25). Every other difference is foreign.
+  return !(originIsHttps && originHost.port === '' && requestHost.port === '443');
 }

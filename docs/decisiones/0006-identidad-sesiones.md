@@ -79,6 +79,12 @@ peticiones, que es la dirección segura de fallar. Descartada la lista de oríge
 permitidos en el entorno: habría que mantenerla sincronizada con cada IP de la LAN y un
 valor mal puesto abre o cierra la API entera.
 
+La única excepción es el `:443` que el proxy TLS reenvía en el `Host` cuando el `Origin`
+no lleva puerto (`Origin: https://app.local` con `Host: app.local:443`): son el mismo
+origen. Ningún otro puerto se normaliza, ni siquiera el otro predeterminado, para que
+`Origin: http://127.0.0.1:443` contra `Host: 127.0.0.1` o `Origin: https://app.local:80`
+contra `Host: app.local` sigan siendo orígenes ajenos (S25).
+
 Una petición **sin `Origin`** se deja pasar: los navegadores lo envían en todos los
 métodos que cambian estado, así que su ausencia significa un cliente que no es un
 navegador (`curl`, una sonda), que no se puede engañar para reenviar una cookie. Se
