@@ -109,7 +109,10 @@ Ningún camino sostiene una fila y después espera un candado de admisión; el o
 inverso es el abrazo mortal entre un ingreso y un cambio de contraseña propia de la
 misma persona (un `500` con «deadlock detected»). Los caminos de gestión (restablecer
 contraseña, desactivar, reactivar, cambiar rol) no toman candados de admisión y solo
-bloquean filas en `id` ascendente, que es lo que ya exige S19. La verificación de
+bloquean filas en `id` ascendente, que es lo que ya exige S19. El cierre de sesión
+(S28) sigue el mismo orden: bloquea primero la fila de `identity_user` y después
+revoca la fila de sesión, así que un cierre que corre contra una acción revocadora
+no forma ciclo. La verificación de
 argon2 del ingreso corre **antes** del bloqueo de la fila, así que nunca serializa dos
 usuarios distintos; el candado de admisión de un mismo usuario ya serializaba su
 propia ráfaga desde S3.

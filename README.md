@@ -249,7 +249,8 @@ apps/web/src/
   shell (`index.html`, JS, CSS, iconos) y registra el service worker desde el propio
   build (`registerSW.js`). El manifiesto es español (`lang: es`, nombre, colores) y los
   iconos se generan en el repo con `node scripts/generate-pwa-icons.mjs` (sin descargas
-  externas). La página `/sin-conexion` es el respaldo en español.
+  externas). La página `/sin-conexion` es el respaldo en español y vive fuera de la sesión
+requerida, así que abre también con la API caída al arrancar.
 - **Accesibilidad:** enlace «Saltar al contenido», focos visibles con `:focus-visible`,
   `aria-label` en la navegación y en el indicador, `aria-current="page"` en el módulo
   activo, Escape y botón de cierre en el drawer (Radix atrapa el foco), hitos semánticos
