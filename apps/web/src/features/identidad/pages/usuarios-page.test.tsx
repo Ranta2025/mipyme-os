@@ -107,11 +107,15 @@ describe('UsuariosPage', () => {
     expect(within(row('Carla Díaz')).getByRole('button', { name: 'Editar' })).toBeTruthy();
   });
 
-  it('shows no manager actions over the owner row', async () => {
+  it('shows only the full-name action on the owner row', async () => {
     renderPage();
     await screen.findByText('Ana Pérez');
 
-    expect(within(row('Ana Pérez')).queryByRole('button')).toBeNull();
+    // The owner's own row carries the full name only: no role change, no
+    // deactivation, no manager password reset (S11, S17).
+    const ownerRow = row('Ana Pérez');
+    expect(within(ownerRow).getByRole('button', { name: 'Editar' })).toBeTruthy();
+    expect(within(ownerRow).getAllByRole('button')).toHaveLength(1);
   });
 
   it('shows a no-permission screen when the URL is opened without the capability', () => {

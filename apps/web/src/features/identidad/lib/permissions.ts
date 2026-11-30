@@ -22,6 +22,20 @@ export function canViewUserList(role: UserRole): boolean {
   return IDENTITY_ROLE_PERMISSIONS[role].viewUserList;
 }
 
+/** Whether this role changes its own full name; only the owner does (S11). */
+export function canChangeOwnFullName(role: UserRole): boolean {
+  return IDENTITY_ROLE_PERMISSIONS[role].changeOwnFullName;
+}
+
+/**
+ * Whether the edit panel must hide the role choice: the actor's own row keeps
+ * its role, because nobody changes its own role (S11). The body still carries
+ * it unchanged, which is what the API expects.
+ */
+export function keepsOwnRole(actor: SessionUser, target: UserSummary): boolean {
+  return actor.id === target.id;
+}
+
 /** The manager actions offered on one row of the list. */
 export interface UserActionPermissions {
   /** Edit the full name and the role (S10). */
@@ -39,15 +53,21 @@ const NO_ACTIONS: UserActionPermissions = {
 };
 
 /**
- * What the signed-in user may do with one row: nobody manages itself, nobody
- * manages the owner, an admin does not manage another admin or itself, and the
- * active state decides between deactivate and reactivate (S11, S21).
+ * What the signed-in user may do with one row: the owner edits its own full
+ * name and nothing else on itself, nobody manages the owner, an admin does not
+ * manage another admin or itself, and the active state decides between
+ * deactivate and reactivate (S11, S21).
  */
 export function userActionPermissions(
   actor: SessionUser,
   target: UserSummary,
 ): UserActionPermissions {
-  if (actor.id === target.id || !canManageUser(actor.role, target.role)) {
+  if (keepsOwnRole(actor, target)) {
+    // Own row: only the full name, and only for the owner (S11). Nobody changes
+    // its own role or deactivates itself, and the own password has its screen.
+    return { ...NO_ACTIONS, edit: canChangeOwnFullName(actor.role) };
+  }
+  if (!canManageUser(actor.role, target.role)) {
     return NO_ACTIONS;
   }
   return {

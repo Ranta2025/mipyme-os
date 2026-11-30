@@ -1,6 +1,7 @@
 import {
   IDENTITY_VALIDATION_MESSAGES,
   type AssignableUserRole,
+  type UserRole,
 } from '@mipyme-os/contracts';
 
 /**
@@ -128,15 +129,24 @@ export function validateCreateUser(
   return errors;
 }
 
+/**
+ * `currentRole` is the role the edited user already has: keeping it is always
+ * valid, even for `owner`, which is exactly what the owner does when it saves
+ * its own full name (S11). Assigning it is still checked against `roles`.
+ */
 export function validateEditUser(
   values: EditUserValues,
   roles: readonly AssignableUserRole[],
+  currentRole?: UserRole,
 ): FieldErrors<EditUserValues> {
   const errors: FieldErrors<EditUserValues> = {};
   if (isBlank(values.fullName)) {
     errors.fullName = IDENTITY_VALIDATION_MESSAGES.fullNameRequired;
   }
-  const role = roleError(values.role, roles);
+  const role =
+    values.role === currentRole
+      ? undefined
+      : roleError(values.role, roles);
   if (role !== undefined) {
     errors.role = role;
   }

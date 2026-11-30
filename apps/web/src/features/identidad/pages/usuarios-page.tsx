@@ -23,6 +23,7 @@ import {
   assignableRoles,
   canCreateUser,
   canViewUserList,
+  keepsOwnRole,
   userActionPermissions,
 } from '../lib/permissions';
 import {
@@ -265,12 +266,14 @@ export function UsuariosPage({ client = DEFAULT_CLIENT }: UsuariosPageProps): JS
 
     if (panel.kind === 'edit') {
       const editValues: EditUserValues = { fullName: values.fullName, role: values.role };
-      const errors = validateEditUser(editValues, roles);
+      const errors = validateEditUser(editValues, roles, panel.user.role);
       if (Object.keys(errors).length > 0) {
         setFieldErrors(errors);
         return;
       }
-      if (!isAssignableRole(values.role, roles)) {
+      // The role is sent unchanged on the actor's own row (S11); any other role
+      // must be one this actor may assign.
+      if (values.role !== panel.user.role && !isAssignableRole(values.role, roles)) {
         return;
       }
       runUserAction(
@@ -487,15 +490,22 @@ export function UsuariosPage({ client = DEFAULT_CLIENT }: UsuariosPageProps): JS
                   usuario no se puede cambiar.
                 </p>
               )}
-              <SelectField
-                id="user-role"
-                label="Rol"
-                value={values.role}
-                options={roleOptions}
-                error={fieldErrors['role']}
-                disabled={pending}
-                onChange={(value) => setValues((current) => ({ ...current, role: value }))}
-              />
+              {panel.kind === 'edit' && keepsOwnRole(actor, panel.user) ? (
+                <p className="text-sm text-muted-foreground">
+                  Tu rol <span className="font-medium">{ROLE_LABELS[panel.user.role]}</span> no se
+                  puede cambiar.
+                </p>
+              ) : (
+                <SelectField
+                  id="user-role"
+                  label="Rol"
+                  value={values.role}
+                  options={roleOptions}
+                  error={fieldErrors['role']}
+                  disabled={pending}
+                  onChange={(value) => setValues((current) => ({ ...current, role: value }))}
+                />
+              )}
             </>
           )}
 

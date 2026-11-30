@@ -54,8 +54,20 @@ describe('S11 permissions on the web', () => {
   it('never gives a manager action over oneself', () => {
     const self = target({ id: 'user-1', role: 'cashier' });
 
-    expect(userActionPermissions(actor('owner', 'user-1'), self)).toEqual({
+    // A non-owner gets nothing on its own row, not even the full name (S11).
+    expect(userActionPermissions(actor('cashier', 'user-1'), self)).toEqual({
       edit: false,
+      deactivate: false,
+      reactivate: false,
+      resetPassword: false,
+    });
+  });
+
+  it('lets the owner change its own full name and nothing else on itself', () => {
+    const self = target({ id: 'user-2', role: 'owner', username: 'ana' });
+
+    expect(userActionPermissions(actor('owner', 'user-2'), self)).toEqual({
+      edit: true,
       deactivate: false,
       reactivate: false,
       resetPassword: false,
