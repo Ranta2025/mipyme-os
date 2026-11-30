@@ -13,7 +13,9 @@ import { assertSqlIdentifier } from './sql-identifier';
  * - the **owner** (`POSTGRES_USER`) owns the schema and runs the migrations;
  * - the **application role** (created here) only logs in and uses the tables the
  *   application needs, with the privileges listed in
- *   `APPLICATION_ROLE_PRIVILEGES`.
+ *   `APPLICATION_ROLE_PRIVILEGES`. It owns nothing, cannot create objects —
+ *   temporary tables and functions included — and cannot leave a large object
+ *   behind (S24).
  *
  * The migrate step runs this on every deployment, so it is idempotent by
  * construction: the role is created when missing, its password and its role
@@ -39,6 +41,31 @@ export type ApplicationPrivilegeMap = Readonly<
 
 /** Default login role; Compose sets `DATABASE_APP_USER` to the same value. */
 export const DEFAULT_APPLICATION_ROLE = 'mipyme_app';
+
+/**
+ * `pg_catalog` functions that create a **persistent** large object (S24).
+ *
+ * They are the second door to "the role creates no objects", and the one a
+ * `REVOKE … ON SCHEMA` cannot close: no `CREATE` is needed anywhere, because
+ * `PUBLIC` may execute these functions by default and a large object is stored in
+ * `pg_largeobject`, not in the schema. `select lo_create(0)` answered with a fresh
+ * object id for the application role before this list existed. PostgreSQL 17 stopped
+ * granting `PUBLIC` execute on `lo_import`, so those two entries are a no-op on a new
+ * cluster; they stay because an older cluster, a restored default or a hand-made
+ * grant must end up in the same state as a fresh install.
+ *
+ * Written as full signatures because `REVOKE` needs them, and kept here (a value of
+ * this module) instead of inside a statement, so a reviewer sees the whole surface
+ * in one place. `lo_put` and `lo_open` are not here: they write an object that must
+ * already exist and be granted to the role.
+ */
+export const LARGE_OBJECT_CREATION_FUNCTIONS = [
+  'pg_catalog.lo_creat(integer)',
+  'pg_catalog.lo_create(oid)',
+  'pg_catalog.lo_from_bytea(oid, bytea)',
+  'pg_catalog.lo_import(text)',
+  'pg_catalog.lo_import(text, oid)',
+] as const;
 
 /**
  * What the application does with each table of the identity schema.
@@ -110,7 +137,7 @@ export function assertApplicationRole(role: string): void {
 async function formatted(
   client: pg.Client,
   template: string,
-  values: readonly string[],
+  values: readonly string[] = [],
 ): Promise<string> {
   const parameters = values.map((_, index) => `$${index + 2}::text`).join(', ');
   const result = await client.query<{ statement: string }>(
@@ -130,6 +157,68 @@ async function execute(
   values: readonly string[] = [],
 ): Promise<void> {
   await client.query(await formatted(client, template, values));
+}
+
+/**
+ * Takes away every way the role could create an object (S24).
+ *
+ * `TEMPORARY` is granted to `PUBLIC` on every database by default, so revoking it
+ * **from the role** leaves it in force: the grant that matters belongs to `PUBLIC`.
+ * The same holds for the large-object creators of `pg_catalog`, which `PUBLIC` may
+ * execute; `lo_create(0)` leaves a persistent object for a role that cannot
+ * `CREATE` anything. Both are therefore revoked from `PUBLIC` and from the role,
+ * and then **checked per role**: a privilege that survives — a grant through a role
+ * membership, a superuser role, a future default — makes this throw instead of
+ * reporting a deployment that is not limited at all.
+ *
+ * This is also where the migrate role shows what it needs: revoking `pg_catalog`
+ * functions requires their owner or a superuser, so a role that is only the
+ * database owner gets `42501` here. The migration then fails with a non-zero exit
+ * and the API never starts (`service_completed_successfully`), which is the point:
+ * half of this role is worse than none of it.
+ */
+async function revokeObjectCreation(
+  client: pg.Client,
+  role: string,
+  database: string,
+): Promise<void> {
+  try {
+    await execute(client, 'REVOKE TEMPORARY ON DATABASE %I FROM %I', [database, role]);
+    await execute(client, 'REVOKE TEMPORARY ON DATABASE %I FROM PUBLIC', [database]);
+    for (const signature of LARGE_OBJECT_CREATION_FUNCTIONS) {
+      await execute(client, `REVOKE ALL PRIVILEGES ON FUNCTION ${signature} FROM %I`, [role]);
+      await execute(client, `REVOKE ALL PRIVILEGES ON FUNCTION ${signature} FROM PUBLIC`);
+    }
+  } catch (error) {
+    throw new Error(
+      `No se pudieron quitar los privilegios de creación de objetos del rol ${role}: el ` +
+        'usuario de migrate tiene que ser superusuario (o dueño de las funciones de ' +
+        'pg_catalog y de la base de datos). Con un rol que solo es dueño de la base, ' +
+        'PostgreSQL rechaza el REVOKE sobre lo_* y el despliegue quedaría sin límite.',
+      { cause: error },
+    );
+  }
+
+  const held = await client.query<{ privilege: string }>(
+    `select held.privilege
+       from (
+         select 'TEMPORARY en la base de datos ' || quote_ident(current_database()) as privilege
+          where has_database_privilege($1::text, current_database(), 'TEMPORARY')
+         union all
+         select 'EXECUTE en la función ' || signature as privilege
+           from unnest($2::text[]) as signature
+          where has_function_privilege($1::text, signature, 'EXECUTE')
+       ) as held`,
+    [role, [...LARGE_OBJECT_CREATION_FUNCTIONS]],
+  );
+  if (held.rowCount !== 0) {
+    const still = held.rows.map((row) => row.privilege).join('; ');
+    throw new Error(
+      `El rol ${role} todavía puede crear objetos (${still}). No se informa un despliegue ` +
+        'correcto con el privilegio concedido: quita esa concesión (por ejemplo, la ' +
+        'pertenencia a otro rol que la tenga) y vuelve a correr migrate.',
+    );
+  }
 }
 
 async function roleExists(client: pg.Client, role: string): Promise<boolean> {
@@ -216,20 +305,17 @@ export async function applyApplicationRole(
     await execute(client, 'REVOKE CREATE ON SCHEMA %I FROM PUBLIC', [schema]);
     await execute(client, 'GRANT USAGE ON SCHEMA %I TO %I', [schema, role]);
 
-    // The database: connect, and nothing else. `REVOKE ALL` also takes TEMPORARY
-    // away, which the default `PUBLIC` grant would otherwise leave open.
+    // The database: connect, and nothing else.
     await execute(client, 'REVOKE ALL PRIVILEGES ON DATABASE %I FROM %I', [database, role]);
     await execute(client, 'GRANT CONNECT ON DATABASE %I TO %I', [database, role]);
+
+    await revokeObjectCreation(client, role, database);
 
     const grants: ApplicationRoleGrant[] = [];
     for (const table of await tablesIn(client, schema)) {
       // Revoke first: a grant left over from an earlier map, or one a person made
       // by hand, disappears here, so the final state is exactly the map.
-      await execute(client, 'REVOKE ALL PRIVILEGES ON TABLE %I.%I FROM %I', [
-        schema,
-        table,
-        role,
-      ]);
+      await execute(client, 'REVOKE ALL PRIVILEGES ON TABLE %I.%I FROM %I', [schema, table, role]);
       const tablePrivileges = privileges[table] ?? [];
       if (tablePrivileges.length === 0) {
         // Not the application's table (the migrator's journal, a probe table in

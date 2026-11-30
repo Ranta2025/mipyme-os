@@ -12,11 +12,11 @@
 #
 # Two database roles (S24). `POSTGRES_USER` owns the schema and runs the
 # migrations; the API connects with `POSTGRES_APP_USER`, a login role the migrate
-# step creates or updates, that owns no table, cannot create objects, cannot alter
-# or disable the append-only triggers of the audit trail and has only the
-# privileges the application uses. Its password is `POSTGRES_APP_PASSWORD`: the
-# defaults are local development values, so a real deployment must set both in
-# `.env`. Passwords are never logged.
+# step creates or updates, that owns no table, cannot create objects — temporary
+# tables and large objects included — cannot alter or disable the append-only
+# triggers of the audit trail and has only the privileges the application uses. Its
+# password is `POSTGRES_APP_PASSWORD`: the defaults are local development values, so
+# a real deployment must set both in `.env`. Passwords are never logged.
 name: mipyme-os
 
 services:
@@ -58,7 +58,10 @@ services:
       # Owner of the schema: applies the pending SQL and, after it, creates or
       # updates the login role the API uses and re-applies its grants (S24).
       # Running it on every `up` is what leaves an existing volume with data in
-      # the same state as a fresh install.
+      # the same state as a fresh install. It has to be a superuser (the one
+      # `initdb` creates): taking PUBLIC's `TEMPORARY` and `lo_*` EXECUTE away is
+      # only allowed to the owner of those `pg_catalog` functions or a superuser,
+      # and without it `migrate` fails instead of reporting a limited role.
       DATABASE_URL: postgres://${POSTGRES_USER:-mipyme}:${POSTGRES_PASSWORD:-mipyme}@postgres:5432/${POSTGRES_DB:-mipyme}
       DATABASE_APP_USER: ${POSTGRES_APP_USER:-mipyme_app}
       DATABASE_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-mipyme_app}

@@ -13,8 +13,9 @@ La instalación usa **dos roles de PostgreSQL**, no uno:
   actualiza el rol de la aplicación;
 - la **aplicación** (`POSTGRES_APP_USER`, por defecto `mipyme_app`) es un rol de
   ingreso que no es superusuario, no es dueño de ninguna tabla, no puede crear
-  objetos y solo tiene los privilegios que la API usa. Es el único rol con el que
-  se conecta `apps/api` en la entrega.
+  objetos —tampoco temporales ni grandes objetos, ver *Base de datos*— y solo tiene
+  los privilegios que la API usa. Es el único rol con el que se conecta `apps/api`
+  en la entrega.
 
 El mapa de privilegios vive en `apps/api/src/platform/database/application-role.ts`
 (`APPLICATION_ROLE_PRIVILEGES`) porque es una decisión revisable, no una lista de
@@ -64,12 +65,39 @@ poder saltarse por el rol de la aplicación.
   función o un trigger. Se revoca también `CREATE` de `PUBLIC` (un no-op en un
   PostgreSQL 15+ nuevo, y el cierre de un volumen viejo donde `PUBLIC` todavía podía
   crear).
-- **Base de datos:** solo `CONNECT`. El `REVOKE ALL` previo también quita `TEMPORARY`,
-  que el `GRANT` por defecto a `PUBLIC` dejaría abierto.
+- **Base de datos:** solo `CONNECT`.
+- **Crear objetos: nada, ni temporales ni grandes objetos** (corrección del
+  2026-11-30). `REVOKE ALL … ON DATABASE … FROM <rol>` **no alcanza**: el `TEMPORARY`
+  que tiene el rol viene de `PUBLIC`, que lo recibe por defecto en toda base, así que
+  el rol seguía creando tablas temporales, funciones en `pg_temp` y esquemas
+  temporales. Por la misma razón `select lo_create(0)` creaba un **grande objeto
+  persistente** sin ningún `CREATE`: las funciones se crean con `EXECUTE` para
+  `PUBLIC` por defecto, y `lo_create`, `lo_creat` y `lo_from_bytea` conservan ese
+  valor por defecto (`lo_import` lo perdió en PostgreSQL 17; queda en la lista para
+  que un clúster viejo, un valor restaurado o un `GRANT` a mano terminen igual que
+  una instalación nueva). Se revoca `TEMPORARY` de la base y `EXECUTE` sobre esas
+  cinco firmas (`LARGE_OBJECT_CREATION_FUNCTIONS`) —de `PUBLIC` y del rol— en cada
+  corrida, y después se **verifica por rol** con `has_database_privilege` y
+  `has_function_privilege`: si algo sobrevive (una pertenencia a otro rol, un
+  superusuario, un `GRANT` a mano, un valor por defecto futuro), `migrate` falla con
+  código distinto de cero en vez de informar un despliegue limitado. Lo prueba
+  `application-role-temporary.int.spec.ts` contra PostgreSQL.
 - **Contraseña:** se reescribe en **cada** corrida, no solo al crear el rol. Un volumen
   existente conserva los atributos y la contraseña del rol viejo, y la contraseña es
   justamente lo que la API va a presentar; dejarla como estaba produciría un despliegue
   que informa éxito y deja la API sin poder conectar.
+
+## Qué necesita el usuario de `migrate` para revocar
+
+`REVOKE … ON DATABASE` lo puede hacer el dueño de la base, pero
+`REVOKE … ON FUNCTION` sobre `pg_catalog` exige ser **dueño de la función o
+superusuario**. En Compose, `POSTGRES_USER` es el superusuario que crea `initdb`, así
+que cumple las dos. Un rol que solo fuera dueño de la base recibe `42501` en el primer
+`lo_*`: la reconciliación falla, `migrate` sale con código distinto de cero y la API
+no arranca (`service_completed_successfully`). Eso es deliberado — un límite a medias
+es peor que ninguno, y lo primero que se pierde es justo el privilegio que crea el
+objeto. La suite de integración necesita lo mismo de su usuario; los contenedores
+desechables del README arrancan con el superusuario de `initdb`.
 
 ## Se reconcilia en cada corrida, no una sola vez
 
@@ -109,7 +137,8 @@ del `migrate` trae el nombre del rol, si hubo que crearlo y cuántas tablas reci
 concesiones —nunca la contraseña ni `DATABASE_URL`.
 
 El `migrate` falla con código distinto de cero si no hay `DATABASE_APP_PASSWORD`, si el
-nombre del rol no es un identificador o si la reconciliación falla: la API espera
+nombre del rol no es un identificador, si el rol conserva el privilegio de crear
+objetos o si la reconciliación falla: la API espera
 `service_completed_successfully`, así que un despliegue a medias no arranca en vez de
 arrancar sin conectar.
 
@@ -123,6 +152,10 @@ arrancar sin conectar.
 - La contraseña del rol de la aplicación entra en el `DATABASE_URL` del servicio `api`:
   si lleva caracteres especiales, hay que codificarlos (`@` como `%40`) o usar una
   alfanumérica, igual que la del propietario.
+- El `REVOKE … FROM PUBLIC` de `TEMPORARY` y de `lo_*` vale para **toda la base**:
+  cualquier otro rol de esa base pierde también esas capacidades. Es una base de un
+  solo sistema; una segunda aplicación en la misma base tendría que declarar sus
+  propias concesiones.
 - La suite de integración crea su propio rol limitado por corrida (`it_app_<aleatorio>`) y
   arranca la aplicación con él, así que cada prueba e2e ejerce la superficie de
   privilegios real del despliegue; las migraciones y el SQL del arnés siguen usando la
