@@ -304,6 +304,63 @@ describe('login (S3)', () => {
     expect(failed?.rows[0]?.total).toBe(3);
   });
 
+  it('stores one attempt_throttled row per throttled attempt, with its business, and never counts it (S24)', async () => {
+    await setup();
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      expect((await login('otra clave')).status).toBe(401);
+    }
+
+    const throttled = [await login(), await login()];
+    expect(throttled.map((response) => response.status)).toEqual([429, 429]);
+
+    const rows = await target?.query<{ event: string; total: number }>(
+      `select event, count(*)::int as total from identity_audit_log
+        where event in ('login_failed', 'attempt_throttled')
+        group by event`,
+    );
+    const byEvent = Object.fromEntries((rows?.rows ?? []).map((row) => [row.event, row.total]));
+    // The refusals are their own event: one row each, and the three failures of
+    // the window are still three (the refusal does not extend the limit).
+    expect(byEvent['login_failed']).toBe(3);
+    expect(byEvent['attempt_throttled']).toBe(2);
+
+    const refused = await target?.query<{
+      business_id: string | null;
+      username: string | null;
+      address: string | null;
+      actor_user_id: string | null;
+    }>(
+      `select business_id, username, address, actor_user_id from identity_audit_log
+        where event = 'attempt_throttled'`,
+    );
+    for (const row of refused?.rows ?? []) {
+      expect(row.business_id).not.toBeNull();
+      expect(row.username).toBe(SETUP_BODY.username);
+      expect(row.address).not.toBeNull();
+      expect(row.actor_user_id).toBeNull();
+    }
+  });
+
+  it('audits a failed login of an unknown username without a business (S24)', async () => {
+    await setup();
+
+    const failed = await post(IDENTITY_PATHS.login, { username: 'nadie', password: 'lo que sea' });
+    expect(failed.status).toBe(401);
+
+    const rows = await target?.query<{
+      business_id: string | null;
+      actor_user_id: string | null;
+      address: string | null;
+    }>(
+      `select business_id, actor_user_id, address from identity_audit_log
+        where event = 'login_failed' and username = 'nadie'`,
+    );
+    expect(rows?.rows).toHaveLength(1);
+    expect(rows?.rows[0]?.business_id).toBeNull();
+    expect(rows?.rows[0]?.actor_user_id).toBeNull();
+    expect(rows?.rows[0]?.address).not.toBeNull();
+  });
+
   it('throttles repeated failures with 429 and does not reveal whether the account exists', async () => {
     await setup();
 

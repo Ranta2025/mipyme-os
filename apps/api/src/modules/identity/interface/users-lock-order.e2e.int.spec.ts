@@ -153,6 +153,68 @@ describe('a login and an own password change started together (S13, S14)', () =>
   });
 });
 
+describe('a manager reset and a login of the target started together (S19, S23)', () => {
+  it('never deadlocks whichever of the two starts first', async () => {
+    const owner = await ownerCookie();
+
+    for (let round = 0; round < ROUNDS; round += 1) {
+      const { userId, username } = await createCashier(owner, 70 + round);
+      const reset = (): Promise<HttpResponse> =>
+        request('POST', identityUserPath(userId, 'password'), {
+          cookie: owner,
+          body: { password: NEW_PASSWORD },
+        });
+
+      let attempt: HttpResponse;
+      let resetResponse: HttpResponse;
+      if (round % 2 === 0) {
+        [attempt, resetResponse] = await startBoth(() => loginAs(username, OLD_PASSWORD), reset);
+      } else {
+        [resetResponse, attempt] = await startBoth(reset, () => loginAs(username, OLD_PASSWORD));
+      }
+
+      // The reset hashes before it locks the rows (S23), so whichever gets the
+      // lock first, both finish: no 500 and no hang.
+      expect(resetResponse.status).toBe(200);
+      expect([200, 401]).toContain(attempt.status);
+      if (attempt.status === 200) {
+        // The reset revokes every session of the target (S13).
+        const session = await request('GET', IDENTITY_PATHS.session, {
+          cookie: cookieOf(attempt),
+        });
+        expect(session.status).toBe(401);
+      }
+      expect((await loginAs(username, NEW_PASSWORD)).status).toBe(200);
+    }
+  });
+
+  it('does not deadlock when the login is already waiting for its admission lock', async () => {
+    const owner = await ownerCookie();
+    const { userId, username } = await createCashier(owner, 90);
+
+    // Fixed interleaving: the login is blocked on the admission lock while the
+    // reset runs. The older code hashed inside the row locks, so the reset could
+    // hold the row the login needed; today no unit holds a row while it waits.
+    let attempt: Promise<HttpResponse> | undefined;
+    const interleaving = db.unitOfWork.run(async () => {
+      const holderPid = await holdThrottleLock(username);
+      attempt = loginAs(username, OLD_PASSWORD);
+      await throttleWaitIsHeld(holderPid);
+      return await request('POST', identityUserPath(userId, 'password'), {
+        cookie: owner,
+        body: { password: NEW_PASSWORD },
+      });
+    });
+
+    const reset = await interleaving;
+    const logged = await attempt!;
+
+    expect(reset.status).toBe(200);
+    expect([200, 401]).toContain(logged.status);
+    expect((await loginAs(username, NEW_PASSWORD)).status).toBe(200);
+  });
+});
+
 describe('a login and a deactivation started together (S13)', () => {
   it('never deadlocks and leaves no usable session', async () => {
     const owner = await ownerCookie();

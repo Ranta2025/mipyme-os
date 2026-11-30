@@ -71,6 +71,67 @@ describe('S3 throttle under concurrency', () => {
   });
 });
 
+describe('S23 a burst does not spend argon2 on refused attempts', () => {
+  it('verifies at most the budget of the window and audits one refused row per attempt', async () => {
+    await post(IDENTITY_PATHS.setup, OWNER);
+    const verify = vi.spyOn(NodeArgon2PasswordHasher.prototype, 'verify');
+
+    const results = await Promise.all(
+      Array.from({ length: 60 }, () =>
+        post(IDENTITY_PATHS.login, { username: 'ana', password: 'mala' }),
+      ),
+    );
+    const statuses = results.map((response) => response.status);
+    const refused = statuses.filter((status) => status === 429).length;
+    const wrongPassword = statuses.filter((status) => status === 401).length;
+
+    expect(statuses.filter((status) => status >= 500)).toEqual([]);
+    expect(refused + wrongPassword).toBe(60);
+    // S23: the burst reaches argon2 at most as many times as the limit allows,
+    // never once per attempt.
+    expect(verify.mock.calls.length).toBeLessThanOrEqual(5);
+    expect(wrongPassword).toBeLessThanOrEqual(5);
+
+    // S24: one row per refused attempt, and the refusals never extend the limit.
+    const rows = await db.query<{ event: string; total: number }>(
+      `select event, count(*)::int as total from identity_audit_log
+        where event in ('login_failed', 'attempt_throttled')
+        group by event`,
+    );
+    const byEvent = Object.fromEntries(rows.rows.map((row) => [row.event, row.total]));
+    expect(byEvent['login_failed']).toBe(wrongPassword);
+    expect(byEvent['attempt_throttled']).toBe(refused);
+  });
+
+  it('answers a session read and another username while the burst runs', async () => {
+    const cookie = cookieOf(await post(IDENTITY_PATHS.setup, OWNER));
+
+    // The burst goes first; its refusal is what must not hold connections.
+    const burst = Array.from({ length: 120 }, () =>
+      post(IDENTITY_PATHS.login, { username: 'ana', password: 'mala' }),
+    );
+
+    const startedAt = Date.now();
+    const session = await getJson(`${app.baseUrl}${IDENTITY_PATHS.session}`, {
+      headers: { cookie },
+    });
+    const otherUser = await post(IDENTITY_PATHS.login, {
+      username: 'beto',
+      password: 'mala',
+    });
+    const elapsed = Date.now() - startedAt;
+
+    expect(session.status).toBe(200);
+    // Another username shares the address bucket of the burst: 401 or 429 are
+    // both answers, a 500 or a hang is not (S23).
+    expect([401, 429]).toContain(otherUser.status);
+    expect(elapsed).toBeLessThan(5_000);
+
+    const bursted = await Promise.all(burst);
+    expect(bursted.filter((response) => response.status >= 500)).toEqual([]);
+  });
+});
+
 describe('S3 the address cannot be chosen by the client', () => {
   it('ignores X-Real-IP from a peer that is not the trusted proxy', async () => {
     const statuses: number[] = [];

@@ -485,6 +485,33 @@ describe('own password (S13, S14, S22)', () => {
       body: { currentPassword: OWNER_BODY.password, newPassword: 'frase nueva 456' },
     });
     expect(right.status).toBe(429);
+
+    // S24: the two refusals are their own event, one row each, with the username,
+    // the address and the business, and they never extend the limit.
+    const rows = await target?.query<{ event: string; total: number }>(
+      `select event, count(*)::int as total from identity_audit_log
+        where event in ('password_change_failed', 'attempt_throttled')
+        group by event`,
+    );
+    const byEvent = Object.fromEntries((rows?.rows ?? []).map((row) => [row.event, row.total]));
+    expect(byEvent['password_change_failed']).toBe(3);
+    expect(byEvent['attempt_throttled']).toBe(2);
+
+    const refused = await target?.query<{
+      business_id: string | null;
+      target_user_id: string | null;
+      username: string | null;
+      address: string | null;
+    }>(
+      `select business_id, target_user_id, username, address from identity_audit_log
+        where event = 'attempt_throttled'`,
+    );
+    for (const row of refused?.rows ?? []) {
+      expect(row.business_id).not.toBeNull();
+      expect(row.target_user_id).not.toBeNull();
+      expect(row.username).toBe(OWNER_BODY.username);
+      expect(row.address).not.toBeNull();
+    }
   });
 
   it('never writes a password or a hash into the audit trail or a response (S6, S15)', async () => {
