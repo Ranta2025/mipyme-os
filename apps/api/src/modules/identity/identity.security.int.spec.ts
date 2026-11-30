@@ -79,7 +79,9 @@ describe('S3 the address cannot be chosen by the client', () => {
         (
           await post(
             IDENTITY_PATHS.login,
-            { username: `u${i}`, password: 'x' },
+            // A well-formed username (S25 rejects the shape before the throttle):
+            // what is rotated is the address header, not the name.
+            { username: `usuario${i}`, password: 'x' },
             { 'x-real-ip': `10.0.0.${i}` },
           )
         ).status,

@@ -356,6 +356,19 @@ describe('session and logout (S4, S5)', () => {
     expect(audit?.rows.map((row) => row.event)).toEqual(['setup', 'logout']);
   });
 
+  it('answers the session read with Cache-Control: no-store (S25)', async () => {
+    const created = await setup();
+
+    const current = await getJson(url(IDENTITY_PATHS.session), {
+      headers: { cookie: sessionCookie(created) },
+    });
+
+    expect(current.status).toBe(200);
+    // A cached copy would show a signed-in shell after logout in a shared browser
+    // (S25).
+    expect(current.headers.get('cache-control')).toBe('no-store');
+  });
+
   it('refuses a state-changing request from a foreign origin with 403 and the contract message (S5)', async () => {
     await setup();
 

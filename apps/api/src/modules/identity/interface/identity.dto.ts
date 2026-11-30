@@ -13,12 +13,11 @@ import {
 import { ApiErrorException } from '../../../platform/http/api-error.exception';
 import { VALIDATION_ERROR } from '../../../platform/http/error-envelope';
 import {
-  PASSWORD_MAX_LENGTH,
-  PASSWORD_MIN_LENGTH,
   passwordValidationIssues,
+  type PasswordValidationMessages,
 } from '../domain/password';
 import { IDENTITY_ROLES, isAssignableRole } from '../domain/permissions';
-import { usernameForLogin, usernameValidationIssues } from '../domain/username';
+import { normalizeUsername, usernameValidationIssues } from '../domain/username';
 
 /**
  * Request bodies of the identity endpoints (S2, S3).
@@ -36,6 +35,13 @@ import { usernameForLogin, usernameValidationIssues } from '../domain/username';
 const BUSINESS_NAME_MAX_LENGTH = 120;
 const OWNER_FULL_NAME_MAX_LENGTH = 120;
 const FULL_NAME_MAX_LENGTH = 120;
+
+/** The own-password body says "the new password" instead of "the password" (S30). */
+const NEW_PASSWORD_MESSAGES: PasswordValidationMessages = {
+  required: IDENTITY_VALIDATION_MESSAGES.newPasswordRequired,
+  minLength: IDENTITY_VALIDATION_MESSAGES.newPasswordMinLength,
+  tooLong: IDENTITY_VALIDATION_MESSAGES.newPasswordTooLong,
+};
 
 /**
  * Control characters, NUL first: PostgreSQL's `text` cannot store `\u0000` and
@@ -106,23 +112,23 @@ export function parseSetupRequest(body: unknown): SetupRequest {
     businessName,
     ownerFullName,
     // Stored and compared in its canonical form; uniqueness ignores case (S3).
-    username: usernameForLogin(username),
+    username: normalizeUsername(username),
     password,
   };
 }
 
 export function parseLoginRequest(body: unknown): LoginRequest {
-  // Login never rejects the shape of the username: control characters are
-  // dropped and the value is capped (S3), so an unknown username, an overlong one
-  // and an existing one all keep the same 401 path and the audit row stays
-  // bounded. A username with nothing left is missing, which is a body problem.
-  const username = usernameForLogin(field(body, 'username'));
+  const rawUsername = field(body, 'username');
   const password = field(body, 'password');
 
   const issues: FieldIssue[] = [];
-  if (username === '') {
-    issues.push(...ofField('username', [IDENTITY_VALIDATION_MESSAGES.usernameRequired]));
-  }
+  // Login applies the same username rule as setup and user creation (S25):
+  // input past the limit is refused instead of cut, and a control character is
+  // refused instead of dropped. The answer therefore depends only on the shape of
+  // the input — an existing user, an unknown one and a wrong password still share
+  // the same 401 (S3) — and nothing unbounded reaches the trail the throttle
+  // counts (S6, S7).
+  issues.push(...ofField('username', usernameValidationIssues(rawUsername)));
   if (password === '') {
     issues.push(...ofField('password', [IDENTITY_VALIDATION_MESSAGES.passwordRequired]));
   }
@@ -131,7 +137,7 @@ export function parseLoginRequest(body: unknown): LoginRequest {
   // The password policy is not re-checked on login: an existing password that
   // no longer satisfies it must still be accepted, and the answer for a wrong
   // one is the same 401 as always (S3).
-  return { username, password };
+  return { username: normalizeUsername(rawUsername), password };
 }
 
 function fullNameIssues(value: string): readonly string[] {
@@ -188,7 +194,7 @@ export function parseCreateUserRequest(body: unknown): CreateUserRequest {
 
   return {
     fullName,
-    username: usernameForLogin(username),
+    username: normalizeUsername(username),
     role: role as UserRole,
     password,
   };
@@ -214,7 +220,7 @@ export function parseResetUserPasswordRequest(body: unknown): ResetUserPasswordR
   return { password };
 }
 
-/** Body of `POST /auth/password`: current and new password (S14). */
+/** Body of `POST /auth/password`: current and new password (S14, S30). */
 export function parseChangeOwnPasswordRequest(body: unknown): ChangeOwnPasswordRequest {
   const currentPassword = field(body, 'currentPassword');
   const newPassword = field(body, 'newPassword');
@@ -223,13 +229,12 @@ export function parseChangeOwnPasswordRequest(body: unknown): ChangeOwnPasswordR
   if (currentPassword === '') {
     issues.push(...ofField('currentPassword', [IDENTITY_VALIDATION_MESSAGES.currentPasswordRequired]));
   }
-  if (newPassword.trim() === '') {
-    issues.push(...ofField('newPassword', [IDENTITY_VALIDATION_MESSAGES.newPasswordRequired]));
-  } else if (newPassword.length < PASSWORD_MIN_LENGTH) {
-    issues.push(...ofField('newPassword', [IDENTITY_VALIDATION_MESSAGES.newPasswordMinLength]));
-  } else if (newPassword.length > PASSWORD_MAX_LENGTH) {
-    issues.push(...ofField('newPassword', [IDENTITY_VALIDATION_MESSAGES.newPasswordTooLong]));
-  }
+  // The rule of creation and manager reset, single-sourced in `domain/password.ts`,
+  // with the wording of this field: the panel shows it next to the new password
+  // (S30).
+  issues.push(
+    ...ofField('newPassword', passwordValidationIssues(newPassword, NEW_PASSWORD_MESSAGES)),
+  );
   reject(issues);
 
   return { currentPassword, newPassword };

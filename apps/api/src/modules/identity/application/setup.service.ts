@@ -23,9 +23,12 @@ import { toSessionUser } from '../domain/user';
  * contract. Nothing of the loser is left behind, because its whole unit rolls
  * back.
  *
- * The password is hashed before the unit opens: hashing takes ~100 ms with the
- * OWASP parameters and holding a transaction open for it would serialize every
- * other write of the install for nothing.
+ * The install is checked **before** hashing and the check is repeated inside the
+ * unit (S25): a completed install answers 409 after one read instead of spending
+ * ~100 ms of argon2 on a password nobody will store, and the second check is
+ * what makes that first read harmless — a concurrent setup can win while this
+ * one hashes, and then the unit's own read refuses it. The hash is still
+ * computed outside the unit, so no transaction is held open for it.
  */
 export interface SetupServiceDependencies {
   readonly unitOfWork: UnitOfWork;
@@ -52,9 +55,17 @@ export class SetupService {
 
   /** `POST /setup`: businesses plus owner, signed in, or nothing at all. */
   async setup(request: SetupRequest): Promise<StartedSession> {
+    // The cheap read that keeps a completed install from paying for a hash (S25).
+    if (await this.installHasBusiness()) {
+      throw new SetupAlreadyCompletedError();
+    }
+
     const passwordHash = await this.deps.passwordHasher.hash(request.password);
 
     return await this.deps.unitOfWork.run(async () => {
+      // The same check again, inside the unit: a concurrent setup may have created
+      // the business while this one hashed, and then this is the read that
+      // refuses it. The unique constraint is still the last word.
       if ((await this.deps.businesses.count()) > 0) {
         throw new SetupAlreadyCompletedError();
       }
@@ -95,5 +106,10 @@ export class SetupService {
         token: token.value,
       };
     });
+  }
+
+  /** Whether the install already holds its one business, read in its own unit. */
+  private async installHasBusiness(): Promise<boolean> {
+    return await this.deps.unitOfWork.run(async () => (await this.deps.businesses.count()) > 0);
   }
 }

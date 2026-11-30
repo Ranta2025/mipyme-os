@@ -150,12 +150,31 @@ describe('login body (S3)', () => {
     expect(details(() => parseLoginRequest(null))).toHaveLength(2);
   });
 
-  it('drops control characters and caps the username instead of rejecting it (S3, S7)', () => {
-    // The answer stays the same 401 path for every username: it is not the body
-    // that tells an attacker which one was wrong.
-    expect(parseLoginRequest({ username: 'ana\u0000', password: 'x' }).username).toBe('ana');
-    const long = parseLoginRequest({ username: 'z'.repeat(90_000), password: 'x' }).username;
-    expect(long).toHaveLength(USERNAME_MAX_LENGTH);
+  it('rejects a username past the limit or with control characters instead of truncating it (S25)', () => {
+    // Login used to drop the control characters and cut the value at the limit,
+    // so an overlong name silently became a valid one and a NUL was rewritten.
+    // The rule is now the same one setup and user creation apply, and the message
+    // stays next to the username input.
+    const overlong = rejected(() =>
+      parseLoginRequest({ username: 'z'.repeat(USERNAME_MAX_LENGTH + 1), password: 'x' }),
+    );
+    expect(overlong.details).toEqual([IDENTITY_VALIDATION_MESSAGES.usernameLength]);
+    expect(overlong.fieldErrors).toEqual([
+      { field: 'username', message: IDENTITY_VALIDATION_MESSAGES.usernameLength },
+    ]);
+
+    expect(
+      details(() => parseLoginRequest({ username: 'z'.repeat(90_000), password: 'x' })),
+    ).toEqual([IDENTITY_VALIDATION_MESSAGES.usernameLength]);
+    expect(details(() => parseLoginRequest({ username: 'ana\u0000', password: 'x' }))).toEqual([
+      IDENTITY_VALIDATION_MESSAGES.usernameInvalid,
+    ]);
+
+    // A username of exactly the limit is one somebody can have: it is accepted.
+    expect(
+      parseLoginRequest({ username: 'z'.repeat(USERNAME_MAX_LENGTH), password: 'x' }).username,
+    ).toHaveLength(USERNAME_MAX_LENGTH);
+    expect(parseLoginRequest({ username: ' Ana ', password: 'x' }).username).toBe('ana');
   });
 });
 
@@ -321,6 +340,33 @@ describe('user management bodies (S10, S11, S15, S21)', () => {
     expect(
       details(() =>
         parseChangeOwnPasswordRequest({ currentPassword: 'x', newPassword: 'a'.repeat(201) }),
+      ),
+    ).toEqual([IDENTITY_VALIDATION_MESSAGES.newPasswordTooLong]);
+  });
+
+  it('validates the new password with the shared rule, with its own message next to the field (S30)', () => {
+    // The same boundary as creation and manager reset: the rule lives in
+    // `domain/password.ts`, and only the wording of the field changes.
+    expect(
+      details(() =>
+        parseChangeOwnPasswordRequest({
+          currentPassword: 'x',
+          newPassword: 'a'.repeat(PASSWORD_MIN_LENGTH - 1),
+        }),
+      ),
+    ).toEqual([IDENTITY_VALIDATION_MESSAGES.newPasswordMinLength]);
+    expect(
+      parseChangeOwnPasswordRequest({
+        currentPassword: 'x',
+        newPassword: 'a'.repeat(PASSWORD_MIN_LENGTH),
+      }).newPassword,
+    ).toHaveLength(PASSWORD_MIN_LENGTH);
+    expect(
+      details(() =>
+        parseChangeOwnPasswordRequest({
+          currentPassword: 'x',
+          newPassword: 'a'.repeat(PASSWORD_MAX_LENGTH + 1),
+        }),
       ),
     ).toEqual([IDENTITY_VALIDATION_MESSAGES.newPasswordTooLong]);
   });

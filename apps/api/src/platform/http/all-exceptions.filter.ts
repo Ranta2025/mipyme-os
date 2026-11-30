@@ -78,7 +78,12 @@ export function describeException(exception: unknown): DescribedException {
     // exception message is dropped: it can quote the request (a malformed JSON
     // body appears verbatim in the parser's message), so it never reaches the
     // answer nor a log line (S6).
-    const details = validationDetails(exception.getResponse());
+    //
+    // Only a 400 is a rejected payload (S25): the Nest exceptions wrap a message
+    // list into `{ message: [...] }` whatever their status, and a 409 or a 401
+    // that happened to carry one keeps its own code and message instead of being
+    // labelled `VALIDATION_ERROR`.
+    const details = status === 400 ? validationDetails(exception.getResponse()) : undefined;
     return {
       status,
       detail: details !== undefined ? VALIDATION_ERROR : describeStatus(status),

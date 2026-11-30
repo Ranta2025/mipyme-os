@@ -1,4 +1,4 @@
-import { BadRequestException, Controller, Get } from '@nestjs/common';
+import { BadRequestException, ConflictException, Controller, Get } from '@nestjs/common';
 import type { ApiErrorEnvelope } from '@mipyme-os/contracts';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
@@ -37,6 +37,15 @@ class ValidationController {
   }
 }
 
+@Public()
+@Controller('conflicto')
+class ConflictController {
+  @Get()
+  conflict(): never {
+    throw new ConflictException(['El turno de caja ya está cerrado']);
+  }
+}
+
 let app: TestApp | undefined;
 
 afterEach(async () => {
@@ -51,7 +60,7 @@ async function bootWithErrorRoutes(): Promise<TestApp> {
       databaseUrl: `postgres://mipyme:clave@127.0.0.1:${port}/mipyme`,
       databaseProbeTimeoutMs: 200,
     }),
-    [BoomController, ValidationController],
+    [BoomController, ValidationController, ConflictController],
   );
 }
 
@@ -88,6 +97,21 @@ describe('error envelope over HTTP', () => {
       'El nombre es obligatorio',
       'El precio debe ser positivo',
     ]);
+  });
+
+  it('does not label a non-400 message list as a validation error (S25)', async () => {
+    app = await bootWithErrorRoutes();
+
+    const response = await getJson(`${app.baseUrl}/api/v1/conflicto`);
+
+    expect(response.status).toBe(409);
+    const envelope = response.body as ApiErrorEnvelope;
+    expect(envelope.error).toMatchObject({
+      code: 'CONFLICT',
+      message: 'La operación entra en conflicto con el estado actual.',
+    });
+    expect(envelope.error.details).toBeUndefined();
+    expect(JSON.stringify(envelope)).not.toContain('El turno de caja ya está cerrado');
   });
 
   it('answers an unknown route with 404 and the same envelope', async () => {

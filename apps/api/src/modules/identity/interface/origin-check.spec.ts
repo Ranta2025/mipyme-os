@@ -8,7 +8,10 @@ import { isForeignOrigin } from './origin-check';
  *
  * Host **and** port are compared: another port of the same machine is another
  * origin. The scheme is not compared, because a TLS-terminating proxy in front of
- * the API makes the browser's `https` origin reach the API as plain HTTP.
+ * the API makes the browser's `https` origin reach the API as plain HTTP. The
+ * explicit default port of either scheme is the implicit one (S25): behind a TLS
+ * proxy the browser sends `Origin: https://app.local` while the forwarded `Host`
+ * says `app.local:443`.
  */
 describe('CSRF origin check (S5)', () => {
   it('does not look at the origin of a safe method', () => {
@@ -53,6 +56,45 @@ describe('CSRF origin check (S5)', () => {
     expect(
       isForeignOrigin({ method: 'POST', origin: 'http://app.local', host: 'app.local' }),
     ).toBe(false);
+  });
+
+  it('accepts an explicit default port in Host as the implicit one (S25)', () => {
+    // The TLS proxy terminates https and forwards `$http_host`, so the API reads
+    // `app.local:443` while the browser's origin carries no port at all.
+    expect(
+      isForeignOrigin({ method: 'POST', origin: 'https://app.local', host: 'app.local:443' }),
+    ).toBe(false);
+    expect(
+      isForeignOrigin({ method: 'POST', origin: 'https://app.local:443', host: 'app.local' }),
+    ).toBe(false);
+    expect(
+      isForeignOrigin({ method: 'POST', origin: 'http://app.local', host: 'app.local:80' }),
+    ).toBe(false);
+    expect(
+      isForeignOrigin({ method: 'POST', origin: 'http://app.local:80', host: 'app.local' }),
+    ).toBe(false);
+    // A plain HTTP install published on 80 through the panel proxy.
+    expect(
+      isForeignOrigin({ method: 'DELETE', origin: 'http://app.local', host: 'app.local:80' }),
+    ).toBe(false);
+    expect(isForeignOrigin({ method: 'POST', origin: 'https://[::1]', host: '[::1]:443' })).toBe(
+      false,
+    );
+  });
+
+  it('still refuses a non-default explicit port against an implicit one (S25)', () => {
+    expect(
+      isForeignOrigin({ method: 'POST', origin: 'https://app.local:8443', host: 'app.local:443' }),
+    ).toBe(true);
+    expect(
+      isForeignOrigin({ method: 'POST', origin: 'https://app.local', host: 'app.local:8180' }),
+    ).toBe(true);
+    expect(
+      isForeignOrigin({ method: 'POST', origin: 'https://[::1]:8443', host: '[::1]:443' }),
+    ).toBe(true);
+    expect(
+      isForeignOrigin({ method: 'POST', origin: 'https://malo.example', host: 'app.local:443' }),
+    ).toBe(true);
   });
 
   it('allows the IPv6 loopback in both shapes', () => {

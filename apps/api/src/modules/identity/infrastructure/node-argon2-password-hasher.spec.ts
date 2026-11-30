@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { NodeArgon2PasswordHasher } from './node-argon2-password-hasher';
 
@@ -44,5 +46,25 @@ describe('NodeArgon2PasswordHasher', () => {
   it('answers false for a malformed stored hash instead of throwing', async () => {
     await expect(hasher.verify('no-es-un-hash', password)).resolves.toBe(false);
     await expect(hasher.verify('$argon2id$v=19$m=otro$$', password)).resolves.toBe(false);
+  });
+
+  /**
+   * S25: the hasher uses `node:crypto`'s argon2, which exists from Node 24.7.0
+   * (`@since v24.7.0` in the Node types). `package.json` must not promise a
+   * runtime the API cannot start on; `engines` is the floor, while `.nvmrc` and
+   * the image pin the version that actually ships.
+   */
+  it('declares a Node floor the built-in argon2 needs (S25)', () => {
+    const manifest = JSON.parse(
+      readFileSync(join(__dirname, '../../../../../../package.json'), 'utf8'),
+    ) as { engines?: { node?: string } };
+
+    const floor = /^>=(\d+)\.(\d+)$/u.exec(manifest.engines?.node ?? '');
+    expect(manifest.engines?.node).toMatch(/^>=\d+\.\d+$/u);
+    const major = Number(floor?.[1]);
+    const minor = Number(floor?.[2]);
+    // 24.7 is the first release with `crypto.argon2`; anything below it cannot run.
+    expect(major * 1_000 + minor).toBeGreaterThanOrEqual(24 * 1_000 + 7);
+    expect(manifest.engines?.node).not.toBe('>=22.12');
   });
 });

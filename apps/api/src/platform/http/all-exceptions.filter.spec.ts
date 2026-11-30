@@ -1,7 +1,11 @@
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
+  InternalServerErrorException,
   NotFoundException,
+  UnauthorizedException,
+  UnprocessableEntityException,
   type ArgumentsHost,
   type HttpServer,
 } from '@nestjs/common';
@@ -164,6 +168,40 @@ describe('AllExceptionsFilter', () => {
       error: { code: 'BAD_REQUEST', message: 'La solicitud tiene datos inválidos.' },
     });
     expect(JSON.stringify(reply.body)).not.toContain('Hunter2');
+  });
+
+  it('does not label a non-400 array message as a validation error (S25)', () => {
+    const cases = [
+      [new UnauthorizedException(['El nombre es obligatorio']), 401, 'UNAUTHORIZED'],
+      [new ForbiddenException(['El nombre es obligatorio']), 403, 'FORBIDDEN'],
+      [new NotFoundException(['El nombre es obligatorio']), 404, 'NOT_FOUND'],
+      [new ConflictException(['El nombre es obligatorio']), 409, 'CONFLICT'],
+      [new UnprocessableEntityException(['El nombre es obligatorio']), 422, 'UNPROCESSABLE_ENTITY'],
+    ] as const;
+
+    for (const [exception, status, code] of cases) {
+      const { filter, reply, host } = setup();
+      // The Nest exception classes wrap an array into `{ message: [...] }`, and
+      // only a 400 is a rejected body: every other status keeps its own stable
+      // code and never borrows `VALIDATION_ERROR` (S25).
+      filter.catch(exception, host);
+
+      expect(reply.status).toBe(status);
+      const envelope = reply.body as ApiErrorEnvelope;
+      expect(envelope.error.code).toBe(code);
+      expect(envelope.error.details).toBeUndefined();
+      expect(JSON.stringify(envelope)).not.toContain('El nombre es obligatorio');
+    }
+
+    const { filter, reply, host } = setup();
+    filter.catch(new InternalServerErrorException(['algo interno']), host);
+    const envelope = reply.body as ApiErrorEnvelope;
+    expect(reply.status).toBe(500);
+    expect(envelope.error).toMatchObject({
+      code: 'INTERNAL_ERROR',
+      message: 'Ocurrió un error inesperado. Inténtalo de nuevo más tarde.',
+    });
+    expect(envelope.error.details).toBeUndefined();
   });
 
   it('keeps the stable code and message of a domain exception, without its text', () => {

@@ -23,8 +23,16 @@
  * A request with no `Origin` is let through on purpose: browsers send it on every
  * POST/PUT/PATCH/DELETE, so a missing one comes from a non-browser client such as
  * `curl` or a health check, which cannot be tricked into replaying a cookie.
+ *
+ * The explicit default port of either scheme counts as no port (S25): `URL`
+ * already drops the default of the origin's own scheme, but the `Host` header has
+ * no scheme, and behind a TLS proxy it arrives as `app.local:443` for a browser
+ * origin of `https://app.local`. Any other explicit port still has to match.
  */
 const STATE_CHANGING_METHODS = new Set(['POST', 'PUT', 'PATCH', 'DELETE']);
+
+/** Default ports of the two schemes the panel can be served from. */
+const DEFAULT_PORTS = new Set(['80', '443']);
 
 export interface OriginCheckInput {
   readonly method: string;
@@ -38,14 +46,25 @@ interface HostAndPort {
   readonly port: string;
 }
 
-/** Host and port of a `Host`-style header value, or `undefined` when unreadable. */
+/**
+ * Host and port of a `Host`-style header value, or `undefined` when unreadable.
+ *
+ * The port is empty when the value carries none or the default of either scheme,
+ * so `app.local`, `app.local:80` and `app.local:443` compare equal to an origin
+ * without an explicit port.
+ */
 function parseHost(host: string): HostAndPort | undefined {
   try {
     const url = new URL(`http://${host.trim()}`);
-    return { hostname: url.hostname.toLowerCase(), port: url.port };
+    return { hostname: url.hostname.toLowerCase(), port: portOf(url) };
   } catch {
     return undefined;
   }
+}
+
+/** The explicit port, or empty when it is the implicit one of either scheme. */
+function portOf(url: URL): string {
+  return DEFAULT_PORTS.has(url.port) ? '' : url.port;
 }
 
 export function isForeignOrigin(input: OriginCheckInput): boolean {
@@ -69,7 +88,7 @@ export function isForeignOrigin(input: OriginCheckInput): boolean {
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
       return true;
     }
-    originHost = { hostname: url.hostname.toLowerCase(), port: url.port };
+    originHost = { hostname: url.hostname.toLowerCase(), port: portOf(url) };
   } catch {
     // `Origin: null` (opaque origin) and malformed values are not our own.
     return true;

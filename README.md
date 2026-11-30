@@ -135,8 +135,10 @@ conserva; solo `docker compose down --volumes` los borra.
 
 ## Desarrollo local
 
-Requisitos: Node 26 LTS (ver `.nvmrc`) y Docker. Es la alternativa cuando se trabaja en
-el código: recarga en caliente y sin reconstruir imágenes.
+Requisitos: Node 24.7 o superior (el `engines` del `package.json` marca ese mínimo porque
+el argon2 de `node:crypto` llega con 24.7; `.nvmrc` y las imágenes fijan Node 26 LTS) y
+Docker. Es la alternativa cuando se trabaja en el código: recarga en caliente y sin
+reconstruir imágenes.
 
 ```bash
 npm ci                                 # dependencias de todos los paquetes

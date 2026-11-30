@@ -24,16 +24,36 @@ export const PASSWORD_MAX_LENGTH = 200;
 export const DUMMY_PASSWORD_HASH =
   '$argon2id$v=19$m=19456,t=2,p=1$RUpm7gt7bUfTB0byfZgcKQ$efNhc6nVLKlgMkpzkPJBVmpG3A4IQultEZDkoqzL9Z0';
 
+/**
+ * Wording of the password rule: the own-password body talks about the *new*
+ * password, and creation and manager reset about "the password". The rule (the
+ * lengths, the order of the checks) lives once below; only the text changes.
+ */
+export interface PasswordValidationMessages {
+  readonly required: string;
+  readonly minLength: string;
+  readonly tooLong: string;
+}
+
+const PASSWORD_MESSAGES: PasswordValidationMessages = {
+  required: IDENTITY_VALIDATION_MESSAGES.passwordRequired,
+  minLength: IDENTITY_VALIDATION_MESSAGES.passwordMinLength,
+  tooLong: IDENTITY_VALIDATION_MESSAGES.passwordTooLong,
+};
+
 /** Spanish messages for a rejected password; empty when it is valid. */
-export function passwordValidationIssues(password: string): readonly string[] {
+export function passwordValidationIssues(
+  password: string,
+  messages: PasswordValidationMessages = PASSWORD_MESSAGES,
+): readonly string[] {
   if (password.trim() === '') {
-    return [IDENTITY_VALIDATION_MESSAGES.passwordRequired];
+    return [messages.required];
   }
   if (password.length < PASSWORD_MIN_LENGTH) {
-    return [IDENTITY_VALIDATION_MESSAGES.passwordMinLength];
+    return [messages.minLength];
   }
   if (password.length > PASSWORD_MAX_LENGTH) {
-    return [IDENTITY_VALIDATION_MESSAGES.passwordTooLong];
+    return [messages.tooLong];
   }
   return [];
 }

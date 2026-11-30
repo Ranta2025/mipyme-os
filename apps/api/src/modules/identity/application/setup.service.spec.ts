@@ -75,8 +75,10 @@ describe('SetupService (S2)', () => {
 
     const started = await service.setup(REQUEST);
 
-    expect(unitOfWork.runs).toBe(1);
-    expect(unitOfWork.commits).toBe(1);
+    // Two units: the read that refuses a completed install before hashing, and
+    // the one that writes the business, the owner and the session (S2, S25).
+    expect(unitOfWork.runs).toBe(2);
+    expect(unitOfWork.commits).toBe(2);
     expect(store.businesses).toHaveLength(1);
     expect(store.businesses[0]?.name).toBe('Bodega La Esquina');
     expect(store.users).toHaveLength(1);
@@ -129,7 +131,7 @@ describe('SetupService (S2)', () => {
     expect(serialized).not.toContain(started.token);
   });
 
-  it('hashes the owner password before the unit opens', async () => {
+  it('hashes the owner password once, for the setup that writes it', async () => {
     const { service, passwordHasher } = harness();
 
     await service.setup(REQUEST);
@@ -137,12 +139,27 @@ describe('SetupService (S2)', () => {
     expect(passwordHasher.hashed).toEqual([REQUEST.password]);
   });
 
+  it('checks for an existing business before hashing the password (S25)', async () => {
+    const { service, store, passwordHasher, unitOfWork } = harness();
+    store.businesses.push({ id: 'business-1', name: 'Bodega' });
+
+    await expect(service.setup(REQUEST)).rejects.toBeInstanceOf(SetupAlreadyCompletedError);
+
+    // A completed install costs one read, not ~100 ms of argon2 on a password
+    // nobody will store (S25).
+    expect(passwordHasher.hashed).toEqual([]);
+    expect(unitOfWork.rollbacks).toBe(0);
+    expect(store.users).toHaveLength(0);
+  });
+
   it('refuses a second setup and writes nothing (409 once a business exists)', async () => {
-    const { service, store } = harness();
+    const { service, store, passwordHasher } = harness();
     await service.setup(REQUEST);
 
     await expect(service.setup(REQUEST)).rejects.toBeInstanceOf(SetupAlreadyCompletedError);
 
+    // The second request did not even reach the hasher (S25).
+    expect(passwordHasher.hashed).toEqual([REQUEST.password]);
     expect(store.businesses).toHaveLength(1);
     expect(store.users).toHaveLength(1);
     expect(store.sessions).toHaveLength(1);

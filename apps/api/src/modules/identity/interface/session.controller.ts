@@ -1,4 +1,4 @@
-import { Body, Controller, Get, HttpCode, Inject, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, Header, HttpCode, Inject, Post, Req, Res } from '@nestjs/common';
 import type {
   LoginResponse,
   LogoutResponse,
@@ -9,7 +9,7 @@ import type { LoginService } from '../application/login.service';
 import { LOGIN_SERVICE } from '../application/login.service';
 import type { LogoutService } from '../application/logout.service';
 import { LOGOUT_SERVICE } from '../application/logout.service';
-import type { OwnPasswordService } from '../application/own-password.service';
+import type { OwnPasswordResult, OwnPasswordService } from '../application/own-password.service';
 import { OWN_PASSWORD_SERVICE } from '../application/own-password.service';
 import type { SessionService } from '../application/session.service';
 import { SESSION_SERVICE } from '../application/session.service';
@@ -99,6 +99,9 @@ export class SessionController {
 
   @Get('session')
   @AnySignedIn()
+  // The session read is personal and changes as the idle window moves: a cached
+  // copy would show a signed-in shell after logout or an expired session (S25).
+  @Header('Cache-Control', 'no-store')
   async session(@Req() request: IdentityRequest): Promise<SessionResponse> {
     const identity = request.identity;
     if (identity === undefined) {
@@ -128,12 +131,23 @@ export class SessionController {
       throw unauthenticated();
     }
     const input = parseChangeOwnPasswordRequest(body);
-    const result = await this.ownPassword.change({
-      identity,
-      currentPassword: input.currentPassword,
-      newPassword: input.newPassword,
-      address: clientAddress(request, this.addresses),
-    });
+    let result: OwnPasswordResult;
+    try {
+      result = await this.ownPassword.change({
+        identity,
+        currentPassword: input.currentPassword,
+        newPassword: input.newPassword,
+        address: clientAddress(request, this.addresses),
+      });
+    } catch (error) {
+      // The user was deactivated or moved while this request waited for its row:
+      // the session is ended, so the answer is the 401 of every ended session and
+      // never a 500 (S13, S28).
+      if (error instanceof UnauthenticatedError) {
+        throw unauthenticated();
+      }
+      throw error;
+    }
     if (result.kind === 'throttled') {
       throw throttled();
     }
