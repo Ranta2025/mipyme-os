@@ -9,6 +9,10 @@ import {
   type BusinessRepository,
 } from './application/ports/business.repository';
 import {
+  LOGIN_ADMISSION_REPOSITORY,
+  type LoginAdmissionRepository,
+} from './application/ports/login-admission.repository';
+import {
   LOGIN_THROTTLE_REPOSITORY,
   type LoginThrottleRepository,
 } from './application/ports/login-throttle.repository';
@@ -38,7 +42,9 @@ import {
   SESSION_TOKEN_PROVIDER,
   type SessionTokenProvider,
 } from './domain/ports/session-token.port';
+import { BoundedPasswordHasher } from './infrastructure/bounded-password-hasher';
 import { CryptoSessionTokenProvider } from './infrastructure/crypto-session-token';
+import { InMemoryLoginAdmission } from './infrastructure/in-memory-login-admission';
 import { NodeArgon2PasswordHasher } from './infrastructure/node-argon2-password-hasher';
 import { PostgresAuditRepository } from './infrastructure/postgres-audit.repository';
 import { PostgresBusinessRepository } from './infrastructure/postgres-business.repository';
@@ -87,8 +93,14 @@ import { SetupController } from './interface/setup.controller';
       inject: [APP_CONFIG],
     },
     {
+      // Bounded concurrency (S23): a burst queues in memory instead of reaching
+      // argon2 unmetered, and never holds a connection while it waits.
       provide: PASSWORD_HASHER,
-      useFactory: (): PasswordHasher => new NodeArgon2PasswordHasher(),
+      useFactory: (): PasswordHasher => new BoundedPasswordHasher(new NodeArgon2PasswordHasher()),
+    },
+    {
+      provide: LOGIN_ADMISSION_REPOSITORY,
+      useFactory: (): LoginAdmissionRepository => new InMemoryLoginAdmission(),
     },
     {
       provide: SESSION_TOKEN_PROVIDER,
@@ -187,6 +199,7 @@ import { SetupController } from './interface/setup.controller';
         sessions: SessionRepository,
         audit: AuditRepository,
         throttleAttempts: LoginThrottleRepository,
+        admissions: LoginAdmissionRepository,
         passwordHasher: PasswordHasher,
         tokens: SessionTokenProvider,
         clock: Clock,
@@ -199,6 +212,7 @@ import { SetupController } from './interface/setup.controller';
           sessions,
           audit,
           throttleAttempts,
+          admissions,
           passwordHasher,
           tokens,
           clock,
@@ -212,6 +226,7 @@ import { SetupController } from './interface/setup.controller';
         SESSION_REPOSITORY,
         AUDIT_REPOSITORY,
         LOGIN_THROTTLE_REPOSITORY,
+        LOGIN_ADMISSION_REPOSITORY,
         PASSWORD_HASHER,
         SESSION_TOKEN_PROVIDER,
         CLOCK,
@@ -293,6 +308,7 @@ import { SetupController } from './interface/setup.controller';
         sessions: SessionRevocationRepository,
         audit: AuditRepository,
         throttleAttempts: LoginThrottleRepository,
+        admissions: LoginAdmissionRepository,
         passwordHasher: PasswordHasher,
         clock: Clock,
         config: AppConfig,
@@ -303,6 +319,7 @@ import { SetupController } from './interface/setup.controller';
           sessions,
           audit,
           throttleAttempts,
+          admissions,
           passwordHasher,
           clock,
           throttle: loginThrottlePolicyFrom(config),
@@ -313,6 +330,7 @@ import { SetupController } from './interface/setup.controller';
         SESSION_REVOCATION_REPOSITORY,
         AUDIT_REPOSITORY,
         LOGIN_THROTTLE_REPOSITORY,
+        LOGIN_ADMISSION_REPOSITORY,
         PASSWORD_HASHER,
         CLOCK,
         APP_CONFIG,

@@ -19,3 +19,22 @@ export function isThrottled(policy: LoginThrottlePolicy, failures: number): bool
 export function throttleWindowStart(policy: LoginThrottlePolicy, now: Date): Date {
   return new Date(now.getTime() - policy.windowMs);
 }
+
+/**
+ * The two admission buckets an attempt spends: its normalized username and its
+ * address (S3, S22).
+ *
+ * They are returned sorted and with a fixed prefix because every path takes them
+ * in that order and the database locks are keyed by that string: an unsorted pair
+ * is the deadlock between two attempts that share only one of the two buckets
+ * (decision 0007). The same names key the in-flight slots of this process (S23).
+ */
+export function loginThrottleLockNames(key: {
+  readonly username: string;
+  readonly address: string;
+}): readonly string[] {
+  return [
+    `identity_login:username:${key.username}`,
+    `identity_login:address:${key.address}`,
+  ].sort();
+}
