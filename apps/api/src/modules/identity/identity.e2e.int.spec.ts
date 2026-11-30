@@ -369,6 +369,20 @@ describe('session and logout (S4, S5)', () => {
     expect(current.headers.get('cache-control')).toBe('no-store');
   });
 
+  it('answers a refused session read with Cache-Control: no-store too (S25)', async () => {
+    await setup();
+
+    const anonymous = await getJson(url(IDENTITY_PATHS.session));
+    const unknown = await getJson(url(IDENTITY_PATHS.session), {
+      headers: { cookie: `${COOKIE_NAME}=unknown-token` },
+    });
+
+    for (const refused of [anonymous, unknown]) {
+      expect(refused.status).toBe(401);
+      expect(refused.headers.get('cache-control')).toBe('no-store');
+    }
+  });
+
   it('refuses a state-changing request from a foreign origin with 403 and the contract message (S5)', async () => {
     await setup();
 

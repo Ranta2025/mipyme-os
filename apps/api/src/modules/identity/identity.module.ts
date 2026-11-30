@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import type { MiddlewareConsumer, NestModule } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { APP_CONFIG, type AppConfig } from '../../platform/config/app.config';
 import { PostgresUnitOfWork } from '../../platform/database/postgres-unit-of-work';
@@ -48,6 +49,7 @@ import { SystemClock } from './infrastructure/system-clock';
 import { CLIENT_ADDRESS_POLICY, clientAddressPolicyFrom } from './interface/client-address';
 import { SessionController } from './interface/session.controller';
 import { SessionGuard } from './interface/session.guard';
+import { SessionReadNoStoreMiddleware } from './interface/session-read-no-store.middleware';
 import { UsersController } from './interface/users.controller';
 import {
   loginThrottlePolicyFrom,
@@ -72,6 +74,9 @@ import { SetupController } from './interface/setup.controller';
  * The session guard is registered globally here: every route of the API requires a
  * session unless its handler carries `@Public()` (S5), and every private route
  * must also declare `@AnySignedIn()` or `@RequirePermission(...)` (S12).
+ *
+ * The session read carries `Cache-Control: no-store` on every answer, so the
+ * middleware runs before the guard can answer 401 without a handler header (S25).
  */
 @Module({
   controllers: [SetupController, SessionController, UsersController],
@@ -316,4 +321,10 @@ import { SetupController } from './interface/setup.controller';
     { provide: APP_GUARD, useClass: SessionGuard },
   ],
 })
-export class IdentityModule {}
+export class IdentityModule implements NestModule {
+  configure(consumer: MiddlewareConsumer): void {
+    // The path is relative to the global prefix, so this covers the versioned
+    // route the panel calls (S25).
+    consumer.apply(SessionReadNoStoreMiddleware).forRoutes('auth/session');
+  }
+}

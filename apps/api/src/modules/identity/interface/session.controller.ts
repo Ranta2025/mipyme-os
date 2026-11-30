@@ -1,4 +1,4 @@
-import { Body, Controller, Get, Header, HttpCode, Inject, Post, Req, Res } from '@nestjs/common';
+import { Body, Controller, Get, HttpCode, Inject, Post, Req, Res } from '@nestjs/common';
 import type {
   LoginResponse,
   LogoutResponse,
@@ -99,9 +99,8 @@ export class SessionController {
 
   @Get('session')
   @AnySignedIn()
-  // The session read is personal and changes as the idle window moves: a cached
-  // copy would show a signed-in shell after logout or an expired session (S25).
-  @Header('Cache-Control', 'no-store')
+  // `Cache-Control: no-store` for every answer of this read, guard rejections
+  // included, comes from `SessionReadNoStoreMiddleware` (S25).
   async session(@Req() request: IdentityRequest): Promise<SessionResponse> {
     const identity = request.identity;
     if (identity === undefined) {
