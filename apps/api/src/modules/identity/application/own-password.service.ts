@@ -26,6 +26,12 @@ import { normalizeUsername } from '../domain/username';
  * A success keeps the session that made the request and revokes the others, and
  * both the hash and the audit row are written in that same unit (S13, S16).
  * Nothing here writes, logs or returns the password (S6, S15).
+ *
+ * The lock order is the one of decision 0007: the throttle locks of the username
+ * and the address first, the own row afterwards. The row is read without a lock
+ * to learn the username, and it is locked again after the throttle, so this path
+ * never holds a row while waiting for a throttle lock — the reverse order is the
+ * deadlock with a login of the same user (S13, S14).
  */
 export const OWN_PASSWORD_SERVICE = Symbol('OwnPasswordService');
 
@@ -59,17 +65,17 @@ export class OwnPasswordService {
   async change(input: ChangeOwnPasswordInput): Promise<OwnPasswordResult> {
     return await this.deps.unitOfWork.run(async () => {
       const now = this.deps.clock.now();
-      const [actor] = await this.deps.users.lockByIds([input.identity.userId]);
-      if (
-        actor === undefined ||
-        !actor.isActive ||
-        actor.id !== input.identity.userId ||
-        actor.businessId !== input.identity.businessId
-      ) {
+      // Read, not locked: the throttle keys on the username, and the throttle
+      // locks are taken before any row lock (decision 0007).
+      const current = await this.deps.users.findInBusiness(
+        input.identity.userId,
+        input.identity.businessId,
+      );
+      if (current === undefined || !current.isActive) {
         throw new UnauthenticatedError();
       }
 
-      const username = normalizeUsername(actor.username);
+      const username = normalizeUsername(current.username);
       await this.deps.throttleAttempts.lock({ username, address: input.address });
       const failures = await this.deps.throttleAttempts.countFailures({
         username,
@@ -78,6 +84,18 @@ export class OwnPasswordService {
       });
       if (isThrottled(this.deps.throttle, failures)) {
         return { kind: 'throttled' };
+      }
+
+      // Re-read under the row lock: the hash verified below is the one still
+      // stored, so a password reset committed while this request waited cannot
+      // be confirmed with a proof of the old password.
+      const [actor] = await this.deps.users.lockByIds([input.identity.userId]);
+      if (
+        actor === undefined ||
+        !actor.isActive ||
+        actor.businessId !== input.identity.businessId
+      ) {
+        throw new UnauthenticatedError();
       }
 
       const matches = await this.deps.passwordHasher.verify(

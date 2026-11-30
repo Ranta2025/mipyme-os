@@ -211,6 +211,68 @@ describe('LoginService (S3)', () => {
     expect(store.sessions).toHaveLength(1);
   });
 
+  it('takes the throttle locks before locking the user row (S13)', async () => {
+    const { service, users, throttleAttempts } = harness();
+    const order: string[] = [];
+    const lockThrottle = throttleAttempts.lock.bind(throttleAttempts);
+    throttleAttempts.lock = async (key) => {
+      order.push('throttle');
+      await lockThrottle(key);
+    };
+    const lockRow = users.lockById.bind(users);
+    users.lockById = async (id) => {
+      order.push(`row:${id}`);
+      return await lockRow(id);
+    };
+
+    await expect(
+      service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.5' }),
+    ).resolves.toMatchObject({ kind: 'ok' });
+
+    // One order for every path that touches both locks (decision 0007): the
+    // throttle first, the user row afterwards. The reverse order is the deadlock
+    // with the own password change (S13, S14).
+    expect(order).toEqual(['throttle', 'row:user-1']);
+  });
+
+  it('stores no session when a password reset commits while the password is verified (S13)', async () => {
+    const { service, store, users } = harness();
+    const lockRow = users.lockById.bind(users);
+    // The reset commits before this login gets its row lock, exactly like the
+    // other transaction winning the race in PostgreSQL.
+    users.lockById = async (id) => {
+      await users.setPasswordHash({
+        id,
+        businessId: 'business-1',
+        passwordHash: `argon2id$${'clave nueva 456'}`,
+      });
+      return await lockRow(id);
+    };
+
+    await expect(
+      service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.5' }),
+    ).resolves.toEqual({ kind: 'invalid' });
+
+    expect(store.sessions).toHaveLength(0);
+    expect(store.audit.map((entry) => entry.event)).toEqual(['login_failed']);
+  });
+
+  it('stores no session when a deactivation commits while the password is verified (S13)', async () => {
+    const { service, store, users } = harness();
+    const lockRow = users.lockById.bind(users);
+    users.lockById = async (id) => {
+      await users.setActive({ id, businessId: 'business-1', isActive: false });
+      return await lockRow(id);
+    };
+
+    await expect(
+      service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.5' }),
+    ).resolves.toEqual({ kind: 'invalid' });
+
+    expect(store.sessions).toHaveLength(0);
+    expect(store.audit.map((entry) => entry.event)).toEqual(['login_failed']);
+  });
+
   it('writes the failed login audit and the session in the same unit, rolling both back (S7)', async () => {
     const { service, store, audit } = harness();
     audit.failNextAppend = new Error('la auditoría no responde');

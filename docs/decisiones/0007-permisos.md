@@ -93,6 +93,45 @@ restricción de tabla.
   transacción**: un gestor degradado o desactivado en paralelo no alcanza a completar la
   acción que ya no le corresponde (S19).
 
+## Un orden de bloqueo para el ingreso y la revocación (S13, S14, S19)
+
+El ingreso y el cambio de contraseña propia tocan los mismos dos recursos: los
+**candados de admisión** (los `pg_advisory_xact_lock` por usuario y por dirección que
+serializan el conteo de S3/S22) y las **filas de `identity_user`**. Para que dos
+peticiones no se esperen en ciclo, todo camino que toma los dos los toma en el mismo
+orden:
+
+1. Los candados de admisión del usuario y de la dirección, siempre en el mismo orden
+   entre ellos (nombres ordenados).
+2. Las filas de `identity_user` que la operación necesite, en `id` ascendente.
+
+Ningún camino sostiene una fila y después espera un candado de admisión; el orden
+inverso es el abrazo mortal entre un ingreso y un cambio de contraseña propia de la
+misma persona (un `500` con «deadlock detected»). Los caminos de gestión (restablecer
+contraseña, desactivar, reactivar, cambiar rol) no toman candados de admisión y solo
+bloquean filas en `id` ascendente, que es lo que ya exige S19. La verificación de
+argon2 del ingreso corre **antes** del bloqueo de la fila, así que nunca serializa dos
+usuarios distintos; el candado de admisión de un mismo usuario ya serializaba su
+propia ráfaga desde S3.
+
+## Ninguna sesión de un estado viejo (S13)
+
+Revocar en la misma transacción no alcanza si un ingreso leyó su estado antes y guarda
+la sesión después: la revocación no ve la fila todavía no confirmada. Por eso el
+ingreso **decide sobre la fila bloqueada**: verifica la contraseña con una lectura sin
+bloqueo y, justo antes de guardar la sesión, bloquea su propia fila y compara lo que
+verificó —hash, estado activo, rol y negocio— con lo que hay en la fila. Si algo cambió,
+responde el mismo `401` y el mismo registro de auditoría que una contraseña incorrecta.
+Si la fila sigue igual, la revocación concurrente espera ese bloqueo y revoca la sesión
+recién guardada en su propia transacción. En los dos órdenes de llegada, una vez que la
+revocación confirma no queda ninguna sesión de un estado anterior. El cambio de la
+contraseña propia vuelve a leer su fila bajo bloqueo antes de verificar la contraseña
+actual, para no aceptar una prueba de un hash que ya cambió.
+
+Un identificador de usuario que no es un `uuid` responde `404` del mismo modo que uno de
+otro negocio: la validación ocurre en la interfaz antes de cualquier consulta, porque la
+base rechazaría la conversión con un `500`.
+
 ## Consecuencias
 
 - Agregar una capacidad es editar `RolePermissions` y su tabla; agregar un endpoint es

@@ -104,6 +104,13 @@ export class PostgresUserRepository implements UserRepository, UserManagementRep
     return row === undefined ? undefined : toUser(row);
   }
 
+  async lockById(id: string): Promise<User | undefined> {
+    // Same statement as `lockByIds`, so the lock order and the row shape stay one
+    // implementation (S13, S19).
+    const [row] = await this.lockByIds([id]);
+    return row;
+  }
+
   async createUser(input: NewUser): Promise<User> {
     // The rule and its unique-index mapping live in `create` (S21): this port
     // exposes the same operation to the management use case, not a copy of it.

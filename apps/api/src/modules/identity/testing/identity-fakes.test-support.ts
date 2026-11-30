@@ -210,6 +210,11 @@ export class FakeUserRepository implements UserRepository, UserManagementReposit
     return Promise.resolve(this.store.users.find((user) => user.id === id));
   }
 
+  lockById(id: string): Promise<User | undefined> {
+    const user = this.store.users.find((candidate) => candidate.id === id);
+    return Promise.resolve(user);
+  }
+
   createUser(input: NewUser): Promise<User> {
     return this.create(input);
   }

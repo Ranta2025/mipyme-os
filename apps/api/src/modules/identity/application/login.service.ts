@@ -65,6 +65,15 @@ export interface LoginInput extends LoginRequest {
  * records the failure are one atomic step. Serialising the check also means the
  * argon2 work happens with the lock held: a burst verifies at most as many
  * passwords as the limit allows.
+ *
+ * The lock order is the one of decision 0007: the throttle locks of the username
+ * and the address first, the user row afterwards. The password is verified from
+ * an unlocked read, so argon2 never serialises different users, and the row is
+ * locked just before the session is stored, when every field the session depends
+ * on is compared with the one that was verified. A revoking action (reset,
+ * deactivation, role change) either commits before that lock and changes the
+ * answer to `invalid`, or waits for it and revokes the new session in its own
+ * unit: no session of older state survives it (S13).
  */
 export const LOGIN_SERVICE = Symbol('LoginService');
 
@@ -122,10 +131,33 @@ export class LoginService {
         return { kind: 'invalid' };
       }
 
+      // The row lock that makes the session safe (S13). It comes after the
+      // throttle locks, never before (decision 0007), and it is taken once the
+      // expensive verification is done, so it never serialises two users.
+      const locked = await this.deps.users.lockById(user.id);
+      if (
+        locked === undefined ||
+        !locked.isActive ||
+        locked.passwordHash !== user.passwordHash ||
+        locked.role !== user.role ||
+        locked.businessId !== business.id
+      ) {
+        // A revoking action committed while the password was verified: it was a
+        // session of state that no longer exists. It costs the same 401 and the
+        // same audit row as a wrong password (S3, S13).
+        await this.recordFailure({
+          businessId: user.businessId,
+          username,
+          address,
+          at: now,
+        });
+        return { kind: 'invalid' };
+      }
+
       const token = this.deps.tokens.create();
       await this.deps.sessions.create({
         businessId: business.id,
-        userId: user.id,
+        userId: locked.id,
         tokenHash: token.hash,
         createdAt: now,
         lastUsedAt: now,
@@ -133,7 +165,7 @@ export class LoginService {
       await this.deps.audit.append({
         businessId: business.id,
         event: 'login_succeeded',
-        actorUserId: user.id,
+        actorUserId: locked.id,
         username,
         address,
         occurredAt: now,
@@ -142,7 +174,7 @@ export class LoginService {
       return {
         kind: 'ok',
         session: {
-          user: toSessionUser(user),
+          user: toSessionUser(locked),
           business: { id: business.id, name: business.name },
         },
         token: token.value,

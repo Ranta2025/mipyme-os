@@ -191,6 +191,54 @@ describe('OwnPasswordService (S13, S14, S22)', () => {
     ).resolves.toEqual({ kind: 'throttled' });
   });
 
+  it('takes the throttle locks before locking its own row (S13, S14)', async () => {
+    const { service, users, throttleAttempts, identity } = harness();
+    const order: string[] = [];
+    const lockThrottle = throttleAttempts.lock.bind(throttleAttempts);
+    throttleAttempts.lock = async (key) => {
+      order.push('throttle');
+      await lockThrottle(key);
+    };
+    const lockRows = users.lockByIds.bind(users);
+    users.lockByIds = async (ids) => {
+      order.push(`row:${ids.join(',')}`);
+      return await lockRows(ids);
+    };
+
+    await expect(
+      service.change({
+        identity,
+        currentPassword: CURRENT,
+        newPassword: NEXT,
+        address: '10.0.0.5',
+      }),
+    ).resolves.toEqual({ kind: 'ok' });
+
+    // Same order as the login (decision 0007): holding the row and then waiting
+    // for the throttle lock is what deadlocks with a login of the same user.
+    expect(order).toEqual(['throttle', 'row:u-ana']);
+  });
+
+  it('answers 401 when the actor is deactivated while waiting for its row (S13)', async () => {
+    const { service, store, users, identity } = harness();
+    const lockRows = users.lockByIds.bind(users);
+    users.lockByIds = async (ids) => {
+      await users.setActive({ id: 'u-ana', businessId: BUSINESS, isActive: false });
+      return await lockRows(ids);
+    };
+
+    await expect(
+      service.change({
+        identity,
+        currentPassword: CURRENT,
+        newPassword: NEXT,
+        address: '10.0.0.5',
+      }),
+    ).rejects.toBeInstanceOf(UnauthenticatedError);
+
+    expect(store.users[0]?.passwordHash).toBe(`argon2id$${CURRENT}`);
+  });
+
   it('refuses an inactive or unknown session user before touching the password', async () => {
     const { service, store, identity } = harness({ isActive: false });
 

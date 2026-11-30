@@ -23,4 +23,12 @@ export interface UserRepository {
   create(input: NewUser): Promise<User>;
   findByUsername(normalizedUsername: string): Promise<User | undefined>;
   findById(id: string): Promise<User | undefined>;
+  /**
+   * Locks the row of `id` for the rest of the unit and returns it (S13).
+   *
+   * It is the re-check of the login: the password is verified without a lock so
+   * argon2 never serialises different users, and the row is locked afterwards to
+   * decide on state that no revoking action can change any more (decision 0007).
+   */
+  lockById(id: string): Promise<User | undefined>;
 }
