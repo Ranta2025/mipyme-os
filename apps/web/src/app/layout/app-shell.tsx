@@ -1,5 +1,5 @@
 import { Link, Outlet } from 'react-router';
-import type { JSX } from 'react';
+import type { JSX, ReactNode } from 'react';
 import { SessionMenu } from '../../features/identidad/ui/session-menu';
 import { ConnectivityIndicator } from '../../shared/offline/connectivity-indicator';
 import { useConnectivity } from '../../shared/offline/connectivity-provider';
@@ -8,10 +8,18 @@ import { AppMenuDrawer } from './app-menu-drawer';
 import { AppSidebar } from './app-sidebar';
 
 /**
+ * Page of a route rendered outside the guarded outlet, like the offline help
+ * of S26; omitted, the shell renders the matched child route as usual.
+ */
+export interface AppShellProps {
+  readonly children?: ReactNode;
+}
+
+/**
  * Responsive shell: sidebar on desktop, drawer on mobile, and a header that
  * always shows the connection status, the theme toggle and the signed-in user.
  */
-export function AppShell(): JSX.Element {
+export function AppShell({ children }: AppShellProps): JSX.Element {
   const { status } = useConnectivity();
 
   return (
@@ -56,7 +64,7 @@ export function AppShell(): JSX.Element {
           )}
 
           <main id="contenido" className="flex-1 px-4 py-6 sm:px-6 lg:px-8">
-            <Outlet />
+            {children ?? <Outlet />}
           </main>
         </div>
       </div>

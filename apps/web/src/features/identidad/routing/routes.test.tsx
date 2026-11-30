@@ -1,7 +1,11 @@
 import { IDENTITY_ERROR_CODES } from '@mipyme-os/contracts';
 import { act, fireEvent, screen } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
-import { SESSION_LOADING_MESSAGE, SESSION_UNREACHABLE_TITLE } from '../lib/copy';
+import {
+  OFFLINE_HELP_LINK_LABEL,
+  SESSION_LOADING_MESSAGE,
+  SESSION_UNREACHABLE_TITLE,
+} from '../lib/copy';
 import { IDENTITY_ROUTES } from '../lib/routes';
 import {
   ANONYMOUS_LOGIN_STATE,
@@ -64,6 +68,28 @@ describe('identity routes', () => {
 
     expect(screen.getByRole('heading', { level: 1 }).textContent).toBe(SESSION_UNREACHABLE_TITLE);
     expect(screen.getByRole('button', { name: 'Reintentar' })).toBeTruthy();
+  });
+
+  it('links the offline help from the unreachable notice', () => {
+    renderApp('/', { session: UNREACHABLE_STATE });
+
+    const link = screen.getByRole('link', { name: OFFLINE_HELP_LINK_LABEL });
+    expect(link.getAttribute('href')).toBe(IDENTITY_ROUTES.offline);
+  });
+
+  it('keeps the offline help reachable when the API is down at boot', () => {
+    renderApp(IDENTITY_ROUTES.offline, { session: UNREACHABLE_STATE });
+
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Sin conexión');
+    expect(screen.getByRole('button', { name: 'Comprobar de nuevo' })).toBeTruthy();
+    expect(screen.queryByRole('navigation', { name: 'Menú principal' })).toBeNull();
+  });
+
+  it('keeps the shell around the offline help of a signed-in user', () => {
+    renderApp(IDENTITY_ROUTES.offline, { session: SIGNED_IN_STATE });
+
+    expect(screen.getByRole('heading', { level: 1 }).textContent).toBe('Sin conexión');
+    expect(screen.getByRole('navigation', { name: 'Menú principal' })).toBeTruthy();
   });
 
   it('retries the session check from the unreachable notice', async () => {

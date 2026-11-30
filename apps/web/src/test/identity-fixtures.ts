@@ -52,6 +52,11 @@ export function unreachableFailure(): ApiResult<never> {
   return { ok: false, failure: { kind: 'unreachable' } };
 }
 
+/** An answer the panel cannot read: the request arrived, the body did not. */
+export function unexpectedFailure(): ApiResult<never> {
+  return { ok: false, failure: { kind: 'unexpected' } };
+}
+
 /** Identity client whose every call succeeds, with per-test overrides. */
 export function createIdentityStub(overrides: Partial<IdentityClient> = {}): IdentityClient {
   return {

@@ -1,11 +1,14 @@
 import type { JSX } from 'react';
+import { Link } from 'react-router';
 import { useSession } from '../../../shared/session/session-provider';
 import { Button } from '../../../shared/ui/button';
 import {
+  OFFLINE_HELP_LINK_LABEL,
   SESSION_LOADING_MESSAGE,
   SESSION_UNREACHABLE_BODY,
   SESSION_UNREACHABLE_TITLE,
 } from '../lib/copy';
+import { IDENTITY_ROUTES } from '../lib/routes';
 
 /** Shown instead of the routes while the boot session read is in flight. */
 export function SessionLoading(): JSX.Element {
@@ -39,6 +42,15 @@ export function SessionUnreachable(): JSX.Element {
         <Button className="mt-4" onClick={reload}>
           Reintentar
         </Button>
+        {/* The offline help needs no session, so it stays reachable from here (S26). */}
+        <p className="mt-4 text-sm">
+          <Link
+            to={IDENTITY_ROUTES.offline}
+            className="inline-flex min-h-touch items-center font-medium text-primary underline underline-offset-4"
+          >
+            {OFFLINE_HELP_LINK_LABEL}
+          </Link>
+        </p>
       </section>
     </main>
   );

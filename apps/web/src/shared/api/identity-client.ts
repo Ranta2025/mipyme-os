@@ -73,6 +73,21 @@ export interface IdentityClientOptions {
 
 const DEFAULT_TIMEOUT_MS = 5_000;
 
+/** Marker of a 2xx answer whose body is not JSON: distinct from a network failure. */
+const NOT_JSON = Symbol('not-json');
+
+/**
+ * Reads the body of a successful answer. A body that is not JSON says nothing
+ * about the connection, only that the answer cannot be used (S26).
+ */
+async function readJson(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch {
+    return NOT_JSON;
+  }
+}
+
 /**
  * Statuses only a gateway or proxy answers, never the API itself (S8):
  * no envelope of ours can come with them, so the panel reports an unreachable
@@ -170,6 +185,14 @@ function isFieldErrorArray(value: unknown): value is readonly FieldError[] {
   );
 }
 
+/**
+ * `true` only for a list whose every entry is a string: the diagnostic details
+ * of a foreign body never reach a screen as if they were messages (S26).
+ */
+function isDetailArray(value: unknown): value is readonly string[] {
+  return Array.isArray(value) && value.every((entry: unknown) => typeof entry === 'string');
+}
+
 async function toHttpFailure(response: Response): Promise<HttpFailure> {
   const fallback: HttpFailure = {
     kind: 'http',
@@ -188,7 +211,7 @@ async function toHttpFailure(response: Response): Promise<HttpFailure> {
       ...fallback,
       code: body.error.code,
       message: body.error.message,
-      details: body.error.details ?? [],
+      details: isDetailArray(body.error.details) ? body.error.details : [],
       ...(isFieldErrorArray(fieldErrors) && fieldErrors.length > 0 ? { fieldErrors } : {}),
     };
   } catch {
@@ -227,7 +250,12 @@ async function requestJson<T>(
       }
       return { ok: false, failure: await toHttpFailure(response) };
     }
-    const body: unknown = await response.json();
+    const body = await readJson(response);
+    if (body === NOT_JSON) {
+      // The API answered, so the connection is fine: no envelope our client
+      // understands came back, which is `unexpected`, never `unreachable` (S26).
+      return { ok: false, failure: { kind: 'unexpected' } };
+    }
     if (validate !== undefined && !validate(body)) {
       return { ok: false, failure: { kind: 'unexpected' } };
     }

@@ -11,6 +11,7 @@ import { LoginRoute } from '../features/identidad/routing/login-route';
 import { RequireSession } from '../features/identidad/routing/require-session';
 import { SetupRoute } from '../features/identidad/routing/setup-route';
 import { IDENTITY_ROUTES } from '../features/identidad/lib/routes';
+import { useSession } from '../shared/session/session-provider';
 import { InicioPage } from '../features/inicio/pages/inicio-page';
 import { InventarioPage } from '../features/inventario/pages/inventario-page';
 import { PersonalPage } from '../features/personal/pages/personal-page';
@@ -19,6 +20,31 @@ import { VenderPage } from '../features/vender/pages/vender-page';
 import { AppShell } from './layout/app-shell';
 import { NotFoundPage } from './pages/not-found-page';
 import { OfflinePage } from './pages/offline-page';
+
+/**
+ * Offline help of S26. It sits outside `RequireSession` so the visitor whose API
+ * is down at boot can still reach it, while a signed-in user keeps the shell
+ * around the same page.
+ */
+function OfflineRoute(): JSX.Element {
+  const { status } = useSession();
+
+  if (status === 'authenticated') {
+    return (
+      <AppShell>
+        <OfflinePage />
+      </AppShell>
+    );
+  }
+
+  return (
+    <main className="min-h-screen bg-background px-4 py-8 text-foreground">
+      <div className="mx-auto w-full max-w-2xl">
+        <OfflinePage />
+      </div>
+    </main>
+  );
+}
 
 /**
  * One route per navigation module, plus the two screens that exist without a
@@ -46,6 +72,8 @@ export function AppRoutes(): JSX.Element {
         }
       />
 
+      <Route path={IDENTITY_ROUTES.offline} element={<OfflineRoute />} />
+
       <Route element={<RequireSession />}>
         <Route element={<AppShell />}>
           <Route index element={<InicioPage />} />
@@ -58,7 +86,6 @@ export function AppRoutes(): JSX.Element {
           <Route path="contabilidad-fisco" element={<ContabilidadYFiscoPage />} />
           <Route path="reportes" element={<ReportesPage />} />
           <Route path="ajustes" element={<AjustesPage />} />
-          <Route path="sin-conexion" element={<OfflinePage />} />
           <Route path="*" element={<NotFoundPage />} />
         </Route>
       </Route>

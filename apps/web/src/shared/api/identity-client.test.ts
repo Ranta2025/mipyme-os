@@ -201,6 +201,47 @@ describe('identity client', () => {
     expect(result).toEqual({ ok: false, failure: { kind: 'unreachable' } });
   });
 
+  it('reports a 2xx answer that is not JSON as unexpected, not unreachable', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(() =>
+      Promise.resolve(
+        new Response('<html>Proxy</html>', {
+          status: 200,
+          headers: { 'content-type': 'text/html' },
+        }),
+      ),
+    );
+
+    const result = await createIdentityClient({ fetchImpl }).session();
+
+    // The API answered, so the panel must not blame the connection (S26).
+    expect(result).toEqual({ ok: false, failure: { kind: 'unexpected' } });
+  });
+
+  it('drops details that are not a list of strings', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(() =>
+      Promise.resolve(
+        jsonResponse(
+          {
+            error: {
+              code: 'BAD_REQUEST',
+              message: 'La solicitud tiene datos inválidos.',
+              details: ['campo válido', 2, null],
+            },
+          },
+          400,
+        ),
+      ),
+    );
+
+    const result = await createUserManagementClient({ fetchImpl }).deactivateUser('user-3');
+
+    expect(result.ok).toBe(false);
+    if (result.ok || result.failure.kind !== 'http') {
+      throw new Error('esperaba un fallo HTTP');
+    }
+    expect(result.failure.details).toEqual([]);
+  });
+
   it('keeps the field errors of a rejected payload paired with their field', async () => {
     const message = IDENTITY_VALIDATION_MESSAGES.passwordMinLength;
     const fetchImpl = vi.fn<typeof fetch>(() =>
