@@ -75,9 +75,9 @@ Found by the block 2 verify and native reviews (see Log). Same rule: the earlier
 - B3 (S1) pending: branches and audit screen.
 - B4 (S1) pending: backups and restore.
 - H1 (S25-S33) next: edges and block 2 follow-ups, before the online demo. Route: delegated to gentle-shell (user rule).
-  - T7 (S25, S27, S28, S29, S30, S33) API writer. Pending.
-  - T8 (S26, S31, S32) web writer, parallel with T7. Pending.
-  - T9 docs: decision 0007 and README, after T7 and T8, only if behaviour or lock order changed. Pending.
+  - T7 (S25, S27, S28, S29, S30, S33) API writer: 58e1061, 59225de, 65ec1e3, 5f0e5d6. Reopened: B1, B2 (S25).
+  - T8 (S26, S31, S32) web writer, parallel with T7: 07dc541, 7db3e5c. Reopened: B3 (S26).
+  - T9 docs: 36b8e62. Done.
 - H2 (S23, S24) pending: login load and database role. After H1, before publishing the demo.
 
 ## Log
@@ -118,3 +118,6 @@ Found by the block 2 verify and native reviews (see Log). Same rule: the earlier
 - Next: user decision on pushing; then F, hardening S23-S27, and the B3 specification.
 - 2026-11-30 (user): "si haz el push y continua". `feat/phase-1-identity` pushed to origin (b38def4..0a85a97) after checking the range for env files and secrets. CI: GitHub still lists no workflow and no run for the repository (Actions enabled; only claude and vercel check suites, queued); cause unverified. "continua" taken as the proposal just made: fix the follow-ups with the hardening work before the demo. Split by the parent into H1 (S25-S33: concrete fixes) and H2 (S23, S24: load and database role) so each fits one review round. S28-S33 written from the recorded findings. The review base for H1 is the commit that adds this line.
 - 2026-11-30: first H1 attempt ended partial with no code: the gentle-shell harness admits a writer only for an existing task id of the form `Spec: odd/tasks/<feature>.md, T<n>` (and an allowed-surfaces section holding only paths). The document named the round H1 without T ids (parent error). T7-T9 added; same agent, correction sent.
+- 2026-11-30: H1 second attempt done (58e1061..36b8e62): explorer, then the API and web writers launched in the same message; 7 commits of at most 595 authored lines, no AI attribution, nothing outside the surfaces, no container left. Parent rerun at 36b8e62: lint, typecheck, check:arch, `npm test` (8 contracts, 301 API, 160 web) pass.
+- 2026-11-30: independent verify of 5e735a1..36b8e62 (integration 79/79, build and `db:generate` clean; 380 logout and 95 login race trials with no 500, deadlock or surviving session; 728 forbidden id spellings refused; 26 of 26 mutations caught). S27-S33 met. Three blockers: origin check accepts another port of the same host on default ports (S5, regression from S25); the 401 of `/auth/session` has no `Cache-Control: no-store` (S25); at boot a 2xx non-JSON answer still shows as unreachable (S26).
+- 2026-11-30: verify advisories, later work: a password change answered by 500 HTML or an empty 524 shows a plain failure; login now rejects short names, spaces and `@` too, and those attempts are neither audited nor counted (S24 area); a stored username containing a dotted capital I can answer 400 when typed as listed; `engines` says 24.7 but some dev dependencies need 24.15 with engine-strict (not run); after switching panels a late notice does not name the user; leaving and returning to the page while a change is pending releases the lock (code reading); a timeout or lost connection while reading a 2xx body shows as unexpected.
