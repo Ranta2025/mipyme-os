@@ -1,7 +1,12 @@
+import { isDatabaseContention } from '../../../kernel/database-contention';
 import type { UnitOfWork } from '../../../kernel/unit-of-work';
 import type { AuditRepository } from './ports/audit.repository';
 import type { LoginAdmission, LoginAdmissionRepository } from './ports/login-admission.repository';
-import type { LoginAttemptKey, LoginThrottleRepository } from './ports/login-throttle.repository';
+import type {
+  LoginAttemptKey,
+  LoginFailureWindowState,
+  LoginThrottleRepository,
+} from './ports/login-throttle.repository';
 import type { SessionRevocationRepository } from './ports/session-revocation.repository';
 import type { UserManagementRepository } from './ports/user-management.repository';
 import type { AuthenticatedSession } from './session.service';
@@ -17,16 +22,18 @@ import type { User } from '../domain/user';
  *
  * The current password proves the session belongs to the person changing it. A
  * wrong one changes nothing and is counted in the same per-username and
- * per-address window as a failed login, under the same advisory locks: reserve,
+ * per-address window as a failed login, under the same throttle locks: reserve,
  * then verify — the lock, the count and the failure row are short units, so a
  * parallel burst cannot verify more passwords than the limit and no transaction
  * or pooled connection is held while argon2 runs (S23).
  *
  * The four steps:
  *
- * 1. **Reserve.** Its own row (unlocked) to learn the username, then the throttle
- *    locks, the count and an admission slot. A saturated window writes
- *    `attempt_throttled` and answers 429 without verifying anything (S24).
+ * 1. **Reserve.** Its own row (unlocked) to learn the username, then, when the
+ *    bucket is not already over the limit, the throttle locks *without waiting*,
+ *    the count and an admission slot. A saturated or exhausted window, and a
+ *    throttle another attempt already holds, write `attempt_throttled` and answer
+ *    429 without verifying anything (S23, S24).
  * 2. **Verify** the current password, and **hash** the new one, with no unit of
  *    work open.
  * 3. **Write.** One short unit locks the own row and compares the stored hash with
@@ -40,7 +47,8 @@ import type { User } from '../domain/user';
  * both the hash and the audit row are written in that same unit (S13, S16).
  * Nothing here writes, logs or returns the password (S6, S15). The lock order is
  * the one of decision 0007: the throttle locks of the username and the address
- * first, the own row afterwards, and never the reverse.
+ * first, the own row afterwards, and never the reverse. A database that is only
+ * busy is a refusal (S23); one that is down keeps its error path (S34).
  */
 export const OWN_PASSWORD_SERVICE = Symbol('OwnPasswordService');
 
@@ -83,23 +91,32 @@ export class OwnPasswordService {
   constructor(private readonly deps: OwnPasswordServiceDependencies) {}
 
   async change(input: ChangeOwnPasswordInput): Promise<OwnPasswordResult> {
-    const admission = await this.admit(input);
-    if (admission.kind === 'throttled') {
-      return { kind: 'throttled' };
-    }
-
     try {
-      const matches = await this.deps.passwordHasher.verify(
-        admission.actor.passwordHash,
-        input.currentPassword,
-      );
-      if (!matches) {
-        return await this.recordFailure(admission, input.address);
+      const admission = await this.admit(input);
+      if (admission.kind === 'throttled') {
+        return { kind: 'throttled' };
       }
-      const passwordHash = await this.deps.passwordHasher.hash(input.newPassword);
-      return await this.store(admission, input, passwordHash);
-    } finally {
-      admission.slot.release();
+
+      try {
+        const matches = await this.deps.passwordHasher.verify(
+          admission.actor.passwordHash,
+          input.currentPassword,
+        );
+        if (!matches) {
+          return await this.recordFailure(admission, input.address);
+        }
+        const passwordHash = await this.deps.passwordHasher.hash(input.newPassword);
+        return await this.store(admission, input, passwordHash);
+      } finally {
+        admission.slot.release();
+      }
+    } catch (error) {
+      // A burst that keeps the pool busy is a refusal, never a 500 (S23); a
+      // database that is down keeps its error path and the envelope of S34.
+      if (isDatabaseContention(error)) {
+        return { kind: 'throttled' };
+      }
+      throw error;
     }
   }
 
@@ -124,20 +141,31 @@ export class OwnPasswordService {
         username: normalizeUsername(actor.username),
         address: input.address,
       };
-      if (this.isSaturated(key)) {
+      // Refused from the memory of the process when the budget is taken or the
+      // window is exhausted: no lock, no count, no argon2 (S23).
+      if (this.mustRefuseFast(key, now)) {
         await this.recordThrottled(actor, key, now);
         return { kind: 'throttled' } as const;
       }
 
-      await this.deps.throttleAttempts.lock(key);
-      const failures = await this.deps.throttleAttempts.countFailures({
+      // Non-blocking (S23): a throttle another attempt holds is a refusal, so
+      // nothing waits while holding a connection.
+      if (!(await this.deps.throttleAttempts.tryLock(key))) {
+        await this.recordThrottled(actor, key, now);
+        return { kind: 'throttled' } as const;
+      }
+
+      const window = await this.deps.throttleAttempts.countFailures({
         ...key,
         since: throttleWindowStart(this.deps.throttle, now),
       });
-      const slot = isThrottled(this.deps.throttle, failures)
+      const slot = isThrottled(this.deps.throttle, window.failures)
         ? undefined
-        : this.deps.admissions.reserve(key, this.deps.throttle.maxFailures - failures);
+        : this.deps.admissions.reserve(key, this.deps.throttle.maxFailures - window.failures);
       if (slot === undefined) {
+        if (isThrottled(this.deps.throttle, window.failures)) {
+          this.rememberExhaustedWindow(key, window, now);
+        }
         await this.recordThrottled(actor, key, now);
         return { kind: 'throttled' } as const;
       }
@@ -146,8 +174,25 @@ export class OwnPasswordService {
     });
   }
 
-  private isSaturated(key: LoginAttemptKey): boolean {
-    return this.deps.admissions.inFlight(key) >= this.deps.throttle.maxFailures;
+  /** Whether this attempt can be refused without counting (S23). */
+  private mustRefuseFast(key: LoginAttemptKey, now: Date): boolean {
+    return (
+      this.deps.admissions.inFlight(key) >= this.deps.throttle.maxFailures ||
+      this.deps.admissions.isWindowExhausted(key, now)
+    );
+  }
+
+  /** Remembers until when the window of these buckets is exhausted (S23). */
+  private rememberExhaustedWindow(
+    key: LoginAttemptKey,
+    window: LoginFailureWindowState,
+    now: Date,
+  ): void {
+    const oldest = window.oldestFailureAt ?? now;
+    this.deps.admissions.markWindowExhausted(
+      key,
+      new Date(oldest.getTime() + this.deps.throttle.windowMs),
+    );
   }
 
   /**
@@ -205,27 +250,41 @@ export class OwnPasswordService {
     return await this.deps.unitOfWork.run(async () => {
       const now = this.deps.clock.now();
       const key: LoginAttemptKey = { username: admission.key.username, address };
+
+      // An outcome row, not a reservation: the count and the row are taken under
+      // the blocking lock, so no reservation can miss a failure (S3, S22). The wait
+      // is bounded by the admission slots, never by the size of a burst (S23).
       await this.deps.throttleAttempts.lock(key);
-      const failures = await this.deps.throttleAttempts.countFailures({
+      const window = await this.deps.throttleAttempts.countFailures({
         ...key,
         since: throttleWindowStart(this.deps.throttle, now),
       });
-      if (isThrottled(this.deps.throttle, failures)) {
+      if (isThrottled(this.deps.throttle, window.failures)) {
+        this.rememberExhaustedWindow(key, window, now);
         await this.recordThrottled(admission.actor, key, now);
         return { kind: 'throttled' } as const;
       }
 
-      // Committed on purpose: the failure feeds the throttle and the trail.
-      await this.deps.audit.append({
-        businessId: admission.actor.businessId,
-        event: 'password_change_failed',
-        actorUserId: admission.actor.id,
-        targetUserId: admission.actor.id,
-        username: key.username,
-        address: key.address,
-        occurredAt: now,
-      });
+      await this.appendFailure(admission.actor, key, now);
+      const failures = window.failures + 1;
+      if (failures >= this.deps.throttle.maxFailures) {
+        this.rememberExhaustedWindow(key, { failures, oldestFailureAt: window.oldestFailureAt }, now);
+      }
       return { kind: 'wrong' } as const;
+    });
+  }
+
+  /** The `password_change_failed` row of a wrong current password (S22). */
+  private async appendFailure(actor: User, key: LoginAttemptKey, at: Date): Promise<void> {
+    // Committed on purpose: the failure feeds the throttle and the trail.
+    await this.deps.audit.append({
+      businessId: actor.businessId,
+      event: 'password_change_failed',
+      actorUserId: actor.id,
+      targetUserId: actor.id,
+      username: key.username,
+      address: key.address,
+      occurredAt: at,
     });
   }
 

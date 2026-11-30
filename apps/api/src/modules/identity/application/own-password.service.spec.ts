@@ -88,6 +88,7 @@ function harness(options: { isActive?: boolean } = {}) {
     passwordHasher,
     identity,
     startSessions,
+    clock,
   };
 }
 
@@ -324,10 +325,10 @@ describe('OwnPasswordService (S13, S14, S22)', () => {
   it('takes the throttle locks before locking its own row (S13, S14)', async () => {
     const { service, users, throttleAttempts, identity } = harness();
     const order: string[] = [];
-    const lockThrottle = throttleAttempts.lock.bind(throttleAttempts);
-    throttleAttempts.lock = async (key) => {
+    const lockThrottle = throttleAttempts.tryLock.bind(throttleAttempts);
+    throttleAttempts.tryLock = async (key) => {
       order.push('throttle');
-      await lockThrottle(key);
+      return await lockThrottle(key);
     };
     const lockRows = users.lockByIds.bind(users);
     users.lockByIds = async (ids) => {
@@ -444,5 +445,146 @@ describe('OwnPasswordService (S13, S14, S22)', () => {
       }),
     ).rejects.toBeInstanceOf(UnauthenticatedError);
     expect(store.users[0]?.passwordHash).toBe(`argon2id$${CURRENT}`);
+  });
+});
+
+describe('OwnPasswordService under contention (S7, S22, S23, S24)', () => {
+  it('answers throttled without counting or verifying when another attempt holds the throttle', async () => {
+    const { service, throttleAttempts, store, passwordHasher, identity } = harness();
+    let counts = 0;
+    const count = throttleAttempts.countFailures.bind(throttleAttempts);
+    throttleAttempts.countFailures = async (query) => {
+      counts += 1;
+      return await count(query);
+    };
+    throttleAttempts.contended = true;
+
+    await expect(
+      service.change({
+        identity,
+        currentPassword: CURRENT,
+        newPassword: NEXT,
+        address: '10.0.0.5',
+      }),
+    ).resolves.toEqual({ kind: 'throttled' });
+
+    // S23: contention is a refusal, not a queue behind the attempt ahead.
+    expect(counts).toBe(0);
+    expect(passwordHasher.verified).toEqual([]);
+    expect(store.users[0]?.passwordHash).toBe(`argon2id$${CURRENT}`);
+    expect(store.audit.map((entry) => entry.event)).toEqual(['attempt_throttled']);
+  });
+
+  it('counts and audits the failed change even when the throttle is contended (S22)', async () => {
+    const { service, throttleAttempts, store, passwordHasher, identity } = harness();
+    const verify = passwordHasher.verify.bind(passwordHasher);
+    passwordHasher.verify = async (passwordHash, password) => {
+      const matches = await verify(passwordHash, password);
+      throttleAttempts.contended = true;
+      return matches;
+    };
+
+    // Same rule as the login: the row of a failure whose password was verified is
+    // counted under the throttle, never written behind its back (S3, S22).
+    await expect(
+      service.change({
+        identity,
+        currentPassword: 'otra clave',
+        newPassword: NEXT,
+        address: '10.0.0.5',
+      }),
+    ).resolves.toEqual({ kind: 'wrong' });
+
+    expect(store.audit.map((entry) => entry.event)).toEqual(['password_change_failed']);
+    expect(store.users[0]?.passwordHash).toBe(`argon2id$${CURRENT}`);
+    expect(throttleAttempts.claims).toHaveLength(1);
+    expect(throttleAttempts.locks).toHaveLength(2);
+  });
+
+  it('refuses the rest of a burst from memory once the window reaches the limit (S23)', async () => {
+    const { service, admissions, throttleAttempts, store, clock, identity } = harness();
+    for (let attempt = 0; attempt < THROTTLE.maxFailures; attempt += 1) {
+      await expect(
+        service.change({
+          identity,
+          currentPassword: 'otra clave',
+          newPassword: NEXT,
+          address: '10.0.0.5',
+        }),
+      ).resolves.toEqual({ kind: 'wrong' });
+    }
+
+    let counts = 0;
+    let locks = 0;
+    const count = throttleAttempts.countFailures.bind(throttleAttempts);
+    throttleAttempts.countFailures = async (query) => {
+      counts += 1;
+      return await count(query);
+    };
+    const lock = throttleAttempts.tryLock.bind(throttleAttempts);
+    throttleAttempts.tryLock = async (key) => {
+      locks += 1;
+      return await lock(key);
+    };
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await expect(
+        service.change({
+          identity,
+          currentPassword: CURRENT,
+          newPassword: NEXT,
+          address: '10.0.0.5',
+        }),
+      ).resolves.toEqual({ kind: 'throttled' });
+    }
+
+    expect({ counts, locks }).toEqual({ counts: 0, locks: 0 });
+    expect(admissions.exhaustedWindows.at(-1)?.until).toEqual(
+      new Date(NOW.getTime() + THROTTLE.windowMs),
+    );
+
+    // One instant after the window clears the change works again (S3, S14).
+    clock.advance(THROTTLE.windowMs + 1);
+    await expect(
+      service.change({
+        identity,
+        currentPassword: CURRENT,
+        newPassword: NEXT,
+        address: '10.0.0.5',
+      }),
+    ).resolves.toEqual({ kind: 'ok' });
+    expect(counts).toBe(1);
+    expect(store.users[0]?.passwordHash).toBe(`argon2id$${NEXT}`);
+  });
+
+  it('answers throttled instead of 500 when the pool cannot lend a connection (S23)', async () => {
+    const { service, unitOfWork, identity } = harness();
+    unitOfWork.run = async () => await Promise.reject(new Error('timeout exceeded when trying to connect'));
+
+    await expect(
+      service.change({
+        identity,
+        currentPassword: CURRENT,
+        newPassword: NEXT,
+        address: '10.0.0.5',
+      }),
+    ).resolves.toEqual({ kind: 'throttled' });
+  });
+
+  it('keeps the failure of a database that is down (S34)', async () => {
+    const { service, unitOfWork, identity } = harness();
+    unitOfWork.run = async () =>
+      await Promise.reject(
+        Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' }),
+      );
+
+    await expect(
+      service.change({
+        identity,
+        currentPassword: CURRENT,
+        newPassword: NEXT,
+        address: '10.0.0.5',
+      }),
+    ).rejects.toThrow('connect ECONNREFUSED');
   });
 });

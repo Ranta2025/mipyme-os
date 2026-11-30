@@ -27,6 +27,7 @@ import type {
 import type {
   LoginAttemptKey,
   LoginFailureWindow,
+  LoginFailureWindowState,
   LoginThrottleRepository,
 } from '../application/ports/login-throttle.repository';
 import type { NewSession, SessionRepository } from '../application/ports/session.repository';
@@ -403,26 +404,47 @@ export class FakeAuditRepository implements AuditRepository {
 /**
  * The throttle over the same fake rows the audit adapter reads. The real
  * serialisation (advisory locks in PostgreSQL) is proven by the integration
- * suite; here the fake only shows that the locks are taken before the count.
+ * suite; here the fake only shows that the locks are taken before the count, and
+ * that a throttle held by somebody else refuses the attempt instead of waiting
+ * (S23).
  */
 export class FakeLoginThrottleRepository implements LoginThrottleRepository {
+  /** Every claim, blocking or not: the order tests read this list. */
   readonly locks: LoginAttemptKey[] = [];
+  /** The claims of the reservation, which are the ones a test contends. */
+  readonly claims: LoginAttemptKey[] = [];
+  /** Set by a test: the throttle of every bucket is taken by another attempt. */
+  contended = false;
 
   constructor(private readonly store: FakeIdentityStore) {}
 
   lock(key: LoginAttemptKey): Promise<void> {
+    // The outcome row waits for the throttle: in the fake there is never anybody
+    // else inside it, so the wait is immediate.
     this.locks.push(key);
     return Promise.resolve();
   }
 
-  countFailures(query: LoginFailureWindow): Promise<number> {
-    const failures = this.store.audit.filter(
-      (entry) =>
-        (entry.event === 'login_failed' || entry.event === 'password_change_failed') &&
-        entry.occurredAt.getTime() >= query.since.getTime() &&
-        (entry.username === query.username || entry.address === query.address),
-    );
-    return Promise.resolve(failures.length);
+  tryLock(key: LoginAttemptKey): Promise<boolean> {
+    this.locks.push(key);
+    this.claims.push(key);
+    return Promise.resolve(!this.contended);
+  }
+
+  countFailures(query: LoginFailureWindow): Promise<LoginFailureWindowState> {
+    const failures = this.store.audit
+      .filter(
+        (entry) =>
+          (entry.event === 'login_failed' || entry.event === 'password_change_failed') &&
+          entry.occurredAt.getTime() >= query.since.getTime() &&
+          (entry.username === query.username || entry.address === query.address),
+      )
+      .map((entry) => entry.occurredAt.getTime())
+      .sort((left, right) => left - right);
+    return Promise.resolve({
+      failures: failures.length,
+      oldestFailureAt: failures.length === 0 ? null : new Date(failures[0] ?? 0),
+    });
   }
 }
 
@@ -434,7 +456,26 @@ export class FakeLoginThrottleRepository implements LoginThrottleRepository {
 export class FakeLoginAdmission implements LoginAdmissionRepository {
   readonly reservations: { readonly username: string; readonly address: string; readonly slots: number }[] =
     [];
+  /** Windows this process was told are exhausted, in the order it was told (S23). */
+  readonly exhaustedWindows: { readonly username: string; readonly address: string; readonly until: Date }[] =
+    [];
   private readonly inFlightByBucket = new Map<string, number>();
+  private readonly exhaustedUntilByBucket = new Map<string, number>();
+
+  markWindowExhausted(key: LoginAttemptKey, until: Date): void {
+    this.exhaustedWindows.push({ username: key.username, address: key.address, until });
+    for (const name of loginThrottleLockNames(key)) {
+      if ((this.exhaustedUntilByBucket.get(name) ?? 0) < until.getTime()) {
+        this.exhaustedUntilByBucket.set(name, until.getTime());
+      }
+    }
+  }
+
+  isWindowExhausted(key: LoginAttemptKey, now: Date): boolean {
+    return loginThrottleLockNames(key).some(
+      (name) => (this.exhaustedUntilByBucket.get(name) ?? 0) > now.getTime(),
+    );
+  }
 
   inFlight(key: LoginAttemptKey): number {
     return Math.max(
