@@ -106,6 +106,49 @@ describe('AllExceptionsFilter', () => {
     expect(JSON.stringify(lines[0]!.entry)).not.toContain('conexión rechazada');
   });
 
+  it('adds the safe database error code of a failed statement to the 500 log (S24)', () => {
+    const { filter, reply, host, lines } = setup();
+
+    // The drizzle adapter wraps the driver error, so the SQLSTATE lives in the
+    // cause and the SQL and its parameters live in the wrapper's message.
+    const driverError = Object.assign(new Error('duplicate key value violates unique constraint'), {
+      code: '23505',
+      detail: 'Key (token_hash)=(hash-secreto) already exists.',
+    });
+    const wrapped = new Error(
+      `Failed query: insert into "identity_session" ("token_hash") values ($1) params: hash-secreto`,
+      { cause: driverError },
+    );
+
+    filter.catch(wrapped, host);
+
+    expect(reply.status).toBe(500);
+    // The code is what an operator needs to tell a unique violation from a lost
+    // connection; the SQL, its parameters and the driver message stay out.
+    expect(lines[0]!.entry).toMatchObject({
+      code: 'INTERNAL_ERROR',
+      statusCode: 500,
+      errorClass: 'Error',
+      databaseErrorCode: '23505',
+    });
+    const serialized = JSON.stringify(lines[0]!.entry);
+    expect(serialized).not.toContain('hash-secreto');
+    expect(serialized).not.toContain('duplicate key');
+    expect(serialized).not.toContain('identity_session');
+  });
+
+  it('never reports a node system error code as a database error code (S24)', () => {
+    const { filter, host, lines } = setup();
+
+    filter.catch(
+      Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), { code: 'ECONNREFUSED' }),
+      host,
+    );
+
+    expect(lines[0]!.entry['databaseErrorCode']).toBeUndefined();
+    expect(JSON.stringify(lines[0]!.entry)).not.toContain('ECONNREFUSED');
+  });
+
   it('keeps the request id from the request context', () => {
     const { filter, reply, host } = setup();
 

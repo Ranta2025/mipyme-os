@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import type { DynamicModule, Type } from '@nestjs/common';
 import { IdentityModule } from './modules/identity';
 import type { AppConfig } from './platform/config/app.config';
+import type { PoolErrorReport } from './platform/database/postgres-connection';
 import { PlatformModule } from './platform/platform.module';
 
 /**
@@ -18,12 +19,17 @@ export interface AppModuleOptions {
    * The API itself never passes any.
    */
   readonly extraControllers?: readonly Type<unknown>[];
+  /**
+   * Where a database pool failure goes (S23, S34). The boot passes the JSON
+   * logger; the tests can pass their own sink or nothing at all.
+   */
+  readonly onPoolError?: (report: PoolErrorReport) => void;
 }
 
 export function createAppModule(options: AppModuleOptions): DynamicModule {
   return {
     module: AppModule,
-    imports: [PlatformModule.forRoot(options.config), IdentityModule],
+    imports: [PlatformModule.forRoot(options.config, options.onPoolError), IdentityModule],
     controllers: [...(options.extraControllers ?? [])],
   };
 }

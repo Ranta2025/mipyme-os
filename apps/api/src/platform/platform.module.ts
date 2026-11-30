@@ -2,6 +2,7 @@ import { Global, Module } from '@nestjs/common';
 import type { DynamicModule } from '@nestjs/common';
 import { APP_CONFIG, type AppConfig } from './config/app.config';
 import { DatabaseModule } from './database/database.module';
+import type { PoolErrorReport } from './database/postgres-connection';
 import { DatabaseProbe } from './health/database-probe.port';
 import { HealthCheckService } from './health/health-check.service';
 import { HealthController } from './health/health.controller';
@@ -20,10 +21,13 @@ import { PostgresTcpProbe } from './health/postgres-tcp.probe';
 @Global()
 @Module({})
 export class PlatformModule {
-  static forRoot(config: AppConfig): DynamicModule {
+  static forRoot(
+    config: AppConfig,
+    onPoolError?: (report: PoolErrorReport) => void,
+  ): DynamicModule {
     return {
       module: PlatformModule,
-      imports: [DatabaseModule.forRoot(config)],
+      imports: [DatabaseModule.forRoot(config, onPoolError)],
       controllers: [HealthController],
       providers: [
         { provide: APP_CONFIG, useValue: config },

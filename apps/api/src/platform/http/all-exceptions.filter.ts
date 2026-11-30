@@ -10,6 +10,8 @@ import {
   type ErrorDetail,
 } from './error-envelope';
 import { ApiErrorException } from './api-error.exception';
+import { postgresErrorCode } from '../database/postgres-errors';
+import { errorClassOf } from '../logging/error-class';
 import type { JsonLoggerService } from '../logging/json-logger.service';
 import { currentRequestId } from '../logging/request-context';
 import { REQUEST_ID_HEADER, resolveRequestId } from '../logging/request-logging.middleware';
@@ -27,6 +29,8 @@ interface DescribedException {
   readonly fieldErrors?: readonly FieldError[];
   /** Class of the thrown value, the only thing about it that is safe to log. */
   readonly errorClass: string;
+  /** SQLSTATE of the failure, when the database gave one (S24). */
+  readonly databaseErrorCode?: string;
 }
 
 /** The messages of a rejected payload, when the thrown exception carries them. */
@@ -41,7 +45,8 @@ function validationDetails(payload: string | object): readonly string[] | undefi
 }
 
 /**
- * Only the class of an exception is safe to log (S6).
+ * Only the class of an exception is safe to log, and the SQLSTATE of a failed
+ * statement (S6, S24).
  *
  * A framework or driver message can quote the request itself: Express's body
  * parser puts the malformed JSON — password included — inside its `SyntaxError`,
@@ -49,13 +54,18 @@ function validationDetails(payload: string | object): readonly string[] | undefi
  * or the session token hash of a failed statement travels in
  * `Failed query: … params: …`. The envelope code, the status and the request id
  * are what an operator needs to find the line; the class says what kind of
- * failure it was, and none of the three can carry a secret.
+ * failure it was, the SQLSTATE (`23505`, `55P03`, `57P01`) says what the
+ * database rejected, and none of them can carry a secret.
  */
-function errorClassOf(exception: unknown): string {
-  if (exception instanceof Error) {
-    return exception.constructor.name || exception.name || 'Error';
-  }
-  return exception === null ? 'null' : typeof exception;
+function safeFailureFields(exception: unknown): {
+  readonly errorClass: string;
+  readonly databaseErrorCode?: string;
+} {
+  const databaseErrorCode = postgresErrorCode(exception);
+  return {
+    errorClass: errorClassOf(exception),
+    ...(databaseErrorCode !== undefined ? { databaseErrorCode } : {}),
+  };
 }
 
 export function describeException(exception: unknown): DescribedException {
@@ -67,7 +77,7 @@ export function describeException(exception: unknown): DescribedException {
       detail: exception.detail,
       ...(exception.errorDetails !== undefined ? { details: exception.errorDetails } : {}),
       ...(exception.fieldErrors !== undefined ? { fieldErrors: exception.fieldErrors } : {}),
-      errorClass: errorClassOf(exception),
+      ...safeFailureFields(exception),
     };
   }
 
@@ -88,11 +98,11 @@ export function describeException(exception: unknown): DescribedException {
       status,
       detail: details !== undefined ? VALIDATION_ERROR : describeStatus(status),
       ...(details !== undefined ? { details } : {}),
-      errorClass: errorClassOf(exception),
+      ...safeFailureFields(exception),
     };
   }
 
-  return { status: 500, detail: internalError(), errorClass: errorClassOf(exception) };
+  return { status: 500, detail: internalError(), ...safeFailureFields(exception) };
 }
 
 /**
@@ -131,6 +141,9 @@ export class AllExceptionsFilter implements ExceptionFilter {
       statusCode: described.status,
       code: described.detail.code,
       errorClass: described.errorClass,
+      ...(described.databaseErrorCode !== undefined
+        ? { databaseErrorCode: described.databaseErrorCode }
+        : {}),
     });
 
     this.adapterHost.httpAdapter.reply(response, envelope, described.status);

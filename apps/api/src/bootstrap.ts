@@ -46,7 +46,16 @@ export async function createApplication(
   extraControllers: readonly Type<unknown>[] = [],
 ): Promise<ApplicationHandle> {
   const logger = new JsonLoggerService(config.logLevel);
-  const app = await NestFactory.create(createAppModule({ config, extraControllers }), { logger });
+  const app = await NestFactory.create(
+    createAppModule({
+      config,
+      extraControllers,
+      // A database pool failure is reported, never thrown: it must not crash the
+      // API (S23, S34). Safe fields only, see `describePoolError`.
+      onPoolError: (report) => logger.record('error', 'database.pool.error', { ...report }),
+    }),
+    { logger },
+  );
   configureApplication(app, logger);
   return { app, logger };
 }
