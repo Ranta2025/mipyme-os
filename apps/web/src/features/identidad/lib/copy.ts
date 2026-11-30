@@ -17,6 +17,12 @@ export const UNREACHABLE_MESSAGE =
 export const UNEXPECTED_MESSAGE = 'No se pudo completar la solicitud. Inténtalo de nuevo.';
 
 /**
+ * Title of the boot notice of an unusable answer (S26): the request arrived, so
+ * the panel never claims that the server is down and never blames the user.
+ */
+export const SESSION_UNEXPECTED_TITLE = 'El servidor respondió algo inesperado';
+
+/**
  * A password change that got no readable answer (S32): the connection was lost,
  * the request timed out, or the body could not be read. The API may have
  * applied it, so the screen never calls it a plain failure.

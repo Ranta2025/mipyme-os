@@ -27,6 +27,9 @@ export const ANONYMOUS_LOGIN_STATE: SessionState = { status: 'anonymous', setupR
 /** Boot state when the API does not answer at all. */
 export const UNREACHABLE_STATE: SessionState = { status: 'unreachable' };
 
+/** Boot state when the API answers a body the panel cannot use (S26). */
+export const UNEXPECTED_STATE: SessionState = { status: 'unexpected' };
+
 export function httpFailure(
   status: number,
   code: string,

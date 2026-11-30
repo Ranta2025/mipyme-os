@@ -31,10 +31,13 @@ import {
  * - `anonymous`: no valid session; `setupRequired` says which public screen wins.
  * - `authenticated`: the shell holds the `SessionResponse`.
  * - `unreachable`: the API did not answer, so no screen may claim a wrong password.
+ * - `unexpected`: the API answered a body the panel cannot use, so the
+ *   connection is fine and the unreachable copy must not be shown (S26).
  */
 export type SessionState =
   | { readonly status: 'loading' }
   | { readonly status: 'unreachable' }
+  | { readonly status: 'unexpected' }
   | { readonly status: 'anonymous'; readonly setupRequired: boolean }
   | { readonly status: 'authenticated'; readonly session: SessionResponse };
 
@@ -64,7 +67,7 @@ export interface SessionContextValue {
    * and never reads the session again.
    */
   readonly updateSessionUser: (update: SessionUserUpdate) => void;
-  /** Boots again: the retry of the unreachable notice. */
+  /** Boots again: the retry of the unreachable or unexpected notice. */
   readonly reload: () => void;
 }
 
@@ -88,16 +91,24 @@ export interface SessionProviderProps {
 async function bootSession(client: IdentityClient): Promise<SessionState> {
   const session = await client.session();
   if (session.ok) {
+    // The body arrived, so the connection is fine: a body that is not a session
+    // is an unusable answer, never an unreachable API (S26).
     return isSessionResponse(session.data)
       ? { status: 'authenticated', session: session.data }
-      : { status: 'unreachable' };
+      : { status: 'unexpected' };
+  }
+  if (session.failure.kind === 'unexpected') {
+    return { status: 'unexpected' };
   }
   if (!isUnauthenticated(session)) {
     return { status: 'unreachable' };
   }
   const status = await client.setupStatus();
   if (!status.ok) {
-    return { status: 'unreachable' };
+    // The same rule for the public setup status read (S26).
+    return status.failure.kind === 'unexpected'
+      ? { status: 'unexpected' }
+      : { status: 'unreachable' };
   }
   return { status: 'anonymous', setupRequired: status.data.setupRequired === true };
 }

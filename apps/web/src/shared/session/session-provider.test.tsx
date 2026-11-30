@@ -13,6 +13,7 @@ import {
   TEST_SESSION,
   createIdentityStub,
   httpFailure,
+  unexpectedFailure,
   unreachableFailure,
 } from '../../test/identity-fixtures';
 import type { ApiResult } from '../api/api-result';
@@ -145,7 +146,30 @@ describe('SessionProvider', () => {
       }),
     });
 
-    expect(await screen.findByText('estado:unreachable')).toBeTruthy();
+    // The body arrived, so the connection is fine: the answer is unusable, not
+    // an unreachable API (S26).
+    expect(await screen.findByText('estado:unexpected')).toBeTruthy();
+    expect(screen.getByText('usuario:ninguno')).toBeTruthy();
+  });
+
+  it('reports an unusable session answer as unexpected, not unreachable', async () => {
+    renderProvider({
+      client: createIdentityStub({ session: () => Promise.resolve(unexpectedFailure()) }),
+    });
+
+    expect(await screen.findByText('estado:unexpected')).toBeTruthy();
+    expect(screen.getByText('usuario:ninguno')).toBeTruthy();
+  });
+
+  it('reports an unusable setup status answer as unexpected, not unreachable', async () => {
+    renderProvider({
+      client: createIdentityStub({
+        session: () => Promise.resolve(httpFailure(401, IDENTITY_ERROR_CODES.unauthenticated)),
+        setupStatus: () => Promise.resolve(unexpectedFailure()),
+      }),
+    });
+
+    expect(await screen.findByText('estado:unexpected')).toBeTruthy();
     expect(screen.getByText('usuario:ninguno')).toBeTruthy();
   });
 

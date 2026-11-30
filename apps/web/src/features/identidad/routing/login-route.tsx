@@ -2,7 +2,7 @@ import type { JSX, ReactNode } from 'react';
 import { Navigate } from 'react-router';
 import { useSession } from '../../../shared/session/session-provider';
 import { HOME_ROUTE, IDENTITY_ROUTES } from '../lib/routes';
-import { SessionLoading, SessionUnreachable } from './session-gates';
+import { SessionLoading, SessionUnexpected, SessionUnreachable } from './session-gates';
 
 export interface LoginRouteProps {
   readonly children: ReactNode;
@@ -20,6 +20,9 @@ export function LoginRoute({ children }: LoginRouteProps): JSX.Element {
   }
   if (status === 'unreachable') {
     return <SessionUnreachable />;
+  }
+  if (status === 'unexpected') {
+    return <SessionUnexpected />;
   }
   if (status === 'authenticated') {
     return <Navigate to={HOME_ROUTE} replace />;
