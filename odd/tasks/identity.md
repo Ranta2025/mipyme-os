@@ -55,6 +55,15 @@ Open findings of the verifier and the native reviews. Not part of B2.
 - S26 web: a 2xx answer that is not JSON is reported as unexpected, not unreachable; the offline help stays reachable when the API is down at start; the shape of error `details` is checked.
 - S27 tests: the migration breakpoint test checks what its comment claims, and `applyMigrations` and the migrate CLI have behaviour tests.
 
+### Follow-ups of block 2 (F)
+Found by the block 2 verify and native reviews (see Log). Same rule: the earlier specs keep holding.
+- S28 (S12, S13, S14): a logout that races a revoking action on the same user (password reset, own-password change, deactivation, role change) causes no deadlock and no 500: logout answers as a normal logout, or as an already ended session, and no session survives. A deactivation during the user's own password change answers 401 like any ended session, never 500. Logout follows the lock order of decision 0007, or the decision is updated with why it is safe.
+- S29 (S12): the user routes accept a user id in any letter case. The id is normalized before any lookup or comparison, so the owner protection and the self-management refusal hold for every spelling.
+- S30 (S14): the new password of the own-password change is validated by the same shared password rule as user creation and manager reset, keeping its current Spanish messages next to the field.
+- S31 (S17): on the users screen a response applies only to the panel and action that sent it: it never closes, clears or marks another user's panel. While a change is pending no second change can be started. A new action clears the previous success and error notices. The reset-password panel names the user it affects. After the owner renames themselves, the name shown for the session updates without a reload.
+- S32 (S15, S17): when a password change (own or manager reset) gets no readable answer (connection lost, timeout, unreadable body), the screen does not call it a plain failure: it says in Spanish that the password may already have been changed and how to check (try signing in with the new one) before retrying.
+- S33 (S12, S13, S22) tests: the refusal order of the manage and assign checks; session resolve refusing a user of another business and applying a role changed after sign-in; a failed own-password change consuming the login budget against PostgreSQL; revoking all sessions with and without the excepted one; the in-memory user repository enforcing the single active owner like the database; the owner renaming themselves through the real PATCH route; the concurrency spec waiting only for sleeps of its own test schema.
+
 ## Tasks
 - B1 (S2-S9) delegated to gentle-shell, done: 091fa6f, 781b1a1, e2efcfb, 6ea7bd4, b5b459f; corrections 5225b69, 68aff92, 81bb9df, fe3bd44, 305b36a, 30fb61d. Verified; native review partial (see Log).
 - B2 (S1, S10-S22) delegated to gentle-shell (user rule). Implemented cbf8510..e0ae2aa; verify found 5 blockers, fixed in 558a5d0, 61319d9, 9e887b9; recheck passed. Native review approved on four slices (see Log). Closed 2026-11-30.
@@ -65,8 +74,8 @@ Open findings of the verifier and the native reviews. Not part of B2.
   - B2.5 done: 399cb07.
 - B3 (S1) pending: branches and audit screen.
 - B4 (S1) pending: backups and restore.
-- H (S23-S27) specified, pending: after B2 and before publishing the demo. It can run before B3.
-- F (S12, S13, S17) pending: verify follow-ups A1-A4 and the block 2 review warnings (see Log).
+- H1 (S25-S33) next: edges and block 2 follow-ups, before the online demo. Route: delegated to gentle-shell (user rule), API and web writers in parallel.
+- H2 (S23, S24) pending: login load and database role. After H1, before publishing the demo.
 
 ## Log
 - L1: "ya cuando termines de configurar todo, revisa lo de la fase 0 que todo este bien y si pasa todo sigue con la siguente"
@@ -104,3 +113,4 @@ Open findings of the verifier and the native reviews. Not part of B2.
 - 2026-11-30: non-blocking review warnings, later work (task F). Core: no direct tests for the refusal order in assertMayManageTarget/assertMayAssignRole, the business-mismatch and live-role branches of session resolve, the throttle counting password_change_failed, or revokeAllForUser; the user repository fake skips the new owner constraints. API: A2 confirmed by two lenses; the own-password body repeats the password rule instead of passwordValidationIssues. (The remark that the Postgres throttle count was not changed is outside its slice: it changed in 914dcd9.) Web: a late form response is applied to whichever panel is open then (it can close another user's panel); one shared pending flag lets two mutations overlap; a failed deactivate or reactivate keeps the earlier success notice; an unknown password-change outcome is shown as a plain failure. Corrections: the owner rename has no integration test of the real PATCH (parser accepts role owner and the service test covers it); the concurrency probe's PgSleep wait is not scoped to the test schema.
 - 2026-11-30: no new dependency and no new environment variable in block 2.
 - Next: user decision on pushing; then F, hardening S23-S27, and the B3 specification.
+- 2026-11-30 (user): "si haz el push y continua". `feat/phase-1-identity` pushed to origin (b38def4..0a85a97) after checking the range for env files and secrets. CI: GitHub still lists no workflow and no run for the repository (Actions enabled; only claude and vercel check suites, queued); cause unverified. "continua" taken as the proposal just made: fix the follow-ups with the hardening work before the demo. Split by the parent into H1 (S25-S33: concrete fixes) and H2 (S23, S24: load and database role) so each fits one review round. S28-S33 written from the recorded findings. The review base for H1 is the commit that adds this line.
