@@ -1,6 +1,5 @@
 import { randomBytes } from 'node:crypto';
 import { sql } from 'drizzle-orm';
-import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { PostgresUnitOfWork } from '../database/postgres-unit-of-work';
 import { applyMigrations, defaultMigrationsFolder } from '../database/apply-migrations';
@@ -133,15 +132,13 @@ export async function startIntegrationDatabase(): Promise<IntegrationDatabase> {
   );
   await pool.query(`insert into ${table} (id, balance) values (1, 100.00000000)`);
 
-  const database = drizzle(pool);
-
   return {
     schema,
     table,
     applicationRole,
     databaseUrl: withCredentials(scopedUrl, applicationRole, applicationPassword),
     ownerDatabaseUrl: scopedUrl,
-    unitOfWork: new PostgresUnitOfWork(database),
+    unitOfWork: new PostgresUnitOfWork(pool),
     query: async <Row extends pg.QueryResultRow = pg.QueryResultRow>(
       text: string,
       values: readonly unknown[] = [],

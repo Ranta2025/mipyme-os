@@ -1,5 +1,6 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import type { NodePgDatabase } from 'drizzle-orm/node-postgres';
+import { drizzle, type NodePgDatabase } from 'drizzle-orm/node-postgres';
+import type pg from 'pg';
 import {
   type AmbientUnitState,
   UnitOfWork,
@@ -33,6 +34,14 @@ import {
  * *before* the unit closed and kept afterwards cannot be intercepted here: it is
  * the driver's own object, and wrapping it would only cover the calls that go
  * through the wrapper. That path stays a caller error, documented in the port.
+ *
+ * This adapter, not drizzle, owns the pooled connection of a unit (S23, S34).
+ * `NodePgSession.transaction` runs `begin` **before** the `try` whose `finally`
+ * releases the client, so a connection that dies at exactly that moment is never
+ * given back: one lost slot per death, and after `max` of them the pool never
+ * serves another request until the API is restarted. Here the client is acquired
+ * first and released in one `finally` that covers `begin`, the body, the commit
+ * and the rollback.
  */
 export type PostgresDatabase = NodePgDatabase<Record<string, never>>;
 
@@ -57,7 +66,7 @@ interface PostgresAmbientUnit extends AmbientUnitState {
 export class PostgresUnitOfWork extends UnitOfWork {
   private readonly ambient = new AsyncLocalStorage<PostgresAmbientUnit>();
 
-  constructor(private readonly database: PostgresDatabase) {
+  constructor(private readonly pool: pg.Pool) {
     super();
   }
 
@@ -84,20 +93,31 @@ export class PostgresUnitOfWork extends UnitOfWork {
       }
     }
 
-    return this.database.transaction(async (transaction) => {
-      const unit: PostgresAmbientUnit = { transaction, closed: false };
-      try {
-        const value = await this.ambient.run(unit, work);
-        // Throwing here makes drizzle roll the transaction back, so a swallowed
-        // nested failure discards every write instead of committing a half unit.
-        throwIfUnitFailed(unit);
-        return value;
-      } finally {
-        // Closed before the driver commits or rolls back: nothing else may use
-        // this unit from now on, and the flag reaches the leftover contexts.
-        markUnitClosed(unit);
-      }
-    });
+    // The connection is ours from `connect()` to `release()`, so a `begin` that
+    // fails gives its slot back instead of leaking it (S23, S34).
+    const client = await this.pool.connect();
+    try {
+      // A drizzle handle over this one client: on a client (not the pool) its
+      // `transaction()` does not release anything, and `PostgresUnitOfWork` does.
+      return await drizzle(client).transaction(async (transaction) => {
+        const unit: PostgresAmbientUnit = { transaction, closed: false };
+        try {
+          const value = await this.ambient.run(unit, work);
+          // Throwing here makes drizzle roll the transaction back, so a swallowed
+          // nested failure discards every write instead of committing a half unit.
+          throwIfUnitFailed(unit);
+          return value;
+        } finally {
+          // Closed before the driver commits or rolls back: nothing else may use
+          // this unit from now on, and the flag reaches the leftover contexts.
+          markUnitClosed(unit);
+        }
+      });
+    } finally {
+      // A connection that died is removed by the pool on release, so a killed
+      // connection costs one failed unit and not one pool slot.
+      client.release();
+    }
   }
 
   /**

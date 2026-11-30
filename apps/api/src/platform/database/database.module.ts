@@ -33,7 +33,7 @@ export class DatabaseModule {
         },
         {
           provide: PostgresUnitOfWork,
-          useFactory: (connection: PostgresConnection) => new PostgresUnitOfWork(connection.database),
+          useFactory: (connection: PostgresConnection) => new PostgresUnitOfWork(connection.pool),
           inject: [PostgresConnection],
         },
         { provide: UnitOfWork, useExisting: PostgresUnitOfWork },
