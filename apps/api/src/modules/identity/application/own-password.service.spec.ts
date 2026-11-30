@@ -28,7 +28,9 @@ function harness(options: { isActive?: boolean } = {}) {
     fullName: 'Ana',
     username: 'Ana',
     passwordHash: `argon2id$${CURRENT}`,
-    role: 'owner',
+    // A cashier, not the owner: the database keeps the owner active (S11), so a
+    // deactivated owner is a state no request can produce.
+    role: 'cashier',
     isActive: options.isActive ?? true,
   });
 
@@ -54,7 +56,7 @@ function harness(options: { isActive?: boolean } = {}) {
     sessionId: 's-current',
     userId: 'u-ana',
     businessId: BUSINESS,
-    role: 'owner',
+    role: 'cashier',
   };
 
   function startSessions(): void {

@@ -5,13 +5,23 @@ import { uuidTargetId } from './target-user-id';
 
 /**
  * A target id arrives in the path, not in the body: it is only validated as a
- * user identifier, never as the business of the session (S12).
+ * user identifier, never as the business of the session (S12, S29).
  */
-describe('uuidTargetId (S12)', () => {
+describe('uuidTargetId (S12, S29)', () => {
   it('returns the id unchanged when it is a uuid', () => {
     const id = '6f2f0f74-4c1c-4a63-9c1d-2a4b8f0d7e11';
 
     expect(uuidTargetId(id)).toBe(id);
+  });
+
+  it('normalizes the letter case, so every spelling names the same uuid (S29)', () => {
+    // PostgreSQL compares uuid values by value, not by text: the id the panel
+    // sends in another case is the same user, and the owner protection and the
+    // self-management refusal have to see the same row for both (S11, S29).
+    const lower = '6f2f0f74-4c1c-4a63-9c1d-2a4b8f0d7e11';
+
+    expect(uuidTargetId(lower.toUpperCase())).toBe(lower);
+    expect(uuidTargetId('6F2F0F74-4c1c-4a63-9C1D-2a4b8f0d7e11')).toBe(lower);
   });
 
   it.each([

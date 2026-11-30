@@ -28,7 +28,9 @@ function harness(options: { limit?: number } = {}) {
     fullName: 'Ana Pérez',
     username: 'Ana',
     passwordHash: `argon2id$${PASSWORD}`,
-    role: 'owner',
+    // A cashier, not the owner: the database keeps the owner active (S11), so
+    // "an inactive user cannot sign in" can only be a non-owner (S3).
+    role: 'cashier',
     isActive: true,
   });
 
@@ -80,7 +82,7 @@ describe('LoginService (S3)', () => {
 
     expect(unitOfWork.runs).toBe(1);
     expect(result.session).toEqual({
-      user: { id: 'user-1', fullName: 'Ana Pérez', username: 'Ana', role: 'owner' },
+      user: { id: 'user-1', fullName: 'Ana Pérez', username: 'Ana', role: 'cashier' },
       business: { id: 'business-1', name: 'Bodega La Esquina' },
     });
     expect(store.sessions).toHaveLength(1);

@@ -1,6 +1,7 @@
 import {
   IDENTITY_ERROR_MESSAGES,
   IDENTITY_PATHS,
+  identityUserPath,
   type ApiErrorEnvelope,
   type SessionResponse,
   type UserListResponse,
@@ -225,6 +226,90 @@ describe('users over HTTP (S10, S12, S20)', () => {
 
     const list = await request('GET', IDENTITY_PATHS.users, { cookie: adminCookie });
     expect(list.status).toBe(200);
+  });
+});
+
+describe('the owner renames itself (S11, S33)', () => {
+  it('accepts the real PATCH of the owner on its own row and updates the session name', async () => {
+    const owner = await setup();
+    const before = await request('GET', IDENTITY_PATHS.session, { cookie: owner });
+    const ownerId = (before.body as SessionResponse).user.id;
+
+    const renamed = await request('PATCH', identityUserPath(ownerId), {
+      cookie: owner,
+      body: { fullName: 'Ana Renombrada', role: 'owner' },
+    });
+
+    expect(renamed.status).toBe(200);
+    expect((renamed.body as UserResponse).user).toMatchObject({
+      id: ownerId,
+      fullName: 'Ana Renombrada',
+      role: 'owner',
+    });
+    // The session read takes the name from the row, so the shell shows the new one
+    // (S11, S33).
+    const after = await request('GET', IDENTITY_PATHS.session, { cookie: owner });
+    expect((after.body as SessionResponse).user.fullName).toBe('Ana Renombrada');
+
+    const audit = await target?.query<{
+      event: string;
+      actor_user_id: string;
+      target_user_id: string;
+    }>(
+      `select event, actor_user_id, target_user_id from identity_audit_log
+        where event like 'user_%' order by occurred_at`,
+    );
+    expect(audit?.rows).toEqual([
+      { event: 'user_name_changed', actor_user_id: ownerId, target_user_id: ownerId },
+    ]);
+  });
+});
+
+describe('the letter case of the target id (S29)', () => {
+  it('normalizes the id and keeps the owner and self-management protections', async () => {
+    const owner = await setup();
+    const cashier = await createCashier(owner);
+    const ownerId = (
+      (await request('GET', IDENTITY_PATHS.session, { cookie: owner })).body as SessionResponse
+    ).user.id;
+    const upper = (value: string): string => value.toUpperCase();
+
+    // The owner renaming itself through an uppercase id is still the owner.
+    const renamed = await request('PATCH', identityUserPath(upper(ownerId)), {
+      cookie: owner,
+      body: { fullName: 'Ana en mayúsculas', role: 'owner' },
+    });
+    expect(renamed.status).toBe(200);
+    expect((renamed.body as UserResponse).user.fullName).toBe('Ana en mayúsculas');
+
+    // ... and deactivating itself is still the self-management refusal, not a 404.
+    const self = await request('POST', identityUserPath(upper(ownerId), 'deactivate'), {
+      cookie: owner,
+    });
+    expect(self.status).toBe(403);
+    expect(errorOf(self).message).toBe(IDENTITY_ERROR_MESSAGES.selfManagement);
+
+    // The owner protection holds for every spelling: an admin that names the owner
+    // in uppercase gets the owner refusal, not a 404 and not a change.
+    const admin = await request('POST', IDENTITY_PATHS.users, {
+      cookie: owner,
+      body: { fullName: 'Beto', username: 'beto', role: 'admin', password: CASHIER_PASSWORD },
+    });
+    expect(admin.status).toBe(201);
+    const adminCookie = cookieOf(await loginAs('beto', CASHIER_PASSWORD));
+    const onOwner = await request('PATCH', identityUserPath(upper(ownerId)), {
+      cookie: adminCookie,
+      body: { fullName: 'Otra', role: 'cashier' },
+    });
+    expect(onOwner.status).toBe(403);
+    expect(errorOf(onOwner).message).toBe(IDENTITY_ERROR_MESSAGES.ownerImmutable);
+
+    // A normal target works in uppercase too: the lookup found the row.
+    const off = await request('POST', identityUserPath(upper(cashier.user.id), 'deactivate'), {
+      cookie: owner,
+    });
+    expect(off.status).toBe(200);
+    expect((off.body as UserResponse).user.isActive).toBe(false);
   });
 });
 

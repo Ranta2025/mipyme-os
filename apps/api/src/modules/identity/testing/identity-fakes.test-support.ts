@@ -178,6 +178,30 @@ export class FakeBusinessRepository implements BusinessRepository {
   }
 }
 
+/**
+ * The two owner rules the database enforces with an index and a check (S11).
+ *
+ * A fake that accepted a second owner, or an inactive one, would let a use case
+ * test pass on a state the real server refuses — the whole reason S33 asks for
+ * them here. The error carries the constraint name, like the driver does.
+ */
+function assertOwnerConstraints(users: readonly User[]): void {
+  const owners = new Map<string, number>();
+  for (const user of users) {
+    if (user.role !== 'owner') {
+      continue;
+    }
+    if (!user.isActive) {
+      throw new Error('identity_user_owner_active_check: el propietario debe estar activo');
+    }
+    const total = (owners.get(user.businessId) ?? 0) + 1;
+    if (total > 1) {
+      throw new Error('identity_user_single_owner_unique: un solo propietario por empresa');
+    }
+    owners.set(user.businessId, total);
+  }
+}
+
 export class FakeUserRepository implements UserRepository, UserManagementRepository {
   constructor(private readonly store: FakeIdentityStore) {}
 
@@ -195,7 +219,12 @@ export class FakeUserRepository implements UserRepository, UserManagementReposit
       role: input.role,
       isActive: input.isActive,
     };
-    this.store.users.push(user);
+    try {
+      assertOwnerConstraints([...this.store.users, user]);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    this.store.users = [...this.store.users, user];
     return Promise.resolve(user);
   }
 
@@ -244,25 +273,37 @@ export class FakeUserRepository implements UserRepository, UserManagementReposit
 
   updateNameAndRole(input: UserNameAndRoleChange): Promise<User | undefined> {
     let updated: User | undefined;
-    this.store.users = this.store.users.map((user) => {
+    const next = this.store.users.map((user) => {
       if (user.id !== input.id || user.businessId !== input.businessId) {
         return user;
       }
       updated = { ...user, fullName: input.fullName, role: input.role };
       return updated;
     });
+    try {
+      assertOwnerConstraints(next);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    this.store.users = next;
     return Promise.resolve(updated);
   }
 
   setActive(input: UserActiveChange): Promise<User | undefined> {
     let updated: User | undefined;
-    this.store.users = this.store.users.map((user) => {
+    const next = this.store.users.map((user) => {
       if (user.id !== input.id || user.businessId !== input.businessId) {
         return user;
       }
       updated = { ...user, isActive: input.isActive };
       return updated;
     });
+    try {
+      assertOwnerConstraints(next);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    this.store.users = next;
     return Promise.resolve(updated);
   }
 
