@@ -24,13 +24,19 @@ import { toUserSummary } from '../domain/user';
 import { normalizeUsername } from '../domain/username';
 
 /**
- * User management (S10, S11, S19-S21).
+ * User management (S10, S11, S19-S21, S23).
  *
  * Every operation is one unit of work: the actor is read again from the database
  * inside that unit — with its role and active state, never from the session — and
  * both the actor and the target row are locked in id order. A manager deactivated
  * or demoted by a concurrent request therefore cannot complete a change with the
  * old permissions, and two managers editing each other cannot deadlock (S19).
+ *
+ * The two operations that hash a password (create and reset) refuse first in a
+ * read-only unit and hash **outside** every unit: argon2 never runs with a
+ * transaction open and rows locked (S23). The unit that stores the hash locks the
+ * actor and the target again and repeats the same checks, so the pre-check only
+ * saves work; S19 still holds because the decision is taken under the locks.
  *
  * The audit rows are appended in the same unit as the change they describe, and
  * the sessions of the target are revoked there too (S13, S16). Nothing here
@@ -79,14 +85,26 @@ export class UserManagementService {
 
   /** `POST /users`: create with the initial password the manager typed (S10, S15). */
   async create(identity: AuthenticatedSession, input: CreateUserInput): Promise<UserSummary> {
+    // The permission check first, in a read-only unit, so a refused request never
+    // spends argon2 on a password it will not store (S10, S23).
+    await this.deps.unitOfWork.run(async () => {
+      const actor = await this.deps.users.findInBusiness(identity.userId, identity.businessId);
+      if (actor === undefined || !actor.isActive) {
+        throw new UnauthenticatedError();
+      }
+      assertMayAssignRole(actor.role, input.role);
+    });
+
+    // Outside every unit: no transaction and no row lock is held while hashing.
+    const passwordHash = await this.deps.passwordHasher.hash(input.password);
+
     return await this.deps.unitOfWork.run(async () => {
       const now = this.deps.clock.now();
+      // The decision itself is taken under the actor's row lock, so a demotion or
+      // a deactivation that committed while this request hashed is respected (S19).
       const actor = await this.requireActor(identity);
       assertMayAssignRole(actor.role, input.role);
 
-      // The hash happens after the permission check, so a refused request never
-      // spends argon2 on a password it will not store.
-      const passwordHash = await this.deps.passwordHasher.hash(input.password);
       const username = normalizeUsername(input.username);
       const created = await this.deps.users.createUser({
         businessId: actor.businessId,
@@ -196,18 +214,24 @@ export class UserManagementService {
     targetId: string,
     password: string,
   ): Promise<void> {
+    // Refuse first, without locks and without hashing: a request that is not
+    // allowed must not spend argon2 (S11, S21, S23).
+    await this.deps.unitOfWork.run(async () => {
+      const { actor, target } = await this.readActorAndTarget(identity, targetId);
+      this.assertMayResetPassword(actor, target);
+    });
+
+    // Outside every unit, so the actor and target locks of the unit below are not
+    // held while argon2 runs (S23).
+    const passwordHash = await this.deps.passwordHasher.hash(password);
+
     await this.deps.unitOfWork.run(async () => {
       const now = this.deps.clock.now();
+      // The same refusal order again, now under the row locks (decision 0007):
+      // the pre-check saved work, this one is the decision (S19, S21).
       const { actor, target } = await this.lockActorAndTarget(identity, targetId);
-      if (target.id === actor.id) {
-        throw new OwnPasswordViaManagerError();
-      }
-      if (target.role === 'owner') {
-        throw new OwnerImmutableError();
-      }
-      assertMayManageTarget(actor, target);
+      this.assertMayResetPassword(actor, target);
 
-      const passwordHash = await this.deps.passwordHasher.hash(password);
       await this.deps.users.setPasswordHash({
         id: target.id,
         businessId: actor.businessId,
@@ -224,6 +248,37 @@ export class UserManagementService {
         occurredAt: now,
       });
     });
+  }
+
+  /**
+   * The refusal order of a manager reset, in one place because it is applied
+   * twice: first without locks (cheap), then under the locks (authoritative).
+   */
+  private assertMayResetPassword(actor: User, target: User): void {
+    if (target.id === actor.id) {
+      throw new OwnPasswordViaManagerError();
+    }
+    if (target.role === 'owner') {
+      throw new OwnerImmutableError();
+    }
+    assertMayManageTarget(actor, target);
+  }
+
+  /** Actor and target of the session business, read without locking (S12, S23). */
+  private async readActorAndTarget(
+    identity: AuthenticatedSession,
+    targetId: string,
+  ): Promise<{ readonly actor: User; readonly target: User }> {
+    const actor = await this.deps.users.findInBusiness(identity.userId, identity.businessId);
+    if (actor === undefined || !actor.isActive || actor.businessId !== identity.businessId) {
+      throw new UnauthenticatedError();
+    }
+    const target = await this.deps.users.findInBusiness(targetId, identity.businessId);
+    if (target === undefined || target.businessId !== actor.businessId) {
+      // A user of another business is indistinguishable from a missing one (S12).
+      throw new UserNotFoundError();
+    }
+    return { actor, target };
   }
 
   private async setActive(

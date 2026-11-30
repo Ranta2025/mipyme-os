@@ -230,6 +230,41 @@ describe('UserManagementService: create (S10, S11, S15, S16, S21)', () => {
     ).rejects.toBeInstanceOf(RoleNotAssignableError);
   });
 
+  it('hashes the initial password with no unit of work open (S23)', async () => {
+    const { service, unitOfWork, passwordHasher, identityOf: identity } = harness();
+    const openDuringHash: number[] = [];
+    const hash = passwordHasher.hash.bind(passwordHasher);
+    passwordHasher.hash = async (password, options) => {
+      openDuringHash.push(unitOfWork.open);
+      return await hash(password, options);
+    };
+
+    await service.create(identity(OWNER), {
+      fullName: 'Cajera',
+      username: 'cajera',
+      role: 'cashier',
+      password: 'frase segura 123',
+    });
+
+    // The permission check and the insert are one unit; argon2 is not inside it.
+    expect(openDuringHash).toEqual([0]);
+    expect(unitOfWork.open).toBe(0);
+  });
+
+  it('refuses a create without spending a hash (S10, S23)', async () => {
+    const { service, passwordHasher, identityOf: identity } = harness();
+
+    await expect(
+      service.create(identity(ADMIN), {
+        fullName: 'Otro admin',
+        username: 'otro-admin',
+        role: 'admin',
+        password: 'frase segura 123',
+      }),
+    ).rejects.toBeInstanceOf(ForbiddenError);
+    expect(passwordHasher.hashed).toEqual([]);
+  });
+
   it('answers a taken username with 409 and writes nothing, ignoring case (S21)', async () => {
     const { service, store, identityOf: identity } = harness();
     const before = store.users.length;
@@ -446,6 +481,35 @@ describe('UserManagementService: reset password (S10, S11, S13, S15, S16, S21)',
     await expect(
       service.resetPassword(identity(ADMIN), ADMIN.id, 'clave nueva 123'),
     ).rejects.toBeInstanceOf(OwnPasswordViaManagerError);
+  });
+
+  it('hashes the reset password with no unit of work open (S23)', async () => {
+    const { service, unitOfWork, passwordHasher, identityOf: identity } = harness();
+    const openDuringHash: number[] = [];
+    const hash = passwordHasher.hash.bind(passwordHasher);
+    passwordHasher.hash = async (password, options) => {
+      openDuringHash.push(unitOfWork.open);
+      return await hash(password, options);
+    };
+
+    await service.resetPassword(identity(OWNER), CASHIER.id, 'clave nueva 123');
+
+    // The actor and target rows are locked only by the unit that stores the hash
+    // and revokes the sessions; argon2 runs before it (S23).
+    expect(openDuringHash).toEqual([0]);
+    expect(unitOfWork.open).toBe(0);
+  });
+
+  it('refuses a reset without spending a hash (S11, S21, S23)', async () => {
+    const { service, passwordHasher, identityOf: identity } = harness();
+
+    await expect(
+      service.resetPassword(identity(ADMIN), OWNER.id, 'clave nueva 123'),
+    ).rejects.toBeInstanceOf(OwnerImmutableError);
+    await expect(
+      service.resetPassword(identity(ADMIN), ADMIN.id, 'clave nueva 123'),
+    ).rejects.toBeInstanceOf(OwnPasswordViaManagerError);
+    expect(passwordHasher.hashed).toEqual([]);
   });
 
   it('refuses an admin resetting the owner or another admin (S11)', async () => {

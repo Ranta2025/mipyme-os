@@ -3,6 +3,7 @@ import {
   FakeAuditRepository,
   FakeClock,
   FakeIdentityStore,
+  FakeLoginAdmission,
   FakeLoginThrottleRepository,
   FakePasswordHasher,
   FakeSessionRepository,
@@ -39,6 +40,7 @@ function harness(options: { isActive?: boolean } = {}) {
   const sessions = new FakeSessionRepository(store);
   const audit = new FakeAuditRepository(store);
   const throttleAttempts = new FakeLoginThrottleRepository(store);
+  const admissions = new FakeLoginAdmission();
   const passwordHasher = new FakePasswordHasher();
   const clock = new FakeClock(NOW);
   const service = new OwnPasswordService({
@@ -47,6 +49,7 @@ function harness(options: { isActive?: boolean } = {}) {
     sessions,
     audit,
     throttleAttempts,
+    admissions,
     passwordHasher,
     clock,
     throttle: THROTTLE,
@@ -81,6 +84,8 @@ function harness(options: { isActive?: boolean } = {}) {
     sessions,
     audit,
     throttleAttempts,
+    admissions,
+    passwordHasher,
     identity,
     startSessions,
   };
@@ -193,6 +198,129 @@ describe('OwnPasswordService (S13, S14, S22)', () => {
     ).resolves.toEqual({ kind: 'throttled' });
   });
 
+  it('verifies the current password and hashes the new one with no unit of work open (S23)', async () => {
+    const { service, unitOfWork, passwordHasher, identity } = harness();
+    const openDuringVerify: number[] = [];
+    const openDuringHash: number[] = [];
+    const verify = passwordHasher.verify.bind(passwordHasher);
+    const hash = passwordHasher.hash.bind(passwordHasher);
+    passwordHasher.verify = async (passwordHash, password) => {
+      openDuringVerify.push(unitOfWork.open);
+      return await verify(passwordHash, password);
+    };
+    passwordHasher.hash = async (password, options) => {
+      openDuringHash.push(unitOfWork.open);
+      return await hash(password, options);
+    };
+
+    await expect(
+      service.change({
+        identity,
+        currentPassword: CURRENT,
+        newPassword: NEXT,
+        address: '10.0.0.5',
+      }),
+    ).resolves.toEqual({ kind: 'ok' });
+
+    // Both argon2 calls happen with no transaction and no row lock held (S23).
+    expect(openDuringVerify).toEqual([0]);
+    expect(openDuringHash).toEqual([0]);
+    expect(unitOfWork.open).toBe(0);
+  });
+
+  it('stores one attempt_throttled row per throttled attempt, with no verification (S24)', async () => {
+    const { service, store, passwordHasher, identity } = harness();
+    for (let attempt = 0; attempt < THROTTLE.maxFailures; attempt += 1) {
+      await expect(
+        service.change({
+          identity,
+          currentPassword: 'otra clave',
+          newPassword: NEXT,
+          address: '10.0.0.5',
+        }),
+      ).resolves.toEqual({ kind: 'wrong' });
+    }
+    const verifications = passwordHasher.verified.length;
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      await expect(
+        service.change({
+          identity,
+          currentPassword: CURRENT,
+          newPassword: NEXT,
+          address: '10.0.0.5',
+        }),
+      ).resolves.toEqual({ kind: 'throttled' });
+    }
+
+    const throttled = store.audit.filter((entry) => entry.event === 'attempt_throttled');
+    expect(throttled).toHaveLength(2);
+    for (const entry of throttled) {
+      expect(entry).toMatchObject({
+        businessId: BUSINESS,
+        actorUserId: 'u-ana',
+        targetUserId: 'u-ana',
+        username: 'ana',
+        address: '10.0.0.5',
+        occurredAt: NOW,
+      });
+    }
+    expect(passwordHasher.verified).toHaveLength(verifications);
+  });
+
+  it('does not count attempt_throttled rows toward the limit (S24)', async () => {
+    const { service, store, identity } = harness();
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      store.audit.push({
+        businessId: BUSINESS,
+        event: 'attempt_throttled',
+        actorUserId: 'u-ana',
+        targetUserId: 'u-ana',
+        username: 'ana',
+        address: '10.0.0.5',
+        occurredAt: NOW,
+      });
+    }
+
+    await expect(
+      service.change({
+        identity,
+        currentPassword: 'otra clave',
+        newPassword: NEXT,
+        address: '10.0.0.5',
+      }),
+    ).resolves.toEqual({ kind: 'wrong' });
+  });
+
+  it('answers 401 when the stored hash changed while the password was verified (S13)', async () => {
+    const { service, users, store, identity } = harness();
+    const lockRows = users.lockByIds.bind(users);
+    // A manager reset commits before this change gets its row lock: the proof the
+    // change verified is of a hash that is not the stored one any more.
+    users.lockByIds = async (ids) => {
+      await users.setPasswordHash({
+        id: 'u-ana',
+        businessId: BUSINESS,
+        passwordHash: `argon2id$${'clave del gestor 789'}`,
+      });
+      return await lockRows(ids);
+    };
+
+    await expect(
+      service.change({
+        identity,
+        currentPassword: CURRENT,
+        newPassword: NEXT,
+        address: '10.0.0.5',
+      }),
+    ).rejects.toBeInstanceOf(UnauthenticatedError);
+
+    // Nothing of the change survived: the row still holds the hash the reset
+    // committed and no audit row of a change describes it.
+    expect(store.users[0]?.passwordHash).toBe(`argon2id$${CURRENT}`);
+    expect(store.audit.filter((entry) => entry.event === 'own_password_changed')).toHaveLength(0);
+  });
+
   it('takes the throttle locks before locking its own row (S13, S14)', async () => {
     const { service, users, throttleAttempts, identity } = harness();
     const order: string[] = [];
@@ -219,6 +347,69 @@ describe('OwnPasswordService (S13, S14, S22)', () => {
     // Same order as the login (decision 0007): holding the row and then waiting
     // for the throttle lock is what deadlocks with a login of the same user.
     expect(order).toEqual(['throttle', 'row:u-ana']);
+  });
+
+  it('reserves an admission slot before verifying and releases it afterwards (S23)', async () => {
+    const { service, admissions, passwordHasher, identity } = harness();
+    const key = { username: 'ana', address: '10.0.0.5' };
+    const reservedDuringVerify: number[] = [];
+    const verify = passwordHasher.verify.bind(passwordHasher);
+    passwordHasher.verify = async (passwordHash, password) => {
+      reservedDuringVerify.push(admissions.inFlight(key));
+      return await verify(passwordHash, password);
+    };
+
+    await expect(
+      service.change({
+        identity,
+        currentPassword: CURRENT,
+        newPassword: NEXT,
+        address: '10.0.0.5',
+      }),
+    ).resolves.toEqual({ kind: 'ok' });
+
+    expect(reservedDuringVerify).toEqual([1]);
+    expect(admissions.reservations).toEqual([{ username: 'ana', address: '10.0.0.5', slots: 3 }]);
+    expect(admissions.inFlight(key)).toBe(0);
+  });
+
+  it('answers 429 to a burst that already fills the budget, without a database lock (S23)', async () => {
+    const { service, admissions, throttleAttempts, store, passwordHasher, identity } = harness();
+    const key = { username: 'ana', address: '10.0.0.5' };
+    for (let attempt = 0; attempt < THROTTLE.maxFailures; attempt += 1) {
+      admissions.reserve(key, THROTTLE.maxFailures);
+    }
+
+    await expect(
+      service.change({
+        identity,
+        currentPassword: CURRENT,
+        newPassword: NEXT,
+        address: '10.0.0.5',
+      }),
+    ).resolves.toEqual({ kind: 'throttled' });
+
+    expect(throttleAttempts.locks).toEqual([]);
+    expect(passwordHasher.verified).toEqual([]);
+    expect(store.users[0]?.passwordHash).toBe(`argon2id$${CURRENT}`);
+    expect(store.audit.map((entry) => entry.event)).toEqual(['attempt_throttled']);
+  });
+
+  it('releases the admission slot when the change fails (S23)', async () => {
+    const { service, admissions, audit, identity } = harness();
+    const key = { username: 'ana', address: '10.0.0.5' };
+    audit.failNextAppend = new Error('la auditoría no responde');
+
+    await expect(
+      service.change({
+        identity,
+        currentPassword: CURRENT,
+        newPassword: NEXT,
+        address: '10.0.0.5',
+      }),
+    ).rejects.toThrow('la auditoría no responde');
+
+    expect(admissions.inFlight(key)).toBe(0);
   });
 
   it('answers 401 when the actor is deactivated while waiting for its row (S13)', async () => {
