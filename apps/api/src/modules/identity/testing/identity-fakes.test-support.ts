@@ -21,6 +21,10 @@ import type { Session } from '../domain/session';
 import type { AuditRepository } from '../application/ports/audit.repository';
 import type { BusinessRepository, NewBusiness } from '../application/ports/business.repository';
 import type {
+  LoginAdmission,
+  LoginAdmissionRepository,
+} from '../application/ports/login-admission.repository';
+import type {
   LoginAttemptKey,
   LoginFailureWindow,
   LoginThrottleRepository,
@@ -39,6 +43,7 @@ import type {
   UserPasswordHashChange,
 } from '../application/ports/user-management.repository';
 import { UsernameAlreadyTakenError } from '../domain/identity-errors';
+import { loginThrottleLockNames } from '../domain/login-throttle';
 import { normalizeUsername } from '../domain/username';
 
 export interface IdentitySnapshot {
@@ -77,6 +82,13 @@ export class FakeUnitOfWork extends UnitOfWork {
   runs = 0;
   commits = 0;
   rollbacks = 0;
+  /**
+   * Units open right now. A test asserts it is 0 while a password is hashed or
+   * verified (S23): the real adapter holds a transaction and a pooled connection
+   * for as long as its `run()` is pending, so counting them here is what proves
+   * the expensive work happens outside.
+   */
+  open = 0;
 
   constructor(private readonly store: FakeIdentityStore) {
     super();
@@ -84,6 +96,7 @@ export class FakeUnitOfWork extends UnitOfWork {
 
   async run<T>(work: () => Promise<T>): Promise<T> {
     this.runs += 1;
+    this.open += 1;
     const snapshot = this.store.snapshot();
     try {
       const value = await work();
@@ -93,6 +106,8 @@ export class FakeUnitOfWork extends UnitOfWork {
       this.rollbacks += 1;
       this.store.restore(snapshot);
       throw error;
+    } finally {
+      this.open -= 1;
     }
   }
 }
@@ -408,6 +423,55 @@ export class FakeLoginThrottleRepository implements LoginThrottleRepository {
         (entry.username === query.username || entry.address === query.address),
     );
     return Promise.resolve(failures.length);
+  }
+}
+
+/**
+ * The admission slots of the process, over the same bucket names the real
+ * adapter uses (S23). The real one is `InMemoryLoginAdmission`; this fake exposes
+ * what the use cases did with it, and lets a test occupy a bucket on purpose.
+ */
+export class FakeLoginAdmission implements LoginAdmissionRepository {
+  readonly reservations: { readonly username: string; readonly address: string; readonly slots: number }[] =
+    [];
+  private readonly inFlightByBucket = new Map<string, number>();
+
+  inFlight(key: LoginAttemptKey): number {
+    return Math.max(
+      0,
+      ...loginThrottleLockNames(key).map((name) => this.inFlightByBucket.get(name) ?? 0),
+    );
+  }
+
+  reserve(key: LoginAttemptKey, slots: number): LoginAdmission | undefined {
+    this.reservations.push({ username: key.username, address: key.address, slots });
+    if (slots <= 0) {
+      return undefined;
+    }
+    const buckets = loginThrottleLockNames(key);
+    if (buckets.some((name) => (this.inFlightByBucket.get(name) ?? 0) >= slots)) {
+      return undefined;
+    }
+    for (const name of buckets) {
+      this.inFlightByBucket.set(name, (this.inFlightByBucket.get(name) ?? 0) + 1);
+    }
+    let released = false;
+    return {
+      release: (): void => {
+        if (released) {
+          return;
+        }
+        released = true;
+        for (const name of buckets) {
+          const remaining = (this.inFlightByBucket.get(name) ?? 1) - 1;
+          if (remaining <= 0) {
+            this.inFlightByBucket.delete(name);
+          } else {
+            this.inFlightByBucket.set(name, remaining);
+          }
+        }
+      },
+    };
   }
 }
 

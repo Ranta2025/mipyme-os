@@ -4,6 +4,7 @@ import {
   FakeBusinessRepository,
   FakeClock,
   FakeIdentityStore,
+  FakeLoginAdmission,
   FakeLoginThrottleRepository,
   FakePasswordHasher,
   FakeSessionRepository,
@@ -39,6 +40,7 @@ function harness(options: { limit?: number } = {}) {
   const users = new FakeUserRepository(store);
   const audit = new FakeAuditRepository(store);
   const throttleAttempts = new FakeLoginThrottleRepository(store);
+  const admissions = new FakeLoginAdmission();
   const passwordHasher = new FakePasswordHasher();
   const sessionRepository = new FakeSessionRepository(store);
   const service = new LoginService({
@@ -48,6 +50,7 @@ function harness(options: { limit?: number } = {}) {
     sessions: sessionRepository,
     audit,
     throttleAttempts,
+    admissions,
     passwordHasher,
     tokens: new FakeSessionTokenProvider(),
     clock,
@@ -55,7 +58,17 @@ function harness(options: { limit?: number } = {}) {
     throttle: { ...THROTTLE, maxFailures: options.limit ?? THROTTLE.maxFailures },
   });
 
-  return { service, store, unitOfWork, audit, passwordHasher, users, clock, throttleAttempts };
+  return {
+    service,
+    store,
+    unitOfWork,
+    audit,
+    passwordHasher,
+    users,
+    clock,
+    throttleAttempts,
+    admissions,
+  };
 }
 
 async function fail(service: LoginService, times: number, username = 'ana'): Promise<void> {
@@ -80,7 +93,10 @@ describe('LoginService (S3)', () => {
       return;
     }
 
-    expect(unitOfWork.runs).toBe(1);
+    // At least one committed unit stores the session and its audit row; the
+    // expensive work happens in units of its own (S23).
+    expect(unitOfWork.commits).toBeGreaterThanOrEqual(1);
+    expect(unitOfWork.open).toBe(0);
     expect(result.session).toEqual({
       user: { id: 'user-1', fullName: 'Ana Pérez', username: 'Ana', role: 'cashier' },
       business: { id: 'business-1', name: 'Bodega La Esquina' },
@@ -155,7 +171,32 @@ describe('LoginService (S3)', () => {
 
     await service.login({ username: ' Nadie ', password: PASSWORD, address: '10.0.0.5' });
 
-    expect(throttleAttempts.locks).toEqual([{ username: 'nadie', address: '10.0.0.5' }]);
+    // Every unit that decides an attempt takes them, with the normalized name
+    // (the admission, and the outcome row of a failure).
+    expect(throttleAttempts.locks.length).toBeGreaterThanOrEqual(1);
+    expect(new Set(throttleAttempts.locks.map((key) => `${key.username}|${key.address}`))).toEqual(
+      new Set(['nadie|10.0.0.5']),
+    );
+  });
+
+  it('counts under the throttle locks in every unit that decides an attempt (S3)', async () => {
+    const { service, throttleAttempts } = harness();
+    const order: string[] = [];
+    const lock = throttleAttempts.lock.bind(throttleAttempts);
+    const count = throttleAttempts.countFailures.bind(throttleAttempts);
+    throttleAttempts.lock = async (key) => {
+      order.push('lock');
+      await lock(key);
+    };
+    throttleAttempts.countFailures = async (query) => {
+      order.push('count');
+      return await count(query);
+    };
+
+    await service.login({ username: 'ana', password: 'otra clave', address: '10.0.0.5' });
+
+    // Reserve, then record: both read the count with the locks taken.
+    expect(order).toEqual(['lock', 'count', 'lock', 'count']);
   });
 
   it('audits the failure with the normalized username and no business when the user is unknown', async () => {
@@ -184,7 +225,95 @@ describe('LoginService (S3)', () => {
 
     expect(result).toEqual({ kind: 'throttled' });
     expect(store.sessions).toHaveLength(0);
-    expect(store.audit).toHaveLength(THROTTLE.maxFailures);
+    expect(store.audit.filter((entry) => entry.event === 'login_failed')).toHaveLength(
+      THROTTLE.maxFailures,
+    );
+  });
+
+  it('verifies the password with no unit of work open (S23)', async () => {
+    const { service, unitOfWork, passwordHasher } = harness();
+    const openDuringVerify: number[] = [];
+    const verify = passwordHasher.verify.bind(passwordHasher);
+    passwordHasher.verify = async (passwordHash, password) => {
+      openDuringVerify.push(unitOfWork.open);
+      return await verify(passwordHash, password);
+    };
+
+    await service.login({ username: 'ana', password: 'otra clave', address: '10.0.0.5' });
+    await service.login({ username: 'nadie', password: 'otra clave', address: '10.0.0.6' });
+    await service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.7' });
+
+    // A transaction held across argon2 keeps a pooled connection and its locks
+    // for ~100 ms per attempt (S23).
+    expect(openDuringVerify).toEqual([0, 0, 0]);
+    expect(unitOfWork.open).toBe(0);
+  });
+
+  it('stores one attempt_throttled row per throttled attempt, with no verification (S24)', async () => {
+    const { service, store, clock, passwordHasher } = harness();
+    await fail(service, THROTTLE.maxFailures);
+    const verifications = passwordHasher.verified.length;
+
+    for (let attempt = 0; attempt < 3; attempt += 1) {
+      await expect(
+        service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.5' }),
+      ).resolves.toEqual({ kind: 'throttled' });
+    }
+
+    const throttled = store.audit.filter((entry) => entry.event === 'attempt_throttled');
+    expect(throttled).toHaveLength(3);
+    for (const entry of throttled) {
+      expect(entry).toMatchObject({
+        businessId: 'business-1',
+        actorUserId: null,
+        username: 'ana',
+        address: '10.0.0.5',
+        occurredAt: NOW,
+      });
+    }
+    // A refused attempt is answered quickly: no argon2 work at all (S23).
+    expect(passwordHasher.verified).toHaveLength(verifications);
+    // Never counted toward the limit it just reached (S24): once the failures
+    // leave the window the way in is open again.
+    clock.advance(THROTTLE.windowMs + 1);
+    await expect(
+      service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.5' }),
+    ).resolves.toMatchObject({ kind: 'ok' });
+  });
+
+  it('stores a throttled attempt of an unknown username without a business (S24)', async () => {
+    const { service, store } = harness();
+    await fail(service, THROTTLE.maxFailures, 'nadie');
+
+    await expect(
+      service.login({ username: ' Nadie ', password: PASSWORD, address: '10.0.0.5' }),
+    ).resolves.toEqual({ kind: 'throttled' });
+
+    expect(store.audit.at(-1)).toMatchObject({
+      event: 'attempt_throttled',
+      businessId: null,
+      actorUserId: null,
+      username: 'nadie',
+      address: '10.0.0.5',
+    });
+  });
+
+  it('does not count attempt_throttled rows toward the limit (S24)', async () => {
+    const { service, store } = harness();
+    for (let attempt = 0; attempt < 10; attempt += 1) {
+      store.audit.push({
+        businessId: 'business-1',
+        event: 'attempt_throttled',
+        actorUserId: null,
+        username: 'ana',
+        address: '10.0.0.5',
+        occurredAt: NOW,
+      });
+    }
+
+    await expect(
+      service.login({ username: 'ana', password: 'otra clave', address: '10.0.0.5' }),
+    ).resolves.toEqual({ kind: 'invalid' });
   });
 
   it('throttles repeated failures from one address across different usernames', async () => {
@@ -211,6 +340,60 @@ describe('LoginService (S3)', () => {
       service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.5' }),
     ).resolves.toMatchObject({ kind: 'ok' });
     expect(store.sessions).toHaveLength(1);
+  });
+
+  it('reserves an admission slot before verifying and releases it afterwards (S23)', async () => {
+    const { service, admissions, passwordHasher } = harness();
+    const key = { username: 'ana', address: '10.0.0.5' };
+    const reservedDuringVerify: number[] = [];
+    const verify = passwordHasher.verify.bind(passwordHasher);
+    passwordHasher.verify = async (passwordHash, password) => {
+      reservedDuringVerify.push(admissions.inFlight(key));
+      return await verify(passwordHash, password);
+    };
+
+    await expect(
+      service.login({ username: 'Ana', password: PASSWORD, address: '10.0.0.5' }),
+    ).resolves.toMatchObject({ kind: 'ok' });
+
+    // The slot covers the whole verification and the budget is what the window
+    // leaves; it is free again once the attempt finished.
+    expect(reservedDuringVerify).toEqual([1]);
+    expect(admissions.reservations).toEqual([{ username: 'ana', address: '10.0.0.5', slots: 3 }]);
+    expect(admissions.inFlight(key)).toBe(0);
+  });
+
+  it('answers 429 to a burst that already fills the budget, without a database lock (S23)', async () => {
+    const { service, admissions, throttleAttempts, store, passwordHasher } = harness();
+    const key = { username: 'ana', address: '10.0.0.5' };
+    for (let attempt = 0; attempt < THROTTLE.maxFailures; attempt += 1) {
+      admissions.reserve(key, THROTTLE.maxFailures);
+    }
+
+    await expect(
+      service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.5' }),
+    ).resolves.toEqual({ kind: 'throttled' });
+
+    // No waiting for the advisory locks and no argon2: the answer is quick and
+    // the connection stays free for the rest of the install (S23).
+    expect(throttleAttempts.locks).toEqual([]);
+    expect(passwordHasher.verified).toEqual([]);
+    expect(store.sessions).toHaveLength(0);
+    expect(store.audit.map((entry) => entry.event)).toEqual(['attempt_throttled']);
+    expect(store.audit[0]).toMatchObject({ businessId: 'business-1', username: 'ana' });
+  });
+
+  it('releases the admission slot when the attempt fails (S23)', async () => {
+    const { service, admissions, audit } = harness();
+    const key = { username: 'ana', address: '10.0.0.5' };
+    audit.failNextAppend = new Error('la auditoría no responde');
+
+    await expect(
+      service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.5' }),
+    ).rejects.toThrow('la auditoría no responde');
+
+    // A leaked slot would lock the username out of its own budget.
+    expect(admissions.inFlight(key)).toBe(0);
   });
 
   it('takes the throttle locks before locking the user row (S13)', async () => {

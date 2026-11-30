@@ -5,22 +5,24 @@ import type {
   LoginThrottleRepository,
 } from '../application/ports/login-throttle.repository';
 import type { PostgresUnitOfWork } from '../../../platform/database/postgres-unit-of-work';
+import { loginThrottleLockNames } from '../domain/login-throttle';
 import { identityAuditLog as auditTable } from './identity.schema';
 
 /**
- * Drizzle adapter of the login throttle (S3, S7).
+ * Drizzle adapter of the login throttle (S3, S7, S24).
  *
  * The count reads the `login_failed` and `password_change_failed` rows of the
  * audit trail, so the throttle and the audit screen can never disagree and no
  * extra state has to be written or pruned. A wrong current password spends the
  * same per-username and per-address budget as a failed login (S22), so both
- * events are counted. The rows are what make the check safe: two parallel
- * attempts would both read "no failures yet" and both verify a password, so each
- * attempt first takes the throttle locks of its username and its address.
- * Advisory locks are held by the transaction that takes them, they are released
- * when it commits, and both the count and the new failure row happen inside that
- * same transaction — the second attempt of a burst therefore sees the first one's
- * row (reserve-then-verify).
+ * events are counted; `attempt_throttled` is deliberately absent from the list,
+ * because a refused attempt must never extend the limit it just reached (S24).
+ *
+ * Advisory locks are held by the transaction that takes them and released when it
+ * commits. Since S23 they are taken only by the short units that decide an
+ * attempt (admission and the outcome row), never around argon2: the lock and the
+ * count are one atomic step, and the expensive verification happens after it,
+ * with no transaction open (reserve, then verify).
  */
 export class PostgresLoginThrottleRepository implements LoginThrottleRepository {
   constructor(private readonly unitOfWork: PostgresUnitOfWork) {}
@@ -29,7 +31,7 @@ export class PostgresLoginThrottleRepository implements LoginThrottleRepository 
     // One lock per key, always in the same order: a pair of attempts that share
     // one key each (same address, different usernames) can block each other but
     // never in a cycle.
-    for (const name of throttleLockNames(key)) {
+    for (const name of loginThrottleLockNames(key)) {
       await this.unitOfWork
         .currentTransaction()
         .execute(sql`select pg_advisory_xact_lock(hashtextextended(${name}, 0))`);
@@ -50,12 +52,4 @@ export class PostgresLoginThrottleRepository implements LoginThrottleRepository 
       );
     return rows[0]?.total ?? 0;
   }
-}
-
-/** Stable lock names of an attempt, sorted so every caller takes them in order. */
-export function throttleLockNames(key: LoginAttemptKey): readonly string[] {
-  return [
-    `identity_login:username:${key.username}`,
-    `identity_login:address:${key.address}`,
-  ].sort();
 }
