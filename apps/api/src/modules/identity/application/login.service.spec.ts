@@ -182,8 +182,13 @@ describe('LoginService (S3)', () => {
   it('counts under the throttle locks in every unit that decides an attempt (S3)', async () => {
     const { service, throttleAttempts } = harness();
     const order: string[] = [];
+    const claim = throttleAttempts.tryLock.bind(throttleAttempts);
     const lock = throttleAttempts.lock.bind(throttleAttempts);
     const count = throttleAttempts.countFailures.bind(throttleAttempts);
+    throttleAttempts.tryLock = async (key) => {
+      order.push('lock');
+      return await claim(key);
+    };
     throttleAttempts.lock = async (key) => {
       order.push('lock');
       await lock(key);
@@ -195,7 +200,8 @@ describe('LoginService (S3)', () => {
 
     await service.login({ username: 'ana', password: 'otra clave', address: '10.0.0.5' });
 
-    // Reserve, then record: both read the count with the locks taken.
+    // Reserve, then record: the reservation claims the throttle without waiting,
+    // the outcome row waits for it, and both count inside it.
     expect(order).toEqual(['lock', 'count', 'lock', 'count']);
   });
 
@@ -399,10 +405,10 @@ describe('LoginService (S3)', () => {
   it('takes the throttle locks before locking the user row (S13)', async () => {
     const { service, users, throttleAttempts } = harness();
     const order: string[] = [];
-    const lockThrottle = throttleAttempts.lock.bind(throttleAttempts);
-    throttleAttempts.lock = async (key) => {
+    const lockThrottle = throttleAttempts.tryLock.bind(throttleAttempts);
+    throttleAttempts.tryLock = async (key) => {
       order.push('throttle');
-      await lockThrottle(key);
+      return await lockThrottle(key);
     };
     const lockRow = users.lockById.bind(users);
     users.lockById = async (id) => {
@@ -468,5 +474,174 @@ describe('LoginService (S3)', () => {
 
     expect(store.sessions).toHaveLength(0);
     expect(store.audit).toHaveLength(0);
+  });
+});
+
+describe('LoginService when the database is the bottleneck (S23, S34)', () => {  /**
+   * What `pg-pool` throws when a burst keeps every connection of the process
+   * busy for the whole checkout timeout: it is the pool refusing to lend a
+   * connection, not the server being down (S23).
+   */
+  function poolCheckoutTimeout(): Error {
+    return new Error('timeout exceeded when trying to connect');
+  }
+
+  /** What a database that is not there answers: nothing to do with a burst (S34). */
+  function databaseDown(): Error {
+    return Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:5432'), {
+      code: 'ECONNREFUSED',
+    });
+  }
+
+  it('answers throttled instead of 500 when the pool cannot lend a connection', async () => {
+    const { service, unitOfWork } = harness();
+    unitOfWork.run = async () => await Promise.reject(poolCheckoutTimeout());
+
+    // A refusal is an answer of the throttle (429), never a 500 caused by the
+    // shape of a burst (S23).
+    await expect(
+      service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.5' }),
+    ).resolves.toEqual({ kind: 'throttled' });
+  });
+
+  it('keeps the failure of a database that is down (S34)', async () => {
+    const { service, unitOfWork } = harness();
+    unitOfWork.run = async () => await Promise.reject(databaseDown());
+
+    // S34: degraded behaviour is an error envelope without driver text, so the
+    // refusal classification must not swallow a database that is not there.
+    await expect(
+      service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.5' }),
+    ).rejects.toThrow('connect ECONNREFUSED');
+  });
+});
+
+describe('LoginService under contention (S3, S7, S23, S24)', () => {
+  it('answers throttled without counting or verifying when another attempt holds the throttle', async () => {
+    const { service, throttleAttempts, store, passwordHasher } = harness();
+    let counts = 0;
+    const count = throttleAttempts.countFailures.bind(throttleAttempts);
+    throttleAttempts.countFailures = async (query) => {
+      counts += 1;
+      return await count(query);
+    };
+    throttleAttempts.contended = true;
+
+    await expect(
+      service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.5' }),
+    ).resolves.toEqual({ kind: 'throttled' });
+
+    // S23: contention is a refusal, not a queue. The panic lock is tried, the
+    // count is not even read and no password is verified.
+    expect(throttleAttempts.locks).toHaveLength(1);
+    expect(counts).toBe(0);
+    expect(passwordHasher.verified).toEqual([]);
+    expect(store.sessions).toHaveLength(0);
+    expect(store.audit.map((entry) => entry.event)).toEqual(['attempt_throttled']);
+    expect(store.audit[0]).toMatchObject({ businessId: 'business-1', username: 'ana' });
+  });
+
+  it('counts and audits a verified wrong password even when the throttle is contended (S3, S7)', async () => {
+    const { service, throttleAttempts, store, passwordHasher } = harness();
+    // The throttle is taken by somebody else while this attempt verifies: the
+    // reservation already happened, and the outcome row must still be counted.
+    const verify = passwordHasher.verify.bind(passwordHasher);
+    passwordHasher.verify = async (passwordHash, password) => {
+      const matches = await verify(passwordHash, password);
+      throttleAttempts.contended = true;
+      return matches;
+    };
+
+    // A failure row written without the locks could be missed by a reservation
+    // counting at the same time, which would let the window verify one password
+    // more than the limit; so the outcome waits for the throttle instead (S3).
+    await expect(
+      service.login({ username: 'ana', password: 'otra clave', address: '10.0.0.5' }),
+    ).resolves.toEqual({ kind: 'invalid' });
+
+    expect(store.audit.map((entry) => entry.event)).toEqual(['login_failed']);
+    expect(store.audit[0]).toMatchObject({ businessId: 'business-1', username: 'ana' });
+    // The claim and the outcome: two throttle takes, in that order.
+    expect(throttleAttempts.claims).toHaveLength(1);
+    expect(throttleAttempts.locks).toHaveLength(2);
+    expect(store.sessions).toHaveLength(0);
+  });
+
+  it('refuses the rest of a burst from memory once the window reaches the limit (S23)', async () => {
+    const { service, admissions, throttleAttempts, store, clock, passwordHasher } = harness();
+    await fail(service, THROTTLE.maxFailures);
+
+    let counts = 0;
+    let locks = 0;
+    const count = throttleAttempts.countFailures.bind(throttleAttempts);
+    throttleAttempts.countFailures = async (query) => {
+      counts += 1;
+      return await count(query);
+    };
+    const lock = throttleAttempts.tryLock.bind(throttleAttempts);
+    throttleAttempts.tryLock = async (key) => {
+      locks += 1;
+      return await lock(key);
+    };
+    const verifications = passwordHasher.verified.length;
+
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await expect(
+        service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.5' }),
+      ).resolves.toEqual({ kind: 'throttled' });
+    }
+
+    // The window was marked exhausted by the failure that reached the limit, so
+    // not one of the follow-up attempts asks the database again (S23).
+    expect({ counts, locks }).toEqual({ counts: 0, locks: 0 });
+    expect(passwordHasher.verified).toHaveLength(verifications);
+    expect(store.audit.filter((entry) => entry.event === 'attempt_throttled')).toHaveLength(5);
+    // The mark knows exactly when the window clears.
+    expect(admissions.exhaustedWindows.at(-1)?.until).toEqual(
+      new Date(NOW.getTime() + THROTTLE.windowMs),
+    );
+
+    // One instant after it, the way in is open again and the database decides.
+    clock.advance(THROTTLE.windowMs + 1);
+    await expect(
+      service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.5' }),
+    ).resolves.toMatchObject({ kind: 'ok' });
+    expect(counts).toBe(1);
+    expect(store.sessions).toHaveLength(1);
+  });
+
+  it('marks the window and refuses without counting when the stored count is already at the limit (S23)', async () => {
+    const { service, admissions, throttleAttempts, store, clock } = harness();
+    for (let attempt = 0; attempt < THROTTLE.maxFailures; attempt += 1) {
+      store.audit.push({
+        businessId: 'business-1',
+        event: 'login_failed',
+        actorUserId: null,
+        username: 'ana',
+        address: '10.0.0.5',
+        occurredAt: NOW,
+      });
+    }
+
+    await expect(
+      service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.5' }),
+    ).resolves.toEqual({ kind: 'throttled' });
+    expect(admissions.exhaustedWindows).toHaveLength(1);
+    expect(store.audit.at(-1)).toMatchObject({ event: 'attempt_throttled' });
+
+    // The next attempt is refused from memory: no lock, no count.
+    const locks = throttleAttempts.locks.length;
+    await expect(
+      service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.5' }),
+    ).resolves.toEqual({ kind: 'throttled' });
+    expect(throttleAttempts.locks).toHaveLength(locks);
+    expect(store.audit.filter((entry) => entry.event === 'attempt_throttled')).toHaveLength(2);
+
+    // The window clears at the oldest failure plus the window, and then the
+    // database is asked again (S3).
+    clock.advance(THROTTLE.windowMs + 1);
+    expect(admissions.isWindowExhausted({ username: 'ana', address: '10.0.0.5' }, clock.now())).toBe(
+      false,
+    );
   });
 });
