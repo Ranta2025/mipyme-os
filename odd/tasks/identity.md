@@ -74,11 +74,11 @@ Found by the block 2 verify and native reviews (see Log). Same rule: the earlier
   - B2.5 done: 399cb07.
 - B3 (S1) pending: branches and audit screen.
 - B4 (S1) pending: backups and restore.
-- H1 (S25-S33) next: edges and block 2 follow-ups, before the online demo. Route: delegated to gentle-shell (user rule).
+- H1 (S25-S33) delegated to gentle-shell (user rule). Verified and native review approved on two slices. Closed 2026-11-30.
   - T7 (S25, S27, S28, S29, S30, S33) API writer: 58e1061, 59225de, 65ec1e3, 5f0e5d6; fixes e486391 (B1), 220bc02 (B2). Done.
   - T8 (S26, S31, S32) web writer, parallel with T7: 07dc541, 7db3e5c; fix 765d1e5 (B3). Done.
   - T9 docs: 36b8e62. Done.
-- H2 (S23, S24) pending: login load and database role. After H1, before publishing the demo.
+- H2 (S23, S24) pending: login load and database role. Next, before publishing the demo.
 
 ## Log
 - L1: "ya cuando termines de configurar todo, revisa lo de la fase 0 que todo este bien y si pasa todo sigue con la siguente"
@@ -123,3 +123,6 @@ Found by the block 2 verify and native reviews (see Log). Same rule: the earlier
 - 2026-11-30: verify advisories, later work: a password change answered by 500 HTML or an empty 524 shows a plain failure; login now rejects short names, spaces and `@` too, and those attempts are neither audited nor counted (S24 area); a stored username containing a dotted capital I can answer 400 when typed as listed; `engines` says 24.7 but some dev dependencies need 24.15 with engine-strict (not run); after switching panels a late notice does not name the user; leaving and returning to the page while a change is pending releases the lock (code reading); a timeout or lost connection while reading a 2xx body shows as unexpected.
 - 2026-11-30: H1 correction round done (e486391, 220bc02, 765d1e5; two writers in the same message). Parent rerun: lint, typecheck, check:arch, `npm test` (8 contracts, 308 API, 167 web) pass. Limited recheck at 765d1e5: all three blockers fixed, no direct regression (integration 80/80, build clean; 225,813 origin comparisons against 5e735a1: 0 newly refused, 703 newly accepted, all the https-without-port against Host 443 case).
 - 2026-11-30: recheck advisories, later work: a GET session request with a malformed or oversized body answers 400/413 without no-store; since before this round, a null setup status after a 401 leaves the app on the loading screen with an unhandled TypeError; stopping PostgreSQL crashes the API and nginx keeps the old API address until `web` restarts (S23, H2).
+- 2026-11-30: native review of H1. The whole round (5e735a1..765d1e5, 2650 lines) exceeded the context budget, so the user granted two slices, both approved and acknowledged, no blocking finding: API 5e735a1..5f0e5d6 (review-49949bbf8a55c824) and web plus corrections 5f0e5d6..765d1e5 (review-e90c6f1c28a2b644), risk+resilience+reliability each. The slice 1 remark on port normalization is the blocker fixed in e486391.
+- 2026-11-30: non-blocking review warnings, later work. API: removing the 40-unit cut can lock out an existing username containing a dotted capital I (matches a verify advisory); logout now serializes with other writers of the same user row and only the deactivation and reset races have e2e tests. Pre-existing: a portless https origin still matches a Host with port 80 or none. Web: an abort or a lost connection while reading a 2xx body shows as unexpected instead of unreachable (two lenses and the verifier); a late page-level notice does not name the user or action; logging out or expiring on the offline page leaves the bare page with no way to sign in; a password change answered by a proxy 500 HTML or empty 524 still looks like a plain failure.
+- Next: H2 (S23, S24), including the API crash when PostgreSQL stops; the B3 specification; the warnings above.
