@@ -247,11 +247,18 @@ import { SetupController } from './interface/setup.controller';
       provide: LOGOUT_SERVICE,
       useFactory: (
         unitOfWork: PostgresUnitOfWork,
+        users: UserManagementRepository,
         sessions: SessionRepository,
         audit: AuditRepository,
         clock: Clock,
-      ): LogoutService => new LogoutService({ unitOfWork, sessions, audit, clock }),
-      inject: [PostgresUnitOfWork, SESSION_REPOSITORY, AUDIT_REPOSITORY, CLOCK],
+      ): LogoutService => new LogoutService({ unitOfWork, users, sessions, audit, clock }),
+      inject: [
+        PostgresUnitOfWork,
+        USER_MANAGEMENT_REPOSITORY,
+        SESSION_REPOSITORY,
+        AUDIT_REPOSITORY,
+        CLOCK,
+      ],
     },
     {
       provide: USER_MANAGEMENT_SERVICE,

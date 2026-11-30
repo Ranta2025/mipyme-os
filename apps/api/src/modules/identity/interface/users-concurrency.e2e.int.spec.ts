@@ -95,10 +95,19 @@ async function holdSessionInserts(): Promise<void> {
 
 async function loginIsHeld(): Promise<void> {
   for (let attempt = 0; attempt < 500; attempt++) {
+    // Scoped to this run's schema (S33): the sleeping insert holds a lock on it,
+    // so a sleep of another schema cannot be mistaken for this test's.
     const held = await db.query(
-      `select 1 from pg_stat_activity
-        where datname = current_database() and wait_event = 'PgSleep'
-          and query like '%identity_session%'`,
+      `select 1
+         from pg_stat_activity a
+         join pg_locks l on l.pid = a.pid and l.granted
+         join pg_class c on c.oid = l.relation
+         join pg_namespace n on n.oid = c.relnamespace
+        where a.datname = current_database()
+          and a.wait_event = 'PgSleep'
+          and n.nspname = $1
+          and c.relname = 'identity_session'`,
+      [db.schema],
     );
     if ((held.rowCount ?? 0) > 0) {
       return;

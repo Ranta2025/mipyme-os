@@ -36,16 +36,17 @@ function harness(options: { isActive?: boolean; withUser?: boolean } = {}) {
   const sessions = new FakeSessionRepository(store);
   const audit = new FakeAuditRepository(store);
   const tokens = new FakeSessionTokenProvider();
+  const users = new FakeUserRepository(store);
   const sessionService = new SessionService({
     unitOfWork,
-    users: new FakeUserRepository(store),
+    users,
     businesses: new FakeBusinessRepository(store),
     sessions,
     tokens,
     clock,
     sessionPolicy: SESSION_POLICY,
   });
-  const logoutService = new LogoutService({ unitOfWork, sessions, audit, clock });
+  const logoutService = new LogoutService({ unitOfWork, users, sessions, audit, clock });
 
   async function startSession(): Promise<{ token: string; sessionId: string }> {
     const token = tokens.create();
@@ -59,7 +60,17 @@ function harness(options: { isActive?: boolean; withUser?: boolean } = {}) {
     return { token: token.value, sessionId: session.id };
   }
 
-  return { store, sessions, audit, clock, sessionService, logoutService, startSession, unitOfWork };
+  return {
+    store,
+    users,
+    sessions,
+    audit,
+    clock,
+    sessionService,
+    logoutService,
+    startSession,
+    unitOfWork,
+  };
 }
 
 describe('SessionService (S4, S5)', () => {
@@ -116,6 +127,34 @@ describe('SessionService (S4, S5)', () => {
     await expect(gone.sessionService.resolve(goneSession.token)).resolves.toBeUndefined();
   });
 
+  it('refuses a session whose user belongs to another business (S33)', async () => {
+    const { sessionService, startSession, store } = harness();
+    const { token } = await startSession();
+
+    // The row moved to another business without the session moving with it: the
+    // session is no session any more, and nothing of that business is reachable
+    // through it (S5).
+    store.users = store.users.map((user) => ({ ...user, businessId: 'business-2' }));
+
+    await expect(sessionService.resolve(token)).resolves.toBeUndefined();
+  });
+
+  it('reads the role from the row on every request, so a demotion applies at once (S33)', async () => {
+    const { sessionService, startSession, store } = harness();
+    const { token } = await startSession();
+
+    const before = await sessionService.resolve(token);
+    expect(before?.role).toBe('owner');
+
+    store.users = store.users.map((user) => ({ ...user, role: 'cashier' as const }));
+
+    // Never the role of the session when it started: a changed role is the one
+    // the guard checks on the very next request (S12, S13).
+    const after = await sessionService.resolve(token);
+    expect(after?.role).toBe('cashier');
+    expect(after?.userId).toBe('user-1');
+  });
+
   it('refuses a session whose business disappeared', async () => {
     const { sessionService, startSession, store } = harness();
     const { token } = await startSession();
@@ -148,6 +187,29 @@ describe('LogoutService (S4, S7)', () => {
     ]);
     await expect(sessionService.resolve(token)).resolves.toBeUndefined();
     expect(sessionId).toBe(store.sessions[0]?.id);
+  });
+
+  it('locks the identity_user row before the session row (S28, decision 0007)', async () => {
+    const { logoutService, sessionService, startSession, users, sessions } = harness();
+    const { token } = await startSession();
+    const identity = await sessionService.resolve(token);
+    const order: string[] = [];
+    const lockRows = users.lockByIds.bind(users);
+    users.lockByIds = async (ids) => {
+      order.push(`user:${ids.join(',')}`);
+      return await lockRows(ids);
+    };
+    const revoke = sessions.revoke.bind(sessions);
+    sessions.revoke = async (id, at) => {
+      order.push('session');
+      return await revoke(id, at);
+    };
+
+    await logoutService.logout(identity!);
+
+    // Holding the session and then waiting for the user row (the audit insert
+    // takes a key share on it) is the cycle a concurrent revocation closes.
+    expect(order).toEqual(['user:user-1', 'session']);
   });
 
   it('rolls the revocation back when the audit cannot be written', async () => {

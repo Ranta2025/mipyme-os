@@ -1,6 +1,7 @@
 import {
   IDENTITY_PATHS,
   identityUserPath,
+  type ApiErrorEnvelope,
   type UserResponse,
 } from '@mipyme-os/contracts';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
@@ -12,18 +13,25 @@ import {
   type TestApp,
 } from '../../../platform/testing/app-harness.test-support';
 import {
+  runInTransaction,
   type IntegrationDatabase,
   startIntegrationDatabase,
 } from '../../../platform/testing/integration-database.test-support';
 
 /**
- * Both start orders of the lock pair (S13, S14, decision 0007).
+ * Both start orders of the lock pairs of the identity paths (S13, S14, S28,
+ * decision 0007).
  *
  * A login and an own password change of the same person need the throttle locks
  * and the user row. The order is throttle first, row afterwards on every path, so
  * neither order of arrival can deadlock: started together, one of them waits and
  * both finish. Every round uses its own username, and a wrong password is only
  * a consequence of the ordering, never of the attempt itself.
+ *
+ * A logout and a revoking action of the same user need the user row and the
+ * session rows, and every path takes the user row first (S28). The windows are
+ * fixed with triggers or with the throttle lock, so a deadlock would be
+ * deterministic and the test would see the 500 instead of a wait.
  */
 const COOKIE_NAME = 'mipyme_session';
 const OWNER = {
@@ -184,6 +192,81 @@ describe('a login and a deactivation started together (S13)', () => {
   });
 });
 
+/**
+ * Holds the logout right before its audit insert, after the session row is
+ * already locked: the window in which the old order waited for the user row.
+ */
+async function holdLogoutAudit(): Promise<void> {
+  await db.query(
+    `create function "${db.schema}".hold_logout_audit() returns trigger language plpgsql
+       as $$ begin if new.event = 'logout' then perform pg_sleep(1); end if; return new; end $$`,
+  );
+  await db.query(
+    `create trigger hold_logout_audit before insert on "${db.schema}".identity_audit_log
+       for each row execute function "${db.schema}".hold_logout_audit()`,
+  );
+}
+
+/** Waits until this run's logout is inside the trigger, holding its row locks. */
+async function logoutIsHeld(): Promise<void> {
+  for (let attempt = 0; attempt < 500; attempt += 1) {
+    const held = await db.query(
+      `select 1
+         from pg_stat_activity a
+         join pg_locks l on l.pid = a.pid and l.granted
+         join pg_class c on c.oid = l.relation
+         join pg_namespace n on n.oid = c.relnamespace
+        where a.datname = current_database()
+          and a.application_name = 'mipyme-os-api'
+          and a.wait_event = 'PgSleep'
+          and n.nspname = $1
+          and c.relname = 'identity_session'`,
+      [db.schema],
+    );
+    if ((held.rowCount ?? 0) > 0) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('el logout nunca llegó a su registro de auditoría');
+}
+
+/** Takes the throttle lock of a username, so the request of that user waits. */
+async function holdThrottleLock(username: string): Promise<number> {
+  const { rows } = await runInTransaction<{ pid: number }>(
+    db.unitOfWork,
+    'select pg_backend_pid()::int as pid',
+  );
+  const pid = rows[0]?.pid;
+  if (pid === undefined) {
+    throw new Error('la transacción de la prueba no reportó su pid');
+  }
+  await runInTransaction(
+    db.unitOfWork,
+    `select pg_advisory_xact_lock(hashtextextended('identity_login:username:${username}', 0))`,
+  );
+  return pid;
+}
+
+/** Waits until the API has a request of this username waiting on the lock. */
+async function throttleWaitIsHeld(holderPid: number): Promise<void> {
+  for (let attempt = 0; attempt < 500; attempt += 1) {
+    const waiting = await db.query(
+      `select 1 from pg_locks
+        where not granted and locktype = 'advisory' and pid <> $1
+          and pid in (select pid from pg_stat_activity
+                       where datname = current_database()
+                         and application_name = 'mipyme-os-api')`,
+      [holderPid],
+    );
+    if ((waiting.rowCount ?? 0) > 0) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  throw new Error('el cambio de contraseña nunca esperó el candado de admisión');
+}
+
 /** Login of a cashier on the app under test. */
 function loginAs(username: string, password: string): Promise<HttpResponse> {
   return request('POST', IDENTITY_PATHS.login, { body: { username, password } });
@@ -204,3 +287,117 @@ async function startBoth<A, B>(
   await new Promise((resolve) => setTimeout(resolve, 20));
   return await Promise.all([startedFirst, second()]);
 }
+
+describe('a logout and a revoking action started together (S28)', () => {
+  it('does not deadlock when the logout already holds the session row', async () => {
+    const owner = await ownerCookie();
+    const { userId, username } = await createCashier(owner, 40);
+    const cashier = cookieOf(await loginAs(username, OLD_PASSWORD));
+    await holdLogoutAudit();
+
+    // The logout is inside its audit insert (holding the session row) when the
+    // deactivation starts and takes the user row: the two orders of the old code
+    // close the cycle here.
+    const logout = request('POST', IDENTITY_PATHS.logout, { cookie: cashier });
+    await logoutIsHeld();
+    const off = await request('POST', identityUserPath(userId, 'deactivate'), { cookie: owner });
+    const ended = await logout;
+
+    expect([ended.status, off.status]).toEqual([200, 200]);
+    await expect(leftoverSessions(userId)).resolves.toBe(0);
+    const audit = await db.query<{ event: string }>(
+      `select event from identity_audit_log
+        where event in ('logout', 'user_deactivated') order by occurred_at`,
+    );
+    expect(audit.rows.map((row) => row.event)).toEqual(['logout', 'user_deactivated']);
+  });
+
+  it('never deadlocks and leaves no session, whichever of the two starts first', async () => {
+    const owner = await ownerCookie();
+
+    for (let round = 0; round < 4; round += 1) {
+      const { userId, username } = await createCashier(owner, 50 + round);
+      const cashier = cookieOf(await loginAs(username, OLD_PASSWORD));
+      const logout = (): Promise<HttpResponse> =>
+        request('POST', IDENTITY_PATHS.logout, { cookie: cashier });
+      // Even rounds revoke with a deactivation, odd rounds with a password reset.
+      const revoke = (): Promise<HttpResponse> =>
+        round % 2 === 0
+          ? request('POST', identityUserPath(userId, 'deactivate'), { cookie: owner })
+          : request('POST', identityUserPath(userId, 'password'), {
+              cookie: owner,
+              body: { password: NEW_PASSWORD },
+            });
+
+      let ended: HttpResponse;
+      let revoked: HttpResponse;
+      if (round < 2) {
+        [revoked, ended] = await startBoth(revoke, logout);
+      } else {
+        [ended, revoked] = await startBoth(logout, revoke);
+      }
+
+      // A wait is fine; a 500 or a hang is not (S28). An already ended session
+      // answers 401, a logout that got there first answers 200.
+      expect(revoked.status).toBe(200);
+      expect([200, 401]).toContain(ended.status);
+      await expect(leftoverSessions(userId)).resolves.toBe(0);
+    }
+  });
+
+  /** Sessions of the user that are still usable: the answer S28 fixes at zero. */
+  async function leftoverSessions(userId: string): Promise<number> {
+    const { rows } = await db.query<{ total: number }>(
+      'select count(*)::int as total from identity_session where user_id = $1 and revoked_at is null',
+      [userId],
+    );
+    return rows[0]?.total ?? -1;
+  }
+});
+
+describe('a deactivation during the own password change (S28)', () => {
+  it('answers 401 like any ended session instead of 500', async () => {
+    const owner = await ownerCookie();
+    const { userId, username } = await createCashier(owner, 60);
+    const current = cookieOf(await loginAs(username, OLD_PASSWORD));
+
+    // The change passes its unlocked read, and the throttle lock holds it there
+    // while the deactivation commits: the row it locks afterwards is inactive.
+    let change: Promise<HttpResponse> | undefined;
+    const interleaving = db.unitOfWork.run(async () => {
+      const holderPid = await holdThrottleLock(username);
+      change = request('POST', IDENTITY_PATHS.ownPassword, {
+        cookie: current,
+        body: { currentPassword: OLD_PASSWORD, newPassword: NEW_PASSWORD },
+      });
+      await throttleWaitIsHeld(holderPid);
+      return await request('POST', identityUserPath(userId, 'deactivate'), { cookie: owner });
+    });
+
+    const off = await interleaving;
+    const changed = await change!;
+
+    expect(off.status).toBe(200);
+    expect(changed.status).toBe(401);
+    expect((changed.body as ApiErrorEnvelope).error.code).toBe('UNAUTHORIZED');
+    // Nothing of the change survived: no audit row, the old password still works
+    // and no session of that user is usable.
+    const audit = await db.query<{ total: number }>(
+      `select count(*)::int as total from identity_audit_log
+        where event = 'own_password_changed' and target_user_id = $1`,
+      [userId],
+    );
+    expect(audit.rows[0]?.total).toBe(0);
+    const reactivate = await request('POST', identityUserPath(userId, 'reactivate'), {
+      cookie: owner,
+    });
+    expect(reactivate.status).toBe(200);
+    expect((await loginAs(username, OLD_PASSWORD)).status).toBe(200);
+    const sessions = await db.query<{ total: number }>(
+      'select count(*)::int as total from identity_session where user_id = $1 and revoked_at is null',
+      [userId],
+    );
+    // The login of the last check created one live session; the change created none.
+    expect(sessions.rows[0]?.total).toBe(1);
+  });
+});
