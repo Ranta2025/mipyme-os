@@ -57,7 +57,7 @@ Open findings of the verifier and the native reviews. Not part of B2.
 
 ## Tasks
 - B1 (S2-S9) delegated to gentle-shell, done: 091fa6f, 781b1a1, e2efcfb, 6ea7bd4, b5b459f; corrections 5225b69, 68aff92, 81bb9df, fe3bd44, 305b36a, 30fb61d. Verified; native review partial (see Log).
-- B2 (S1, S10-S22) delegated to gentle-shell (user rule). Implemented cbf8510..e0ae2aa; verify found 5 blockers, fixed in 558a5d0, 61319d9, 9e887b9; recheck passed. Native review pending.
+- B2 (S1, S10-S22) delegated to gentle-shell (user rule). Implemented cbf8510..e0ae2aa; verify found 5 blockers, fixed in 558a5d0, 61319d9, 9e887b9; recheck passed. Native review approved on four slices (see Log). Closed 2026-11-30.
   - B2.1 (S18) done: bfdcfea.
   - B2.2 (S11, S16, S19-S22) done: bb31aee.
   - B2.3 (S10-S16, S19-S22) API: 437ca7e, 914dcd9, 2b82da0, 42499c5, 715c6f7, 7d9b218, 6c1e639, d14081a, b302015, e0ae2aa; fixes 558a5d0 (BL1, BL2), 61319d9 (BL3). Done.
@@ -66,7 +66,7 @@ Open findings of the verifier and the native reviews. Not part of B2.
 - B3 (S1) pending: branches and audit screen.
 - B4 (S1) pending: backups and restore.
 - H (S23-S27) specified, pending: after B2 and before publishing the demo. It can run before B3.
-- F (S12, S13) pending: verify follow-ups A1-A3 (see Log).
+- F (S12, S13, S17) pending: verify follow-ups A1-A4 and the block 2 review warnings (see Log).
 
 ## Log
 - L1: "ya cuando termines de configurar todo, revisa lo de la fase 0 que todo este bien y si pasa todo sigue con la siguente"
@@ -100,3 +100,7 @@ Open findings of the verifier and the native reviews. Not part of B2.
 - 2026-11-30: correction round 1 done (558a5d0, 61319d9, 9e887b9; two writers in the same turn). Parent rerun at 9e887b9: lint, typecheck, check:arch, `npm test` (8 contracts, 272 API, 146 web) pass. API probe added unchanged; the web probe only gained assertions. A disposable database `mipyme-p1-pg`, created by a gentle-shell sub-agent and left running (the report said otherwise), was removed with its volume by the parent.
 - 2026-11-30: limited recheck at 9e887b9: BL1-BL5 fixed, no direct regression (integration 70/70, build and `db:generate` clean; reset, deactivate and own-password races on the shipped stack with no surviving session, 500 or deadlock).
 - 2026-11-30: follow-ups found by the recheck, present since e0ae2aa, not part of the correction round: A1 logout racing a revoking action of the same user deadlocks and logout answers 500 (23/25 against reset or own-password change); the revocation still succeeds; it breaks the lock order of decision 0007. A2 deactivation during the user's own password change answers 500 instead of 401 (no session survives): `changePassword` in the session controller does not catch `UnauthenticatedError`. A3 an uppercase UUID of an existing user answers 404 on the four user routes. A4 (from code) the shown session name stays old after the owner renames themselves. Note: a login racing a role change is rejected as invalid and counts against the throttle budget; no spec contradiction.
+- 2026-11-30: the native assessment rated every block 2 slice medium/under_budget; the parent escalated four of them (items 1, 2, 2, 4) and the user granted each review. All approved and acknowledged, no blocking finding: migration and permission core bfdcfea..914dcd9 (review-93978fc8425085c7, risk+reliability); API 914dcd9..7d9b218 (review-dae0d0b2b1a98423, risk+resilience+reliability); web 6c1e639..6cad1de (review-bfb63312197fc3d8, same lenses); corrections 6cad1de..9e887b9 (review-b48eef8309d26860, same lenses). Not natively reviewed: cbf8510..bfdcfea (generated drizzle snapshots) and 7d9b218..6c1e639 (integration tests).
+- 2026-11-30: non-blocking review warnings, later work (task F). Core: no direct tests for the refusal order in assertMayManageTarget/assertMayAssignRole, the business-mismatch and live-role branches of session resolve, the throttle counting password_change_failed, or revokeAllForUser; the user repository fake skips the new owner constraints. API: A2 confirmed by two lenses; the own-password body repeats the password rule instead of passwordValidationIssues. (The remark that the Postgres throttle count was not changed is outside its slice: it changed in 914dcd9.) Web: a late form response is applied to whichever panel is open then (it can close another user's panel); one shared pending flag lets two mutations overlap; a failed deactivate or reactivate keeps the earlier success notice; an unknown password-change outcome is shown as a plain failure. Corrections: the owner rename has no integration test of the real PATCH (parser accepts role owner and the service test covers it); the concurrency probe's PgSleep wait is not scoped to the test schema.
+- 2026-11-30: no new dependency and no new environment variable in block 2.
+- Next: user decision on pushing; then F, hardening S23-S27, and the B3 specification.
