@@ -1,0 +1,81 @@
+import { readFileSync, readdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  APPLICATION_ROLE_PRIVILEGES,
+  DEFAULT_APPLICATION_ROLE,
+  assertApplicationRole,
+} from './application-role';
+import { defaultMigrationsFolder } from './apply-migrations';
+
+/**
+ * S24: the API connects with a login role that owns nothing and has only the
+ * privileges the application uses. Which privileges a table needs is decided in
+ * one place, `APPLICATION_ROLE_PRIVILEGES`; the migrate step applies it on every
+ * run, so grants stay complete after later migrations that add tables.
+ *
+ * This file checks the classification without a database. The real grants, the
+ * catalog facts (not superuser, owns no table, cannot create objects, cannot
+ * disable triggers) and the audit trail's insert-and-select-only rule are
+ * proven against PostgreSQL in `application-role.int.spec.ts`.
+ */
+
+/** Tables the migrations create, read from the versioned SQL that runs. */
+function migratedTables(): string[] {
+  const folder = defaultMigrationsFolder();
+  const sql = readdirSync(folder)
+    .filter((file) => file.endsWith('.sql'))
+    .map((file) => readFileSync(join(folder, file), 'utf8'))
+    .join('\n');
+  return [...sql.matchAll(/create table "([^"]+)"/giu)].map((match) => match[1] as string);
+}
+
+describe('application role privileges (S24)', () => {
+  it('reads the migrations that ship in the image', () => {
+    const tables = migratedTables();
+
+    expect(tables.length).toBeGreaterThan(0);
+    expect(tables).toContain('identity_audit_log');
+  });
+
+  it('classifies every table a migration creates, so a new one cannot ship ungranted', () => {
+    const unclassified = migratedTables().filter(
+      (table) => APPLICATION_ROLE_PRIVILEGES[table] === undefined,
+    );
+
+    // A later migration that adds a table fails here until it says what the
+    // application may do with it. The migrate step grants exactly this map.
+    expect(unclassified).toEqual([]);
+  });
+
+  it('keeps the audit trail append-only for the application: insert and select only (S7, S24)', () => {
+    expect([...(APPLICATION_ROLE_PRIVILEGES['identity_audit_log'] ?? [])].sort()).toEqual([
+      'INSERT',
+      'SELECT',
+    ]);
+  });
+
+  it('does not give the application DELETE anywhere', () => {
+    for (const [table, privileges] of Object.entries(APPLICATION_ROLE_PRIVILEGES)) {
+      expect(privileges, table).not.toContain('DELETE');
+    }
+  });
+
+  it('names a role that is an identifier, never a fragment of SQL', () => {
+    expect(DEFAULT_APPLICATION_ROLE).toBe('mipyme_app');
+    expect(() => assertApplicationRole('mipyme_app')).not.toThrow();
+    // Anything that could end the statement, quote itself or split the name is
+    // refused before it reaches a `GRANT`.
+    for (const invalid of [
+      '',
+      ' ',
+      'mipyme app',
+      'mipyme-app',
+      'app"; drop role mipyme; --',
+      "app'",
+      'a'.repeat(64),
+    ]) {
+      expect(() => assertApplicationRole(invalid), invalid).toThrow(/rol/i);
+    }
+  });
+});
