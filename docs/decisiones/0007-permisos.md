@@ -96,8 +96,13 @@ restricción de tabla.
 ## Un orden de bloqueo para el ingreso y la revocación (S13, S14, S19)
 
 El ingreso y el cambio de contraseña propia tocan los mismos dos recursos: los
-**candados de admisión** (los `pg_advisory_xact_lock` por usuario y por dirección que
-serializan el conteo de S3/S22) y las **filas de `identity_user`**. Para que dos
+**candados de admisión** (los candados por usuario y por dirección que serializan el
+conteo de S3/S22) y las **filas de `identity_user`**. Desde S23 esos candados son
+`tryLock` (`pg_try_advisory_xact_lock`): no esperan y un candado ocupado es un rechazo,
+no una cola; solo la unidad que escribe el **resultado** de un intento que ya verificó
+usa `lock` (`pg_advisory_xact_lock`) con espera, que es lo que mantiene exacto el conteo
+de S3/S22 —el caso de la sexta contraseña de `identity.security.int.spec.ts` lo fija
+([0009](0009-ingreso-reserva-y-hash-acotado.md))—. Para que dos
 peticiones no se esperen en ciclo, todo camino que toma los dos los toma en el mismo
 orden:
 

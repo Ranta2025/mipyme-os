@@ -177,9 +177,15 @@ fila de auditoría del fallo.
   índice `(event, occurred_at)` mantiene la cuenta barata.
 - **La cuenta y el registro son un solo paso atómico:** antes de contar, el ingreso toma
   un *advisory lock* de transacción por el usuario normalizado y otro por la dirección
-  (`pg_advisory_xact_lock`, en orden fijo para no bloquearse en ciclo). Así dos intentos
-  simultáneos no pueden leer los dos «todavía no hay fallos» y verificar los dos la
-  contraseña: el que espera ve el `login_failed` que el anterior confirmó. El bloqueo se
+  (siempre los dos en orden fijo para no bloquearse en ciclo). Desde S23 la admisión no
+  espera: los dos nombres se toman con `tryLock` (`pg_try_advisory_xact_lock`) y un
+  candado ocupado por otro intento es un rechazo, no una cola; solo la unidad que escribe
+  el **resultado** de un intento que ya verificó usa `lock` (`pg_advisory_xact_lock`) con
+  espera, y eso es lo que mantiene exacto el conteo de S3/S22 —lo fija el caso de la
+  sexta contraseña de `identity.security.int.spec.ts`
+  ([0009](0009-ingreso-reserva-y-hash-acotado.md))—. Así dos intentos simultáneos no
+  pueden leer los dos «todavía no hay fallos» y verificar los dos la contraseña: el que
+  espera ve el `login_failed` que el anterior confirmó. El bloqueo se
   libera al terminar la unidad de trabajo, que desde S23 es corta: cubre la cuenta y la
   fila de auditoría, nunca la verificación. El tope de verificaciones simultáneas lo dan
   las plazas de admisión del proceso, para que un pico no gaste argon2 en intentos que el

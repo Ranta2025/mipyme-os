@@ -447,21 +447,29 @@ exigen sesión.
   OWASP para la versión de Node fijada). El valor guardado es la forma PHC, así que un
   hash viejo sigue verificando aunque cambien los parámetros. Ni contraseñas, ni hashes,
   ni tokens aparecen en respuestas, registros o auditoría.
-- **El ingreso no retiene la base mientras verifica:** cada intento reserva su turno en una
-  unidad de trabajo corta, verifica la contraseña con **ninguna** transacción abierta y
-  decide en otra unidad corta. argon2 corre con un tope de cuatro hashes o verificaciones
-  simultáneas por proceso y el resto espera en memoria, sin conexión del pool: un pico
-  grande en un solo usuario no bloquea las lecturas de sesión ni el ingreso de otra
-  persona (decisión [0009](docs/decisiones/0009-ingreso-reserva-y-hash-acotado.md)).
-- **Un `429` del pico no es un fallo:** el intento rechazado deja una fila
-  `attempt_throttled`, que el límite nunca cuenta. Por eso, mientras las plazas del
-  presupuesto están ocupadas, un ingreso con la contraseña **correcta** puede recibir
-  `429`, y el reintento entra en cuanto una plaza se libera o la ventana avanza. Las
-  plazas son por proceso: la entrega corre una sola instancia de la API.
+- **El ingreso no espera ni retiene la base:** cada intento pide su turno en una unidad
+  corta y **sin esperar** —un candado ocupado por otro intento es un rechazo, no una
+  cola—, verifica la contraseña con **ninguna** transacción abierta y decide en otra
+  unidad corta. argon2 corre con un tope de cuatro hashes o verificaciones simultáneas por
+  proceso y el resto espera en memoria, sin conexión del pool. Cuando una ventana ya está
+  agotada, el proceso recuerda hasta cuándo y rechaza el resto de la ráfaga sin volver a
+  contar; solo la fila del resultado de un intento que ya verificó espera su candado, con
+  una espera acotada por las plazas. Un pico grande en un solo usuario no bloquea las
+  lecturas de sesión ni el ingreso de otra persona
+  (decisión [0009](docs/decisiones/0009-ingreso-reserva-y-hash-acotado.md)).
+- **Un `429` del pico no es un fallo:** el rechazo que decide el límite deja una fila
+  `attempt_throttled`, que el límite nunca cuenta; el que ocurre porque la base está
+  ocupada no deja fila, porque la base es lo que no pudo tomarla. Por eso, mientras las
+  plazas del presupuesto están tomadas o el candado de ese usuario o esa dirección está
+  ocupado, un ingreso con la contraseña **correcta** puede recibir `429`, y el reintento
+  entra en cuanto una plaza se libera o la ventana avanza. Las plazas y las marcas son por
+  proceso: la entrega corre una sola instancia de la API.
 - **Auditoría append-only:** el arranque, el ingreso correcto, el ingreso fallido, la
   salida y el intento rechazado por el freno se guardan en `identity_audit_log` (quién,
   cuándo, qué, negocio) en la misma transacción que el cambio que describen —el rechazo,
-  en la unidad que lo rechaza—, y un trigger rechaza `UPDATE` y `DELETE`.
+  en la unidad que lo rechaza—, y un trigger rechaza `UPDATE` y `DELETE`. El único rechazo
+  sin fila es el que provoca una base ocupada: no hay fila porque la base es lo que no
+  pudo tomarla.
 - **Origen comprobado:** una petición que cambia estado y llega con `Origin` de otro host
   responde `403 FORBIDDEN`. Una petición sin `Origin` pasa: los navegadores lo envían en
   esos métodos, así que su ausencia es un cliente que no es un navegador (`curl`, una
@@ -621,9 +629,10 @@ la caída que mide.
 
 Lo que prueba: el freno sigue respondiendo `429` (un `429` es un aprobado, no un fallo), la
 API no devuelve ningún `5xx` ni un error de red bajo la ráfaga, ninguna sonda tarda 5 s o
-más y las lecturas de sesión siguen siendo `200`. Sale con código 1 si algo de eso se
-rompe, y corta antes de la ráfaga grande si la chica ya trae `5xx`: no sigue midiendo un
-stack que se está cayendo.
+más y las lecturas de sesión siguen siendo `200`. Medido sobre el stack entregado: 3000
+respuestas `429`, ningún `5xx` y las sondas por debajo de 2 s. Sale con código 1 si algo
+de eso se rompe, y corta antes de la ráfaga grande si la chica ya trae `5xx`: no sigue
+midiendo un stack que se está cayendo.
 
 ## Reglas de negocio clave
 - Todo cuelga de `business_id`.
