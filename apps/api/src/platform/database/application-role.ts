@@ -14,8 +14,15 @@ import { assertSqlIdentifier } from './sql-identifier';
  * - the **application role** (created here) only logs in and uses the tables the
  *   application needs, with the privileges listed in
  *   `APPLICATION_ROLE_PRIVILEGES`. It owns nothing, cannot create objects —
- *   temporary tables and functions included — and cannot leave a large object
- *   behind (S24).
+ *   temporary tables and functions included — cannot leave a large object
+ *   behind, and reaches only the application database (S24).
+ *
+ * The last point is per database, not per role: `CONNECT`, `TEMPORARY` and the
+ * `lo_*` grants live in each database, so closing the doors of the application
+ * database left the same credentials able to connect to `postgres` or
+ * `template1` and create an object there. The reconcile therefore closes
+ * `CONNECT` on every other database of the cluster and checks the result. That
+ * assumes a PostgreSQL cluster dedicated to this application (decision 0008).
  *
  * The migrate step runs this on every deployment, so it is idempotent by
  * construction: the role is created when missing, its password and its role
@@ -221,6 +228,79 @@ async function revokeObjectCreation(
   }
 }
 
+/**
+ * Leaves the role able to connect to the application database and to no other (S24).
+ *
+ * A login role may connect wherever `PUBLIC` or an explicit `GRANT` allows it, and
+ * PostgreSQL grants `CONNECT` to `PUBLIC` on every database by default. Revoking
+ * the privileges of the **application database** therefore limited the role to
+ * that database only: with the same credentials it could still open `postgres` or
+ * `template1` and create a temporary table, a temporary function or a large
+ * object, because `TEMPORARY` and the `lo_*` execute grants are per database too.
+ * A large object is stored in the database that created it, so it also survives
+ * where nothing of this application looks.
+ *
+ * The role needs no other database, so every database that accepts connections
+ * except the application one loses `CONNECT`, from the role and from `PUBLIC`, on
+ * every run. Afterwards the result is checked per role with
+ * `has_database_privilege`: a `CONNECT` that survives — a role membership, a
+ * hand-made grant — makes this throw instead of reporting a deployment that is
+ * not limited.
+ *
+ * `PUBLIC` losing `CONNECT` on the other databases affects other roles of the
+ * cluster as well, which is why this assumes a cluster dedicated to this
+ * application (decision 0008). The database name is never spliced: it goes
+ * through `format(%I)`, so a name with a quote or a space cannot end the statement.
+ */
+async function revokeOtherDatabaseConnections(
+  client: pg.Client,
+  role: string,
+  database: string,
+): Promise<void> {
+  try {
+    const elsewhere = await client.query<{ datname: string }>(
+      `select datname from pg_database where datallowconn and datname <> $1 order by datname`,
+      [database],
+    );
+    for (const { datname } of elsewhere.rows) {
+      await execute(client, 'REVOKE CONNECT ON DATABASE %I FROM %I', [datname, role]);
+      await execute(client, 'REVOKE CONNECT ON DATABASE %I FROM PUBLIC', [datname]);
+    }
+  } catch (error) {
+    throw new Error(
+      `No se pudieron cerrar las conexiones del rol ${role} a las demás bases de datos del ` +
+        'clúster: el usuario de migrate tiene que ser superusuario (o dueño de cada base). Con ' +
+        'un rol que solo es dueño de la base de la aplicación, PostgreSQL rechaza este REVOKE y ' +
+        'el rol seguiría creando objetos temporales y grandes objetos fuera de ella.',
+      { cause: error },
+    );
+  }
+
+  const reachable = await client.query<{ datname: string }>(
+    `select datname
+       from pg_database
+      where datallowconn
+        and has_database_privilege($1::text, datname::text, 'CONNECT')
+      order by datname`,
+    [role],
+  );
+  const names = reachable.rows.map((row) => row.datname);
+  const others = names.filter((name) => name !== database);
+  if (others.length > 0) {
+    throw new Error(
+      `El rol ${role} todavía puede conectarse a otras bases del clúster (${others.join(', ')}). ` +
+        'No se informa un despliegue correcto: quita esa concesión (por ejemplo, la pertenencia ' +
+        'a otro rol que la tenga) y vuelve a correr migrate.',
+    );
+  }
+  if (!names.includes(database)) {
+    throw new Error(
+      `El rol ${role} no puede conectarse a la base de la aplicación (${database}), así que la ` +
+        'API no podría arrancar: revisa la concesión de CONNECT de esa base.',
+    );
+  }
+}
+
 async function roleExists(client: pg.Client, role: string): Promise<boolean> {
   const result = await client.query('select 1 from pg_roles where rolname = $1', [role]);
   return result.rowCount === 1;
@@ -250,7 +330,8 @@ async function tablesIn(client: pg.Client, schema: string): Promise<string[]> {
 }
 
 /**
- * Creates or updates the application role and applies its grants.
+ * Creates or updates the application role and applies its grants, and leaves it
+ * able to connect to the application database and to no other.
  *
  * @throws Error when a name is not a safe identifier or the password is empty;
  * never with the password itself in the message.
@@ -309,6 +390,10 @@ export async function applyApplicationRole(
     await execute(client, 'REVOKE ALL PRIVILEGES ON DATABASE %I FROM %I', [database, role]);
     await execute(client, 'GRANT CONNECT ON DATABASE %I TO %I', [database, role]);
 
+    // `CONNECT` is granted per database, so the application database alone does not
+    // limit where these credentials work (S24): every other database of the
+    // cluster loses it, and the result is checked before reporting success.
+    await revokeOtherDatabaseConnections(client, role, database);
     await revokeObjectCreation(client, role, database);
 
     const grants: ApplicationRoleGrant[] = [];

@@ -65,7 +65,25 @@ poder saltarse por el rol de la aplicación.
   función o un trigger. Se revoca también `CREATE` de `PUBLIC` (un no-op en un
   PostgreSQL 15+ nuevo, y el cierre de un volumen viejo donde `PUBLIC` todavía podía
   crear).
-- **Base de datos:** solo `CONNECT`.
+- **Base de datos:** `CONNECT` en la de la aplicación y en ninguna otra. Los
+  privilegios son **por base**, no por rol: `CONNECT`, `TEMPORARY` y el `EXECUTE`
+  de `lo_*` viven en cada base, así que cerrar los de la base de la aplicación
+  dejaba al mismo rol pudiendo conectarse con las mismas credenciales a `postgres`
+  o a `template1` y crear allí una tabla temporal, una función temporal o un
+  grande objeto (corrección del 2026-11-30, segunda vuelta). Un grande objeto se
+  guarda en la base que lo creó, así que tampoco se limpia desde la de la
+  aplicación. Por eso `migrate` revoca `CONNECT` —del rol y de `PUBLIC`— en toda
+  base del clúster que acepte conexiones salvo la de la aplicación, en cada
+  corrida, y después **verifica por rol** con `has_database_privilege`: el rol
+  tiene que alcanzar la base de la aplicación y ninguna otra; un `CONNECT` que
+  sobreviva (una pertenencia a otro rol, un `GRANT` a mano) hace fallar `migrate`
+  en vez de informar un despliegue limitado. El nombre de cada base se cita con
+  `format(%I)`, nunca se concatena. Lo prueba
+  `application-role-other-databases.int.spec.ts` contra PostgreSQL, incluso con
+  una base cuyo nombre necesita comillas. Esto **asume un clúster de PostgreSQL
+  dedicado a esta aplicación**: `PUBLIC` pierde `CONNECT` en las demás bases y
+  cualquier otro sistema del clúster tendría que declarar sus propias
+  concesiones.
 - **Crear objetos: nada, ni temporales ni grandes objetos** (corrección del
   2026-11-30). `REVOKE ALL … ON DATABASE … FROM <rol>` **no alcanza**: el `TEMPORARY`
   que tiene el rol viene de `PUBLIC`, que lo recibe por defecto en toda base, así que
@@ -89,15 +107,26 @@ poder saltarse por el rol de la aplicación.
 
 ## Qué necesita el usuario de `migrate` para revocar
 
-`REVOKE … ON DATABASE` lo puede hacer el dueño de la base, pero
-`REVOKE … ON FUNCTION` sobre `pg_catalog` exige ser **dueño de la función o
-superusuario**. En Compose, `POSTGRES_USER` es el superusuario que crea `initdb`, así
-que cumple las dos. Un rol que solo fuera dueño de la base recibe `42501` en el primer
-`lo_*`: la reconciliación falla, `migrate` sale con código distinto de cero y la API
-no arranca (`service_completed_successfully`). Eso es deliberado — un límite a medias
-es peor que ninguno, y lo primero que se pierde es justo el privilegio que crea el
-objeto. La suite de integración necesita lo mismo de su usuario; los contenedores
-desechables del README arrancan con el superusuario de `initdb`.
+Tiene que ser **superusuario del clúster**, que es lo que `initdb` crea en Compose
+(`POSTGRES_USER`). Cada paso de la reconciliación pide más que ser dueño de una
+base, y el primero que lo pide ya es la sentencia de atributos del rol
+(`ALTER ROLE … NOSUPERUSER`, solo para superusuarios):
+
+- crear el rol y reescribir sus atributos y su contraseña: `CREATEROLE` no alcanza
+  para `NOSUPERUSER`/`NOBYPASSRLS`, así que un rol que solo es dueño de la base
+  recibe `42501` acá;
+- `REVOKE … ON FUNCTION` sobre `pg_catalog`, que exige ser **dueño de la función o
+  superusuario**;
+- `REVOKE CONNECT ON DATABASE` sobre **cada otra base del clúster**, que exige ser
+  dueño de esa base o superusuario; un rol que solo fuera dueño de la base de la
+  aplicación recibe `42501` también acá.
+
+La reconciliación no ignora ninguno de esos errores: `migrate` sale con código
+distinto de cero y la API no arranca (`service_completed_successfully`). Eso es
+deliberado — un límite a medias es peor que ninguno, y lo primero que se pierde es
+justo el privilegio que crea el objeto. La suite de integración necesita lo mismo
+de su usuario (crea bases descartables para probar el cierre del clúster); los
+contenedores desechables del README arrancan con el superusuario de `initdb`.
 
 ## Se reconcilia en cada corrida, no una sola vez
 
@@ -109,6 +138,9 @@ rol se reconcilia siempre:
 - **primero se revoca y después se concede** en cada tabla, así que un `GRANT` que dejó
   un mapa anterior, o que puso una persona a mano, desaparece: el estado final es
   exactamente el mapa;
+- el `CONNECT` de las demás bases del clúster se vuelve a revocar en cada corrida, así
+  que una base agregada al clúster después (con la concesión por defecto de `PUBLIC`)
+  también queda cerrada sin editar nada;
 - una tabla nueva aparece en el esquema y recibe los privilegios que el mapa declara para
   ella, sin editar la migración.
 
@@ -152,10 +184,13 @@ arrancar sin conectar.
 - La contraseña del rol de la aplicación entra en el `DATABASE_URL` del servicio `api`:
   si lleva caracteres especiales, hay que codificarlos (`@` como `%40`) o usar una
   alfanumérica, igual que la del propietario.
-- El `REVOKE … FROM PUBLIC` de `TEMPORARY` y de `lo_*` vale para **toda la base**:
-  cualquier otro rol de esa base pierde también esas capacidades. Es una base de un
-  solo sistema; una segunda aplicación en la misma base tendría que declarar sus
-  propias concesiones.
+- El `REVOKE … FROM PUBLIC` de `TEMPORARY`, de `lo_*` y del `CONNECT` de las demás
+  bases vale para **todo el clúster**: cualquier otro rol pierde también esas
+  capacidades. Es un clúster de un solo sistema; una segunda aplicación en el mismo
+  clúster (o en la misma base) tendría que declarar sus propias concesiones. Es una
+  asunción explícita de esta decisión, no un efecto que se pueda evitar manteniendo
+  el límite: con las mismas credenciales, una base abierta del clúster es una puerta
+  para crear objetos persistentes fuera del alcance de la aplicación.
 - La suite de integración crea su propio rol limitado por corrida (`it_app_<aleatorio>`) y
   arranca la aplicación con él, así que cada prueba e2e ejerce la superficie de
   privilegios real del despliegue; las migraciones y el SQL del arnés siguen usando la

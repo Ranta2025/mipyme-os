@@ -61,7 +61,10 @@ services:
       # the same state as a fresh install. It has to be a superuser (the one
       # `initdb` creates): taking PUBLIC's `TEMPORARY` and `lo_*` EXECUTE away is
       # only allowed to the owner of those `pg_catalog` functions or a superuser,
-      # and without it `migrate` fails instead of reporting a limited role.
+      # and closing `CONNECT` on the other databases of the cluster needs their
+      # owner or a superuser too. Without it `migrate` fails instead of reporting
+      # a limited role. This assumes a cluster dedicated to this application
+      # (decision 0008).
       DATABASE_URL: postgres://${POSTGRES_USER:-mipyme}:${POSTGRES_PASSWORD:-mipyme}@postgres:5432/${POSTGRES_DB:-mipyme}
       DATABASE_APP_USER: ${POSTGRES_APP_USER:-mipyme_app}
       DATABASE_APP_PASSWORD: ${POSTGRES_APP_PASSWORD:-mipyme_app}
