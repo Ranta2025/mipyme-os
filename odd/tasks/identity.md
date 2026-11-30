@@ -75,8 +75,8 @@ Found by the block 2 verify and native reviews (see Log). Same rule: the earlier
 - B3 (S1) pending: branches and audit screen.
 - B4 (S1) pending: backups and restore.
 - H1 (S25-S33) next: edges and block 2 follow-ups, before the online demo. Route: delegated to gentle-shell (user rule).
-  - T7 (S25, S27, S28, S29, S30, S33) API writer: 58e1061, 59225de, 65ec1e3, 5f0e5d6. Reopened: B1, B2 (S25).
-  - T8 (S26, S31, S32) web writer, parallel with T7: 07dc541, 7db3e5c. Reopened: B3 (S26).
+  - T7 (S25, S27, S28, S29, S30, S33) API writer: 58e1061, 59225de, 65ec1e3, 5f0e5d6; fixes e486391 (B1), 220bc02 (B2). Done.
+  - T8 (S26, S31, S32) web writer, parallel with T7: 07dc541, 7db3e5c; fix 765d1e5 (B3). Done.
   - T9 docs: 36b8e62. Done.
 - H2 (S23, S24) pending: login load and database role. After H1, before publishing the demo.
 
@@ -121,3 +121,5 @@ Found by the block 2 verify and native reviews (see Log). Same rule: the earlier
 - 2026-11-30: H1 second attempt done (58e1061..36b8e62): explorer, then the API and web writers launched in the same message; 7 commits of at most 595 authored lines, no AI attribution, nothing outside the surfaces, no container left. Parent rerun at 36b8e62: lint, typecheck, check:arch, `npm test` (8 contracts, 301 API, 160 web) pass.
 - 2026-11-30: independent verify of 5e735a1..36b8e62 (integration 79/79, build and `db:generate` clean; 380 logout and 95 login race trials with no 500, deadlock or surviving session; 728 forbidden id spellings refused; 26 of 26 mutations caught). S27-S33 met. Three blockers: origin check accepts another port of the same host on default ports (S5, regression from S25); the 401 of `/auth/session` has no `Cache-Control: no-store` (S25); at boot a 2xx non-JSON answer still shows as unreachable (S26).
 - 2026-11-30: verify advisories, later work: a password change answered by 500 HTML or an empty 524 shows a plain failure; login now rejects short names, spaces and `@` too, and those attempts are neither audited nor counted (S24 area); a stored username containing a dotted capital I can answer 400 when typed as listed; `engines` says 24.7 but some dev dependencies need 24.15 with engine-strict (not run); after switching panels a late notice does not name the user; leaving and returning to the page while a change is pending releases the lock (code reading); a timeout or lost connection while reading a 2xx body shows as unexpected.
+- 2026-11-30: H1 correction round done (e486391, 220bc02, 765d1e5; two writers in the same message). Parent rerun: lint, typecheck, check:arch, `npm test` (8 contracts, 308 API, 167 web) pass. Limited recheck at 765d1e5: all three blockers fixed, no direct regression (integration 80/80, build clean; 225,813 origin comparisons against 5e735a1: 0 newly refused, 703 newly accepted, all the https-without-port against Host 443 case).
+- 2026-11-30: recheck advisories, later work: a GET session request with a malformed or oversized body answers 400/413 without no-store; since before this round, a null setup status after a 401 leaves the app on the loading screen with an unhandled TypeError; stopping PostgreSQL crashes the API and nginx keeps the old API address until `web` restarts (S23, H2).
