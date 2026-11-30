@@ -17,7 +17,7 @@
     "build:contracts": "npm run build --workspace @mipyme-os/contracts",
     "dev:api": "npm run dev --workspace @mipyme-os/api",
     "dev:web": "npm run dev --workspace @mipyme-os/web",
-    "lint": "eslint .",
+    "lint": "npm run build:contracts && eslint .",
     "typecheck": "npm run build:contracts && npm run typecheck --workspaces --if-present",
     "test": "npm run build:contracts && npm run test --workspaces --if-present",
     "test:integration": "npm run build:contracts && npm run test:integration --workspace @mipyme-os/api",
