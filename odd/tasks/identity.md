@@ -64,6 +64,14 @@ Found by the block 2 verify and native reviews (see Log). Same rule: the earlier
 - S32 (S15, S17): when a password change (own or manager reset) gets no readable answer (connection lost, timeout, unreadable body), the screen does not call it a plain failure: it says in Spanish that the password may already have been changed and how to check (try signing in with the new one) before retrying.
 - S33 (S12, S13, S22) tests: the refusal order of the manage and assign checks; session resolve refusing a user of another business and applying a role changed after sign-in; a failed own-password change consuming the login budget against PostgreSQL; revoking all sessions with and without the excepted one; the in-memory user repository enforcing the single active owner like the database; the owner renaming themselves through the real PATCH route; the concurrency spec waiting only for sleeps of its own test schema.
 
+### Round H2 (S23, S24, S34)
+- S34 resilience (found by the H1 recheck): stopping PostgreSQL does not crash the API; while it is down requests answer with the error envelope without driver text and health reports degraded; when it returns, requests work again without restarting any container. After the API container is replaced, the panel proxy reaches the new one without restarting `web`.
+
+#### H2 defaults so implementation does not stop to ask (parent assumptions, not user requirements)
+- S23: no database transaction or connection stays checked out while a password is hashed or verified, nor while an attempt waits for its turn. The database stays the source of truth of the limit and the reserve-then-verify guarantee of S3 and S22 holds for parallel bursts across connections. Password hashing runs with bounded concurrency. Excess attempts are answered quickly with 429 and the current Spanish message. User creation, manager reset and own-password change also stop hashing inside a transaction that holds row locks, keeping the lock order of decision 0007 and the re-check of the actor and target. The 3000-attempt target is measured against the shipped Compose stack through the panel proxy, with a committed script under `scripts/` that is not part of the unit suite and caps its own memory.
+- S24 role: the existing `POSTGRES_USER` stays the owner and runs the migrations. The API connects as a separate login role that is not a superuser, owns no table, cannot create objects, cannot alter or disable triggers, and has only the privileges the application uses; on the audit trail only insert and select. The migrate step creates or updates that role and its grants, idempotently, over a new install and over an existing volume with data, and later migrations keep the grants complete. Compose provides safe local defaults through new variables, reported for `.env.example`; passwords are never logged. The integration suite exercises the application with the limited role.
+- S24 audit: a throttled attempt is stored with its own event, one row per attempt, and never counts toward the limit. Failed logins of unknown users that are already stored need only a test.
+
 ## Tasks
 - B1 (S2-S9) delegated to gentle-shell, done: 091fa6f, 781b1a1, e2efcfb, 6ea7bd4, b5b459f; corrections 5225b69, 68aff92, 81bb9df, fe3bd44, 305b36a, 30fb61d. Verified; native review partial (see Log).
 - B2 (S1, S10-S22) delegated to gentle-shell (user rule). Implemented cbf8510..e0ae2aa; verify found 5 blockers, fixed in 558a5d0, 61319d9, 9e887b9; recheck passed. Native review approved on four slices (see Log). Closed 2026-11-30.
@@ -78,7 +86,11 @@ Found by the block 2 verify and native reviews (see Log). Same rule: the earlier
   - T7 (S25, S27, S28, S29, S30, S33) API writer: 58e1061, 59225de, 65ec1e3, 5f0e5d6; fixes e486391 (B1), 220bc02 (B2). Done.
   - T8 (S26, S31, S32) web writer, parallel with T7: 07dc541, 7db3e5c; fix 765d1e5 (B3). Done.
   - T9 docs: 36b8e62. Done.
-- H2 (S23, S24) pending: login load and database role. Next, before publishing the demo.
+- H2 (S23, S24, S34) next, before publishing the demo. Route: delegated to gentle-shell (user rule).
+  - T10 (S24 audit) shared schema first: throttled audit event, migration and types. Pending.
+  - T11 (S23, S24 audit) login and password paths writer, parallel with T12. Pending.
+  - T12 (S23 pool errors, S24 role and 500 log code, S34) database and proxy writer, parallel with T11. Pending.
+  - T13 docs: decisions and README, after T11 and T12. Pending.
 
 ## Log
 - L1: "ya cuando termines de configurar todo, revisa lo de la fase 0 que todo este bien y si pasa todo sigue con la siguente"
@@ -126,3 +138,4 @@ Found by the block 2 verify and native reviews (see Log). Same rule: the earlier
 - 2026-11-30: native review of H1. The whole round (5e735a1..765d1e5, 2650 lines) exceeded the context budget, so the user granted two slices, both approved and acknowledged, no blocking finding: API 5e735a1..5f0e5d6 (review-49949bbf8a55c824) and web plus corrections 5f0e5d6..765d1e5 (review-e90c6f1c28a2b644), risk+resilience+reliability each. The slice 1 remark on port normalization is the blocker fixed in e486391.
 - 2026-11-30: non-blocking review warnings, later work. API: removing the 40-unit cut can lock out an existing username containing a dotted capital I (matches a verify advisory); logout now serializes with other writers of the same user row and only the deactivation and reset races have e2e tests. Pre-existing: a portless https origin still matches a Host with port 80 or none. Web: an abort or a lost connection while reading a 2xx body shows as unexpected instead of unreachable (two lenses and the verifier); a late page-level notice does not name the user or action; logging out or expiring on the offline page leaves the bare page with no way to sign in; a password change answered by a proxy 500 HTML or empty 524 still looks like a plain failure.
 - Next: H2 (S23, S24), including the API crash when PostgreSQL stops; the B3 specification; the warnings above.
+- 2026-11-30 (user): "si perfecto puedes continuar el trabajo". H2 specified from the code at 39b25fa (login holds one transaction across argon2 under advisory locks; Compose connects API and migrations with the same owner user) and delegated. S34 added from the H1 recheck finding. The review base for H2 is the commit that adds this line.
