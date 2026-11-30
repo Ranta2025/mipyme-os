@@ -1,7 +1,7 @@
 import type { UserRole, UserSummary } from '@mipyme-os/contracts';
 import type { UnitOfWork } from '../../../kernel/unit-of-work';
 import type { AuditRepository } from './ports/audit.repository';
-import type { SessionRevocationRepository } from './ports/session-revocation.repository';
+import type { SessionRepository } from './ports/session.repository';
 import type { UserManagementRepository } from './ports/user-management.repository';
 import type { AuthenticatedSession } from './session.service';
 import type { Clock } from '../domain/ports/clock.port';
@@ -14,14 +14,12 @@ import {
   UnauthenticatedError,
   UserNotFoundError,
 } from '../domain/identity-errors';
-import {
-  assertMayAssignRole,
-  assertMayManageTarget,
-  hasPermission,
-} from '../domain/permissions';
+import { assertMayAssignRole, assertMayManageTarget, hasPermission } from '../domain/permissions';
+import type { SessionExpiryPolicy } from '../domain/session';
 import type { User } from '../domain/user';
 import { toUserSummary } from '../domain/user';
 import { normalizeUsername } from '../domain/username';
+import { requireLiveSession } from './live-session';
 
 /**
  * User management (S10, S11, S19-S21, S23).
@@ -36,7 +34,10 @@ import { normalizeUsername } from '../domain/username';
  * read-only unit and hash **outside** every unit: argon2 never runs with a
  * transaction open and rows locked (S23). The unit that stores the hash locks the
  * actor and the target again and repeats the same checks, so the pre-check only
- * saves work; S19 still holds because the decision is taken under the locks.
+ * saves work; S19 still holds because the decision is taken under the locks. That
+ * unit also re-reads the manager's session, because a deactivation and
+ * reactivation, a role change, a reset or a logout can end it while argon2 runs
+ * (S13, S23).
  *
  * The audit rows are appended in the same unit as the change they describe, and
  * the sessions of the target are revoked there too (S13, S16). Nothing here
@@ -47,10 +48,11 @@ export const USER_MANAGEMENT_SERVICE = Symbol('UserManagementService');
 export interface UserManagementServiceDependencies {
   readonly unitOfWork: UnitOfWork;
   readonly users: UserManagementRepository;
-  readonly sessions: SessionRevocationRepository;
+  readonly sessions: SessionRepository;
   readonly audit: AuditRepository;
   readonly passwordHasher: PasswordHasher;
   readonly clock: Clock;
+  readonly sessionPolicy: SessionExpiryPolicy;
 }
 
 export interface CreateUserInput {
@@ -103,6 +105,10 @@ export class UserManagementService {
       // The decision itself is taken under the actor's row lock, so a demotion or
       // a deactivation that committed while this request hashed is respected (S19).
       const actor = await this.requireActor(identity);
+      // The manager's own session can have ended while the password hashed: a
+      // deactivation and reactivation, a role change, a reset or a logout revokes
+      // it, and then this request writes nothing (S13, S23).
+      await this.requireLiveSession(identity);
       assertMayAssignRole(actor.role, input.role);
 
       const username = normalizeUsername(input.username);
@@ -230,6 +236,8 @@ export class UserManagementService {
       // The same refusal order again, now under the row locks (decision 0007):
       // the pre-check saved work, this one is the decision (S19, S21).
       const { actor, target } = await this.lockActorAndTarget(identity, targetId);
+      // The manager's session can have ended while the password hashed (S13, S23).
+      await this.requireLiveSession(identity);
       this.assertMayResetPassword(actor, target);
 
       await this.deps.users.setPasswordHash({
@@ -326,6 +334,18 @@ export class UserManagementService {
     });
   }
 
+  /** The session of this request, re-read under the actor's row lock (S13, S23). */
+  private async requireLiveSession(identity: AuthenticatedSession): Promise<void> {
+    await requireLiveSession(
+      {
+        sessions: this.deps.sessions,
+        clock: this.deps.clock,
+        sessionPolicy: this.deps.sessionPolicy,
+      },
+      identity,
+    );
+  }
+
   /** The actor of the session, read from the database inside the unit (S12). */
   private async requireActor(identity: AuthenticatedSession): Promise<User> {
     const [actor] = await this.deps.users.lockByIds([identity.userId]);
@@ -352,11 +372,7 @@ export class UserManagementService {
       targetId === identity.userId ? [identity.userId] : [identity.userId, targetId],
     );
     const actor = rows.find((candidate) => candidate.id === identity.userId);
-    if (
-      actor === undefined ||
-      !actor.isActive ||
-      actor.businessId !== identity.businessId
-    ) {
+    if (actor === undefined || !actor.isActive || actor.businessId !== identity.businessId) {
       throw new UnauthenticatedError();
     }
     const target = rows.find((candidate) => candidate.id === targetId);

@@ -1,10 +1,10 @@
 import { eq, and, isNull, ne } from 'drizzle-orm';
 import type { Session } from '../domain/session';
-import type { NewSession, SessionRepository } from '../application/ports/session.repository';
 import type {
+  NewSession,
   RevokeUserSessionsInput,
-  SessionRevocationRepository,
-} from '../application/ports/session-revocation.repository';
+  SessionRepository,
+} from '../application/ports/session.repository';
 import type { PostgresUnitOfWork } from '../../../platform/database/postgres-unit-of-work';
 import { identitySession as sessionTable } from './identity.schema';
 
@@ -14,6 +14,8 @@ import { identitySession as sessionTable } from './identity.schema';
  * The idle limit moves forward with `touchLastUsed` on every accepted request;
  * `revoke` marks the row instead of deleting it, so the audit trail and the
  * session agree and a replay of the old cookie finds a revoked session.
+ * `findById` is the re-read the unit that stores a hash does before writing: the
+ * session of the request can end while the password hashes (S13, S23).
  */
 const columns = {
   id: sessionTable.id,
@@ -47,7 +49,7 @@ function toSession(row: SessionRow): Session {
   };
 }
 
-export class PostgresSessionRepository implements SessionRepository, SessionRevocationRepository {
+export class PostgresSessionRepository implements SessionRepository {
   constructor(private readonly unitOfWork: PostgresUnitOfWork) {}
 
   async create(input: NewSession): Promise<Session> {
@@ -75,6 +77,17 @@ export class PostgresSessionRepository implements SessionRepository, SessionRevo
       .select(columns)
       .from(sessionTable)
       .where(eq(sessionTable.tokenHash, tokenHash))
+      .limit(1);
+    const row = rows[0];
+    return row === undefined ? undefined : toSession(row);
+  }
+
+  async findById(sessionId: string): Promise<Session | undefined> {
+    const rows = await this.unitOfWork
+      .currentTransaction()
+      .select(columns)
+      .from(sessionTable)
+      .where(eq(sessionTable.id, sessionId))
       .limit(1);
     const row = rows[0];
     return row === undefined ? undefined : toSession(row);

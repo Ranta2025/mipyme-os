@@ -12,6 +12,7 @@ import {
 import type { User } from '../domain/user';
 import {
   ForbiddenError,
+  UnauthenticatedError,
   OwnPasswordViaManagerError,
   OwnerImmutableError,
   RoleNotAssignableError,
@@ -25,6 +26,7 @@ import type { AuditEntry } from '../domain/audit';
 
 const NOW = new Date('2026-01-01T00:00:00.000Z');
 const BUSINESS = 'business-1';
+const SESSION_POLICY = { absoluteTtlMs: 43_200_000, idleTtlMs: 1_800_000 };
 
 function user(overrides: Partial<User> & Pick<User, 'id'>): User {
   return {
@@ -41,7 +43,12 @@ function user(overrides: Partial<User> & Pick<User, 'id'>): User {
 const OWNER = user({ id: 'u-owner', fullName: 'Ana', username: 'ana', role: 'owner' });
 const ADMIN = user({ id: 'u-admin', fullName: 'Beto', username: 'beto', role: 'admin' });
 const CASHIER = user({ id: 'u-cashier', fullName: 'Carla', username: 'carla', role: 'cashier' });
-const WAREHOUSE = user({ id: 'u-warehouse', fullName: 'Willy', username: 'willy', role: 'warehouse' });
+const WAREHOUSE = user({
+  id: 'u-warehouse',
+  fullName: 'Willy',
+  username: 'willy',
+  role: 'warehouse',
+});
 
 function identityOf(actor: User, sessionId = `s-${actor.id}`): AuthenticatedSession {
   return {
@@ -82,7 +89,30 @@ function harness() {
     audit,
     passwordHasher,
     clock,
+    sessionPolicy: SESSION_POLICY,
   });
+
+  /** A live session row of this actor, the one the guard resolved (S4, S13). */
+  function seedSession(identity: AuthenticatedSession): void {
+    if (store.sessions.some((session) => session.id === identity.sessionId)) {
+      return;
+    }
+    store.sessions.push({
+      id: identity.sessionId,
+      businessId: identity.businessId,
+      userId: identity.userId,
+      tokenHash: `hash-${identity.sessionId}`,
+      createdAt: NOW,
+      lastUsedAt: NOW,
+      revokedAt: null,
+    });
+  }
+
+  function sessionOf(actor: User, sessionId?: string): AuthenticatedSession {
+    const identity = identityOf(actor, sessionId);
+    seedSession(identity);
+    return identity;
+  }
 
   async function startSession(actor: User, sessionId?: string): Promise<AuthenticatedSession> {
     const identity = identityOf(actor, sessionId);
@@ -106,7 +136,7 @@ function harness() {
     passwordHasher,
     clock,
     startSession,
-    identityOf,
+    identityOf: sessionOf,
   };
 }
 
@@ -136,7 +166,12 @@ describe('UserManagementService: list (S10, S12, S20)', () => {
     const users = await service.list(owner);
 
     expect(users.map((entry) => entry.fullName)).toEqual(['Ana', 'Beto', 'Carla', 'Willy']);
-    expect(users.map((entry) => entry.id)).toEqual(['u-owner', 'u-admin', 'u-cashier', 'u-warehouse']);
+    expect(users.map((entry) => entry.id)).toEqual([
+      'u-owner',
+      'u-admin',
+      'u-cashier',
+      'u-warehouse',
+    ]);
     expect(JSON.stringify(users)).not.toContain('argon2id');
     expect(users[0]).toEqual(summaryOf('u-owner'));
   });
@@ -321,7 +356,11 @@ describe('UserManagementService: edit name and role (S11, S13, S16, S19)', () =>
       newRole: 'warehouse',
       occurredAt: NOW,
     });
-    expect(store.sessions.every((session) => session.userId !== CASHIER.id || session.revokedAt !== null)).toBe(true);
+    expect(
+      store.sessions.every(
+        (session) => session.userId !== CASHIER.id || session.revokedAt !== null,
+      ),
+    ).toBe(true);
     expect(store.audit).toHaveLength(2);
   });
 
@@ -408,7 +447,9 @@ describe('UserManagementService: deactivate and reactivate (S10, S11, S13, S16, 
     await service.deactivate(identity(OWNER), WAREHOUSE.id);
     expect(store.users.find((candidate) => candidate.id === WAREHOUSE.id)?.isActive).toBe(false);
     expect(store.audit.map((entry) => entry.event)).toEqual(['user_deactivated']);
-    expect(store.sessions.find((session) => session.userId === WAREHOUSE.id)?.revokedAt).toEqual(NOW);
+    expect(store.sessions.find((session) => session.userId === WAREHOUSE.id)?.revokedAt).toEqual(
+      NOW,
+    );
 
     await service.deactivate(identity(OWNER), WAREHOUSE.id);
     expect(store.audit.map((entry) => entry.event)).toEqual(['user_deactivated']);
@@ -521,5 +562,58 @@ describe('UserManagementService: reset password (S10, S11, S13, S15, S16, S21)',
     await expect(
       service.resetPassword(identity(CASHIER), WAREHOUSE.id, 'clave nueva 123'),
     ).rejects.toBeInstanceOf(ForbiddenError);
+  });
+});
+
+/**
+ * The manager session that ends while the password hashes (S13, S19, S23).
+ *
+ * A create and a reset hash outside every unit (S23), so the unit that stores the
+ * hash locks the actor's row again and re-reads its session: a manager whose
+ * session was revoked — by a deactivation and reactivation, a role change, a reset
+ * or a logout while argon2 ran — writes nothing.
+ */
+describe('UserManagementService: a session that ends while the password hashes (S13, S19)', () => {
+  it('refuses a create whose manager session was revoked during the hash', async () => {
+    const { service, store, sessions, passwordHasher, startSession } = harness();
+    const identity = await startSession(ADMIN);
+
+    const hash = passwordHasher.hash.bind(passwordHasher);
+    passwordHasher.hash = async (password, options) => {
+      await sessions.revoke(identity.sessionId, NOW);
+      return await hash(password, options);
+    };
+
+    await expect(
+      service.create(identity, {
+        fullName: 'Intruso',
+        username: 'intruso',
+        role: 'cashier',
+        password: 'clave intrusa 123',
+      }),
+    ).rejects.toBeInstanceOf(UnauthenticatedError);
+
+    expect(store.users.some((candidate) => candidate.username === 'intruso')).toBe(false);
+    expect(store.audit).toHaveLength(0);
+  });
+
+  it('refuses a reset whose manager session was revoked during the hash', async () => {
+    const { service, store, sessions, passwordHasher, startSession } = harness();
+    const identity = await startSession(ADMIN);
+
+    const hash = passwordHasher.hash.bind(passwordHasher);
+    passwordHasher.hash = async (password, options) => {
+      await sessions.revoke(identity.sessionId, NOW);
+      return await hash(password, options);
+    };
+
+    await expect(
+      service.resetPassword(identity, CASHIER.id, 'clave intrusa 123'),
+    ).rejects.toBeInstanceOf(UnauthenticatedError);
+
+    expect(store.users.find((candidate) => candidate.id === CASHIER.id)?.passwordHash).toBe(
+      CASHIER.passwordHash,
+    );
+    expect(store.audit).toHaveLength(0);
   });
 });

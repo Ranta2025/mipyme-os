@@ -30,11 +30,12 @@ import type {
   LoginFailureWindowState,
   LoginThrottleRepository,
 } from '../application/ports/login-throttle.repository';
-import type { NewSession, SessionRepository } from '../application/ports/session.repository';
 import type {
+  NewSession,
   RevokeUserSessionsInput,
-  SessionRevocationRepository,
-} from '../application/ports/session-revocation.repository';
+  SessionRepository,
+} from '../application/ports/session.repository';
+
 import type { NewUser, UserRepository } from '../application/ports/user.repository';
 import type {
   UserActiveChange,
@@ -44,7 +45,12 @@ import type {
   UserPasswordHashChange,
 } from '../application/ports/user-management.repository';
 import { UsernameAlreadyTakenError } from '../domain/identity-errors';
-import { loginThrottleLockNames } from '../domain/login-throttle';
+import {
+  loginThrottleBucketName,
+  loginThrottleLockNames,
+  loginThrottlePairName,
+  type LoginThrottleBucket,
+} from '../domain/login-throttle';
 import { normalizeUsername } from '../domain/username';
 
 export interface IdentitySnapshot {
@@ -333,7 +339,7 @@ export class FakeUserRepository implements UserRepository, UserManagementReposit
   }
 }
 
-export class FakeSessionRepository implements SessionRepository, SessionRevocationRepository {
+export class FakeSessionRepository implements SessionRepository {
   constructor(private readonly store: FakeIdentityStore) {}
 
   create(input: NewSession): Promise<Session> {
@@ -432,18 +438,27 @@ export class FakeLoginThrottleRepository implements LoginThrottleRepository {
   }
 
   countFailures(query: LoginFailureWindow): Promise<LoginFailureWindowState> {
-    const failures = this.store.audit
-      .filter(
-        (entry) =>
-          (entry.event === 'login_failed' || entry.event === 'password_change_failed') &&
-          entry.occurredAt.getTime() >= query.since.getTime() &&
-          (entry.username === query.username || entry.address === query.address),
-      )
-      .map((entry) => entry.occurredAt.getTime())
-      .sort((left, right) => left - right);
+    const counted = this.store.audit.filter(
+      (entry) =>
+        (entry.event === 'login_failed' || entry.event === 'password_change_failed') &&
+        entry.occurredAt.getTime() >= query.since.getTime() &&
+        (entry.username === query.username || entry.address === query.address),
+    );
+    const oldestOf = (entries: readonly AuditEntry[]): Date | null =>
+      entries.length === 0
+        ? null
+        : new Date(Math.min(...entries.map((entry) => entry.occurredAt.getTime())));
+    const ofUsername = counted.filter((entry) => entry.username === query.username);
+    const ofAddress = counted.filter((entry) => entry.address === query.address);
     return Promise.resolve({
-      failures: failures.length,
-      oldestFailureAt: failures.length === 0 ? null : new Date(failures[0] ?? 0),
+      failures: counted.length,
+      oldestFailureAt: oldestOf(counted),
+      // The union of the two buckets, and each bucket on its own: the use case
+      // remembers only the window that really reached the limit (S3, S23).
+      usernameFailures: ofUsername.length,
+      oldestUsernameFailureAt: oldestOf(ofUsername),
+      addressFailures: ofAddress.length,
+      oldestAddressFailureAt: oldestOf(ofAddress),
     });
   }
 }
@@ -454,27 +469,37 @@ export class FakeLoginThrottleRepository implements LoginThrottleRepository {
  * what the use cases did with it, and lets a test occupy a bucket on purpose.
  */
 export class FakeLoginAdmission implements LoginAdmissionRepository {
-  readonly reservations: { readonly username: string; readonly address: string; readonly slots: number }[] =
-    [];
+  readonly reservations: {
+    readonly username: string;
+    readonly address: string;
+    readonly slots: number;
+  }[] = [];
   /** Windows this process was told are exhausted, in the order it was told (S23). */
-  readonly exhaustedWindows: { readonly username: string; readonly address: string; readonly until: Date }[] =
-    [];
+  readonly exhaustedWindows: { readonly bucket: LoginThrottleBucket; readonly until: Date }[] = [];
   private readonly inFlightByBucket = new Map<string, number>();
   private readonly exhaustedUntilByBucket = new Map<string, number>();
+  private readonly exhaustedUntilByPair = new Map<string, number>();
 
-  markWindowExhausted(key: LoginAttemptKey, until: Date): void {
-    this.exhaustedWindows.push({ username: key.username, address: key.address, until });
-    for (const name of loginThrottleLockNames(key)) {
-      if ((this.exhaustedUntilByBucket.get(name) ?? 0) < until.getTime()) {
-        this.exhaustedUntilByBucket.set(name, until.getTime());
-      }
+  markWindowExhausted(bucket: LoginThrottleBucket, until: Date): void {
+    this.exhaustedWindows.push({ bucket, until });
+    const instant = until.getTime();
+    const windows =
+      bucket.kind === 'pair' ? this.exhaustedUntilByPair : this.exhaustedUntilByBucket;
+    const name =
+      bucket.kind === 'pair' ? loginThrottlePairName(bucket) : loginThrottleBucketName(bucket);
+    if ((windows.get(name) ?? 0) < instant) {
+      windows.set(name, instant);
     }
   }
 
   isWindowExhausted(key: LoginAttemptKey, now: Date): boolean {
-    return loginThrottleLockNames(key).some(
-      (name) => (this.exhaustedUntilByBucket.get(name) ?? 0) > now.getTime(),
-    );
+    const instant = now.getTime();
+    return [
+      ...loginThrottleLockNames(key).map(
+        (name) => (this.exhaustedUntilByBucket.get(name) ?? 0) > instant,
+      ),
+      (this.exhaustedUntilByPair.get(loginThrottlePairName(key)) ?? 0) > instant,
+    ].some(Boolean);
   }
 
   inFlight(key: LoginAttemptKey): number {

@@ -18,10 +18,6 @@ import {
 } from './application/ports/login-throttle.repository';
 import { SESSION_REPOSITORY, type SessionRepository } from './application/ports/session.repository';
 import {
-  SESSION_REVOCATION_REPOSITORY,
-  type SessionRevocationRepository,
-} from './application/ports/session-revocation.repository';
-import {
   USER_MANAGEMENT_REPOSITORY,
   type UserManagementRepository,
 } from './application/ports/user-management.repository';
@@ -122,12 +118,6 @@ import { SetupController } from './interface/setup.controller';
     {
       provide: SESSION_REPOSITORY,
       useFactory: (unitOfWork: PostgresUnitOfWork): SessionRepository =>
-        new PostgresSessionRepository(unitOfWork),
-      inject: [PostgresUnitOfWork],
-    },
-    {
-      provide: SESSION_REVOCATION_REPOSITORY,
-      useFactory: (unitOfWork: PostgresUnitOfWork): SessionRevocationRepository =>
         new PostgresSessionRepository(unitOfWork),
       inject: [PostgresUnitOfWork],
     },
@@ -285,19 +275,29 @@ import { SetupController } from './interface/setup.controller';
       useFactory: (
         unitOfWork: PostgresUnitOfWork,
         users: UserManagementRepository,
-        sessions: SessionRevocationRepository,
+        sessions: SessionRepository,
         audit: AuditRepository,
         passwordHasher: PasswordHasher,
         clock: Clock,
+        config: AppConfig,
       ): UserManagementService =>
-        new UserManagementService({ unitOfWork, users, sessions, audit, passwordHasher, clock }),
+        new UserManagementService({
+          unitOfWork,
+          users,
+          sessions,
+          audit,
+          passwordHasher,
+          clock,
+          sessionPolicy: sessionExpiryPolicyFrom(config),
+        }),
       inject: [
         PostgresUnitOfWork,
         USER_MANAGEMENT_REPOSITORY,
-        SESSION_REVOCATION_REPOSITORY,
+        SESSION_REPOSITORY,
         AUDIT_REPOSITORY,
         PASSWORD_HASHER,
         CLOCK,
+        APP_CONFIG,
       ],
     },
     {
@@ -305,7 +305,7 @@ import { SetupController } from './interface/setup.controller';
       useFactory: (
         unitOfWork: PostgresUnitOfWork,
         users: UserManagementRepository,
-        sessions: SessionRevocationRepository,
+        sessions: SessionRepository,
         audit: AuditRepository,
         throttleAttempts: LoginThrottleRepository,
         admissions: LoginAdmissionRepository,
@@ -322,12 +322,13 @@ import { SetupController } from './interface/setup.controller';
           admissions,
           passwordHasher,
           clock,
+          sessionPolicy: sessionExpiryPolicyFrom(config),
           throttle: loginThrottlePolicyFrom(config),
         }),
       inject: [
         PostgresUnitOfWork,
         USER_MANAGEMENT_REPOSITORY,
-        SESSION_REVOCATION_REPOSITORY,
+        SESSION_REPOSITORY,
         AUDIT_REPOSITORY,
         LOGIN_THROTTLE_REPOSITORY,
         LOGIN_ADMISSION_REPOSITORY,
