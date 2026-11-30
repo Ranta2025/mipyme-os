@@ -64,7 +64,10 @@ async function count() {
  * Keeps the throttle of a key taken from another connection, the way a request
  * inside its critical section holds it, and returns the handle that releases it.
  */
-async function holdThrottle(key: { username: string; address: string }): Promise<() => Promise<void>> {
+async function holdThrottle(key: {
+  username: string;
+  address: string;
+}): Promise<() => Promise<void>> {
   let release: () => void = () => undefined;
   const held = new Promise<void>((resolve) => {
     release = resolve;
@@ -115,6 +118,22 @@ describe('PostgresLoginThrottleRepository count (S3, S22, S24)', () => {
     await append('login_failed', NOW, 'beto', KEY.address);
 
     await expect(count()).resolves.toMatchObject({ failures: 1 });
+  });
+
+  it('reports the count and the oldest instant of each bucket, not only of the union (S3, S23)', async () => {
+    const ofUsername = new Date('2025-12-31T23:55:00Z');
+    const ofAddress = new Date('2025-12-31T23:52:00Z');
+    // One failure of this username from another address and one of another
+    // username from this address: the union is two, each bucket one.
+    await append('login_failed', ofUsername, KEY.username, '10.0.0.7');
+    await append('login_failed', ofAddress, 'beto', KEY.address);
+
+    const state = await count();
+
+    expect(state).toMatchObject({ failures: 2, usernameFailures: 1, addressFailures: 1 });
+    expect(state.oldestUsernameFailureAt?.toISOString()).toBe(ofUsername.toISOString());
+    expect(state.oldestAddressFailureAt?.toISOString()).toBe(ofAddress.toISOString());
+    expect(state.oldestFailureAt?.toISOString()).toBe(ofAddress.toISOString());
   });
 
   it('reports the oldest failure of the window, not the latest (S23)', async () => {
@@ -180,7 +199,9 @@ describe('PostgresLoginThrottleRepository tryLock (S3, S23)', () => {
     const release = await holdThrottle(KEY);
 
     await expect(
-      unitOfWork.run(async () => await throttle.tryLock({ username: 'beto', address: KEY.address })),
+      unitOfWork.run(
+        async () => await throttle.tryLock({ username: 'beto', address: KEY.address }),
+      ),
     ).resolves.toBe(false);
 
     await release();

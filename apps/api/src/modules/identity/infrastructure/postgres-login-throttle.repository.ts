@@ -52,10 +52,20 @@ export class PostgresLoginThrottleRepository implements LoginThrottleRepository 
     const rows = await this.unitOfWork
       .currentTransaction()
       .select({
-        total: sql<number>`count(*)::int`,
+        total: sql<number>`(count(*))::int`,
         // Seconds as a float, so the driver cannot hand back a timestamp string
         // whose parsing would depend on its format (S23).
-        oldest: sql<number | null>`extract(epoch from min(${auditTable.occurredAt}))::float8`,
+        oldest: sql<number | null>`(extract(epoch from min(${auditTable.occurredAt})))::float8`,
+        // The same count and the same oldest instant, per bucket: the union can
+        // reach the limit with neither bucket at it (S3, S23).
+        usernameTotal: sql<number>`(count(*) filter (where ${auditTable.username} = ${query.username}))::int`,
+        oldestUsername: sql<
+          number | null
+        >`(extract(epoch from (min(${auditTable.occurredAt}) filter (where ${auditTable.username} = ${query.username}))))::float8`,
+        addressTotal: sql<number>`(count(*) filter (where ${auditTable.address} = ${query.address}))::int`,
+        oldestAddress: sql<
+          number | null
+        >`(extract(epoch from (min(${auditTable.occurredAt}) filter (where ${auditTable.address} = ${query.address}))))::float8`,
       })
       .from(auditTable)
       .where(
@@ -66,11 +76,13 @@ export class PostgresLoginThrottleRepository implements LoginThrottleRepository 
         ),
       );
     const row = rows[0];
-    const oldest = row?.oldest ?? null;
     return {
       failures: row?.total ?? 0,
-      oldestFailureAt:
-        oldest === null || !Number.isFinite(oldest) ? null : new Date(Math.round(oldest * 1000)),
+      oldestFailureAt: instantOf(row?.oldest),
+      usernameFailures: row?.usernameTotal ?? 0,
+      oldestUsernameFailureAt: instantOf(row?.oldestUsername),
+      addressFailures: row?.addressTotal ?? 0,
+      oldestAddressFailureAt: instantOf(row?.oldestAddress),
     };
   }
 
@@ -114,6 +126,14 @@ export class PostgresLoginThrottleRepository implements LoginThrottleRepository 
 const LOCK_CLAIM_ATTEMPTS = 3;
 /** Pause between two claims: the critical sections of a unit are that short. */
 const LOCK_CLAIM_PAUSE_MS = 2;
+
+/** The instant of a count read as epoch seconds, or `null` when it is empty. */
+function instantOf(epochSeconds: number | null | undefined): Date | null {
+  if (epochSeconds === null || epochSeconds === undefined || !Number.isFinite(epochSeconds)) {
+    return null;
+  }
+  return new Date(Math.round(epochSeconds * 1000));
+}
 
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => {

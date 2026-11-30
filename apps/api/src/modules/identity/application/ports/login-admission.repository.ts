@@ -1,3 +1,4 @@
+import type { LoginThrottleBucket } from '../../domain/login-throttle';
 import type { LoginAttemptKey } from './login-throttle.repository';
 
 /**
@@ -16,10 +17,17 @@ import type { LoginAttemptKey } from './login-throttle.repository';
  * 2. **Exhausted windows.** When an attempt counts the window and finds the limit
  *    reached, `markWindowExhausted` remembers until when. That instant is exact
  *    and not a guess: the failures are audit rows, and while the mark is in force
- *    no attempt is admitted, so no failure can be added and the window clears at
- *    the same moment the mark does — the oldest counted failure plus the window.
- *    The first attempt after it expires counts again, and re-marks if later
- *    failures still hold the limit.
+ *    no attempt of the marked window is admitted, so no failure can be added and
+ *    the window clears at the same moment the mark does — the oldest counted
+ *    failure of that window plus the window. The first attempt after it expires
+ *    counts again, and re-marks if later failures still hold the limit.
+ *
+ *    The mark never covers more than the database would refuse: the count is the
+ *    union of a username and an address, so reaching it does not say which bucket
+ *    filled it, and a mark of both would lock out a username whose only failure
+ *    came from an already exhausted address (S3). Only a bucket that reached the
+ *    limit on its own is marked; otherwise the mark is the exact pair of the
+ *    attempt, which closes that username from that address and nothing else.
  *
  * Nothing here is state of the business: the failure count is the audit trail, and
  * a restart loses only the marks, which the next unit re-reads from the database.
@@ -44,11 +52,12 @@ export interface LoginAdmissionRepository {
    */
   reserve(key: LoginAttemptKey, slots: number): LoginAdmission | undefined;
   /**
-   * Remembers that the window of these buckets is exhausted until `until`, so the
-   * attempts that come before that instant are refused without counting or
-   * locking (S23).
+   * Remembers that one window is exhausted until `until`, so the attempts it
+   * closes are refused without counting or locking (S23). Only a bucket the
+   * database count itself would refuse may be marked: a bucket that reached the
+   * limit on its own, or the exact pair of the attempt when only the union did.
    */
-  markWindowExhausted(key: LoginAttemptKey, until: Date): void;
-  /** Whether a window these buckets share is still exhausted at `now`. */
+  markWindowExhausted(bucket: LoginThrottleBucket, until: Date): void;
+  /** Whether a window this attempt belongs to is still exhausted at `now`. */
   isWindowExhausted(key: LoginAttemptKey, now: Date): boolean;
 }

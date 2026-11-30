@@ -255,6 +255,74 @@ describe('LoginService (S3)', () => {
     expect(unitOfWork.open).toBe(0);
   });
 
+  it('refuses from memory only what the count of the database would also refuse (S3, S23)', async () => {
+    const { service, store } = harness();
+    // Two failures of other usernames and one of `ana`, all from one address: the
+    // address reaches the limit and the username of the next attempt does not.
+    for (const username of ['uno', 'dos']) {
+      store.audit.push({
+        businessId: 'business-1',
+        event: 'login_failed',
+        actorUserId: null,
+        username,
+        address: '10.0.0.5',
+        occurredAt: NOW,
+      });
+    }
+    store.audit.push({
+      businessId: 'business-1',
+      event: 'login_failed',
+      actorUserId: null,
+      username: 'ana',
+      address: '10.0.0.5',
+      occurredAt: NOW,
+    });
+
+    // The fifth attempt of the address: the union reaches the limit.
+    await expect(
+      service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.5' }),
+    ).resolves.toEqual({ kind: 'throttled' });
+
+    // The next attempt counts one failure for `ana` and none for its address, so
+    // the database would let it in: the memory of the process must not refuse it.
+    await expect(
+      service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.6' }),
+    ).resolves.toMatchObject({ kind: 'ok' });
+    expect(store.sessions).toHaveLength(1);
+  });
+
+  it('remembers nothing wider than the exact username and address when only the union reaches the limit (S3, S23)', async () => {
+    const { service, store } = harness();
+    // `ana` holds two failures from two addresses and `beto` one from a third:
+    // neither bucket of the attempt that follows reaches the limit on its own.
+    for (const [username, address] of [
+      ['ana', '10.0.0.1'],
+      ['ana', '10.0.0.2'],
+      ['beto', '10.0.0.3'],
+    ] as const) {
+      store.audit.push({
+        businessId: 'business-1',
+        event: 'login_failed',
+        actorUserId: null,
+        username,
+        address,
+        occurredAt: NOW,
+      });
+    }
+
+    // The union of this attempt is the limit (two of `ana` plus this address).
+    await expect(
+      service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.3' }),
+    ).resolves.toEqual({ kind: 'throttled' });
+
+    // `ana` from a clean address counts its two failures: below the limit, so the
+    // way in stays open for this username and this new address.
+    await expect(
+      service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.4' }),
+    ).resolves.toMatchObject({ kind: 'ok' });
+    expect(store.sessions).toHaveLength(1);
+  });
+
   it('stores one attempt_throttled row per throttled attempt, with no verification (S24)', async () => {
     const { service, store, clock, passwordHasher } = harness();
     await fail(service, THROTTLE.maxFailures);
@@ -477,7 +545,8 @@ describe('LoginService (S3)', () => {
   });
 });
 
-describe('LoginService when the database is the bottleneck (S23, S34)', () => {  /**
+describe('LoginService when the database is the bottleneck (S23, S34)', () => {
+  /**
    * What `pg-pool` throws when a burst keeps every connection of the process
    * busy for the whole checkout timeout: it is the pool refusing to lend a
    * connection, not the server being down (S23).
@@ -626,7 +695,11 @@ describe('LoginService under contention (S3, S7, S23, S24)', () => {
     await expect(
       service.login({ username: 'ana', password: PASSWORD, address: '10.0.0.5' }),
     ).resolves.toEqual({ kind: 'throttled' });
-    expect(admissions.exhaustedWindows).toHaveLength(1);
+    // Both buckets reached the limit on their own: each one is marked (S3, S23).
+    expect(admissions.exhaustedWindows.map((window) => window.bucket.kind)).toEqual([
+      'username',
+      'address',
+    ]);
     expect(store.audit.at(-1)).toMatchObject({ event: 'attempt_throttled' });
 
     // The next attempt is refused from memory: no lock, no count.
@@ -640,8 +713,8 @@ describe('LoginService under contention (S3, S7, S23, S24)', () => {
     // The window clears at the oldest failure plus the window, and then the
     // database is asked again (S3).
     clock.advance(THROTTLE.windowMs + 1);
-    expect(admissions.isWindowExhausted({ username: 'ana', address: '10.0.0.5' }, clock.now())).toBe(
-      false,
-    );
+    expect(
+      admissions.isWindowExhausted({ username: 'ana', address: '10.0.0.5' }, clock.now()),
+    ).toBe(false);
   });
 });

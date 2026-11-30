@@ -1,3 +1,5 @@
+import type { LoginFailureCounts } from '../../domain/login-throttle';
+
 /**
  * Driven port: the login throttle of S3, counted on the audit trail.
  *
@@ -31,17 +33,7 @@ export interface LoginFailureWindow extends LoginAttemptKey {
 }
 
 /** The counted window: how many failures, and when the oldest one happened. */
-export interface LoginFailureWindowState {
-  /** Failures of this username or this address inside the window. */
-  readonly failures: number;
-  /**
-   * Moment of the oldest counted failure, `null` when the window is empty. It is
-   * what tells the process when the window clears: an attempt that finds the
-   * limit reached can then refuse on its own until that instant, without asking
-   * the database again (S23).
-   */
-  readonly oldestFailureAt: Date | null;
-}
+export type LoginFailureWindowState = LoginFailureCounts;
 
 export interface LoginThrottleRepository {
   /**
@@ -68,9 +60,10 @@ export interface LoginThrottleRepository {
   lock(key: LoginAttemptKey): Promise<void>;
   /**
    * Failures recorded for this username **or** from this address since `since`,
-   * and the moment of the oldest one. Counts the failed logins and the failed
-   * own-password changes: both spend the same per-username and per-address budget
-   * (S22).
+   * with the oldest instants of that union and of each bucket. Counts the failed
+   * logins and the failed own-password changes: both spend the same per-username
+   * and per-address budget (S22). The per-bucket counts are what lets the use case
+   * remember only the window that really reached the limit (S3, S23).
    */
   countFailures(query: LoginFailureWindow): Promise<LoginFailureWindowState>;
 }

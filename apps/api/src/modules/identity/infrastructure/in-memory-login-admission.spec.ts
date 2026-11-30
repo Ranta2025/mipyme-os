@@ -28,9 +28,7 @@ describe('InMemoryLoginAdmission (S23)', () => {
     const admission = new InMemoryLoginAdmission();
 
     expect(admission.reserve(ANA, 1)).toBeDefined();
-    expect(
-      admission.reserve({ username: 'beto', address: '10.0.0.6' }, 1),
-    ).toBeDefined();
+    expect(admission.reserve({ username: 'beto', address: '10.0.0.6' }, 1)).toBeDefined();
     expect(admission.inFlight({ username: 'beto', address: '10.0.0.6' })).toBe(1);
   });
 
@@ -60,44 +58,82 @@ describe('InMemoryLoginAdmission exhausted windows (S23)', () => {
   const UNTIL = new Date(NOW.getTime() + 60_000);
   const AFTER = new Date(UNTIL.getTime() + 1);
 
-  it('remembers a window as exhausted until the instant it clears', () => {
+  it('remembers a username window until the instant it clears', () => {
     const admission = new InMemoryLoginAdmission();
     expect(admission.isWindowExhausted(ANA, NOW)).toBe(false);
 
-    admission.markWindowExhausted(ANA, UNTIL);
+    admission.markWindowExhausted({ kind: 'username', username: ANA.username }, UNTIL);
 
+    // Every address of that username, and no other username (S3).
     expect(admission.isWindowExhausted(ANA, NOW)).toBe(true);
-    // Both buckets are marked: the username and the address share the mark.
-    expect(
-      admission.isWindowExhausted({ username: 'beto', address: ANA.address }, NOW),
-    ).toBe(true);
+    expect(admission.isWindowExhausted({ username: ANA.username, address: '10.0.0.6' }, NOW)).toBe(
+      true,
+    );
+    expect(admission.isWindowExhausted({ username: 'beto', address: ANA.address }, NOW)).toBe(
+      false,
+    );
     // At the instant the window clears the mark is gone, so the next attempt
     // counts again instead of refusing for ever.
     expect(admission.isWindowExhausted(ANA, UNTIL)).toBe(false);
     expect(admission.isWindowExhausted(ANA, AFTER)).toBe(false);
   });
 
-  it('keeps only the latest instant of a bucket', () => {
+  it('remembers an address window without closing the usernames that used it', () => {
     const admission = new InMemoryLoginAdmission();
-    admission.markWindowExhausted(ANA, UNTIL);
-    admission.markWindowExhausted(ANA, new Date(UNTIL.getTime() + 30_000));
-    admission.markWindowExhausted(ANA, NOW);
+
+    admission.markWindowExhausted({ kind: 'address', address: ANA.address }, UNTIL);
+
+    expect(admission.isWindowExhausted({ username: 'beto', address: ANA.address }, NOW)).toBe(true);
+    // The username that failed once from that address keeps its own window: the
+    // count of the database for another address is below the limit (S3, S23).
+    expect(admission.isWindowExhausted({ username: ANA.username, address: '10.0.0.6' }, NOW)).toBe(
+      false,
+    );
+  });
+
+  it('remembers one exact pair without closing the buckets around it', () => {
+    const admission = new InMemoryLoginAdmission();
+
+    admission.markWindowExhausted(
+      { kind: 'pair', username: ANA.username, address: ANA.address },
+      UNTIL,
+    );
+
+    expect(admission.isWindowExhausted(ANA, NOW)).toBe(true);
+    expect(admission.isWindowExhausted({ username: ANA.username, address: '10.0.0.6' }, NOW)).toBe(
+      false,
+    );
+    expect(admission.isWindowExhausted({ username: 'beto', address: ANA.address }, NOW)).toBe(
+      false,
+    );
+  });
+
+  it('keeps only the latest instant of a window', () => {
+    const admission = new InMemoryLoginAdmission();
+    admission.markWindowExhausted({ kind: 'username', username: ANA.username }, UNTIL);
+    admission.markWindowExhausted(
+      { kind: 'username', username: ANA.username },
+      new Date(UNTIL.getTime() + 30_000),
+    );
+    admission.markWindowExhausted({ kind: 'username', username: ANA.username }, NOW);
 
     expect(admission.isWindowExhausted(ANA, new Date(UNTIL.getTime() + 1))).toBe(true);
   });
 
-  it('does not mark the buckets of another username and another address', () => {
+  it('does not mark the windows of another username and another address', () => {
     const admission = new InMemoryLoginAdmission();
-    admission.markWindowExhausted(ANA, UNTIL);
+    admission.markWindowExhausted({ kind: 'username', username: ANA.username }, UNTIL);
+    admission.markWindowExhausted({ kind: 'address', address: ANA.address }, UNTIL);
 
-    expect(
-      admission.isWindowExhausted({ username: 'beto', address: '10.0.0.6' }, NOW),
-    ).toBe(false);
+    expect(admission.isWindowExhausted({ username: 'beto', address: '10.0.0.6' }, NOW)).toBe(false);
   });
 
   it('does not touch the slots: a mark is not an attempt in flight', () => {
     const admission = new InMemoryLoginAdmission();
-    admission.markWindowExhausted(ANA, UNTIL);
+    admission.markWindowExhausted(
+      { kind: 'pair', username: ANA.username, address: ANA.address },
+      UNTIL,
+    );
 
     expect(admission.inFlight(ANA)).toBe(0);
     expect(admission.reserve(ANA, 1)).toBeDefined();
