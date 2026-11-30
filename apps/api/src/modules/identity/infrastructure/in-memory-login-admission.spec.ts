@@ -54,3 +54,52 @@ describe('InMemoryLoginAdmission (S23)', () => {
     expect(admission.inFlight(ANA)).toBe(0);
   });
 });
+
+describe('InMemoryLoginAdmission exhausted windows (S23)', () => {
+  const NOW = new Date('2026-01-01T00:00:00.000Z');
+  const UNTIL = new Date(NOW.getTime() + 60_000);
+  const AFTER = new Date(UNTIL.getTime() + 1);
+
+  it('remembers a window as exhausted until the instant it clears', () => {
+    const admission = new InMemoryLoginAdmission();
+    expect(admission.isWindowExhausted(ANA, NOW)).toBe(false);
+
+    admission.markWindowExhausted(ANA, UNTIL);
+
+    expect(admission.isWindowExhausted(ANA, NOW)).toBe(true);
+    // Both buckets are marked: the username and the address share the mark.
+    expect(
+      admission.isWindowExhausted({ username: 'beto', address: ANA.address }, NOW),
+    ).toBe(true);
+    // At the instant the window clears the mark is gone, so the next attempt
+    // counts again instead of refusing for ever.
+    expect(admission.isWindowExhausted(ANA, UNTIL)).toBe(false);
+    expect(admission.isWindowExhausted(ANA, AFTER)).toBe(false);
+  });
+
+  it('keeps only the latest instant of a bucket', () => {
+    const admission = new InMemoryLoginAdmission();
+    admission.markWindowExhausted(ANA, UNTIL);
+    admission.markWindowExhausted(ANA, new Date(UNTIL.getTime() + 30_000));
+    admission.markWindowExhausted(ANA, NOW);
+
+    expect(admission.isWindowExhausted(ANA, new Date(UNTIL.getTime() + 1))).toBe(true);
+  });
+
+  it('does not mark the buckets of another username and another address', () => {
+    const admission = new InMemoryLoginAdmission();
+    admission.markWindowExhausted(ANA, UNTIL);
+
+    expect(
+      admission.isWindowExhausted({ username: 'beto', address: '10.0.0.6' }, NOW),
+    ).toBe(false);
+  });
+
+  it('does not touch the slots: a mark is not an attempt in flight', () => {
+    const admission = new InMemoryLoginAdmission();
+    admission.markWindowExhausted(ANA, UNTIL);
+
+    expect(admission.inFlight(ANA)).toBe(0);
+    expect(admission.reserve(ANA, 1)).toBeDefined();
+  });
+});

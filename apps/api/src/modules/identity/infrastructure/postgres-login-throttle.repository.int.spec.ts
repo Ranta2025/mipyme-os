@@ -8,12 +8,13 @@ import { PostgresAuditRepository } from './postgres-audit.repository';
 import { PostgresLoginThrottleRepository } from './postgres-login-throttle.repository';
 
 /**
- * The throttle against PostgreSQL (S3, S22, S24).
+ * The throttle against PostgreSQL (S3, S22, S23, S24).
  *
  * The use case tests prove the rule with fakes; these prove what only the server
- * can: which events the count reads, and that the advisory lock of an attempt
- * really serialises two connections, so the second attempt sees the failure the
- * first one committed (reserve, then verify).
+ * can: which events the count reads, when the oldest failure of the window
+ * happened (S23 refuses from memory until then), and that the claim of an attempt
+ * is granted to one connection only and **refused, never queued**, while another
+ * one holds it.
  */
 const KEY = { username: 'ana', address: '10.0.0.5' };
 const NOW = new Date('2026-01-01T00:00:00Z');
@@ -55,40 +56,36 @@ async function append(
   });
 }
 
-async function count(): Promise<number> {
+async function count() {
   return await unitOfWork.run(async () => await throttle.countFailures(WINDOW));
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => {
-    setTimeout(resolve, ms);
+/**
+ * Keeps the throttle of a key taken from another connection, the way a request
+ * inside its critical section holds it, and returns the handle that releases it.
+ */
+async function holdThrottle(key: { username: string; address: string }): Promise<() => Promise<void>> {
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
   });
-}
+  let acquired: () => void = () => undefined;
+  const isAcquired = new Promise<void>((resolve) => {
+    acquired = resolve;
+  });
 
-/** Waits until the server reports a session of this database waiting on an advisory lock. */
-async function waitForAdvisoryWait(): Promise<void> {
-  for (let attempt = 0; attempt < 300; attempt += 1) {
-    const waiting = await db.query<{ waiting: number }>(
-      `select count(*)::int as waiting
-         from pg_stat_activity
-        where datname = current_database()
-          and wait_event_type = 'Lock'
-          and wait_event = 'advisory'`,
-    );
-    if ((waiting.rows[0]?.waiting ?? 0) > 0) {
-      return;
-    }
-    await sleep(10);
-  }
-  throw new Error('la segunda transacción nunca esperó el candado de admisión');
-}
+  const holder = unitOfWork.run(async () => {
+    const locked = await throttle.tryLock(key);
+    expect(locked).toBe(true);
+    acquired();
+    await held;
+  });
+  await isAcquired;
 
-/** Whether a promise already settled, without waiting for it. */
-function settled(promise: Promise<unknown>): Promise<boolean> {
-  return Promise.race([
-    promise.then(() => true).catch(() => true),
-    sleep(0).then(() => false),
-  ]);
+  return async () => {
+    release();
+    await holder;
+  };
 }
 
 describe('PostgresLoginThrottleRepository count (S3, S22, S24)', () => {
@@ -96,7 +93,7 @@ describe('PostgresLoginThrottleRepository count (S3, S22, S24)', () => {
     await append('login_failed');
     await append('password_change_failed');
 
-    await expect(count()).resolves.toBe(2);
+    await expect(count()).resolves.toMatchObject({ failures: 2 });
   });
 
   it('does not count attempt_throttled rows', async () => {
@@ -105,76 +102,87 @@ describe('PostgresLoginThrottleRepository count (S3, S22, S24)', () => {
     }
 
     // A refused attempt must never extend the limit it just reached (S24).
-    await expect(count()).resolves.toBe(0);
+    await expect(count()).resolves.toMatchObject({ failures: 0, oldestFailureAt: null });
   });
 
   it('forgets failures that fell out of the window', async () => {
     await append('login_failed', new Date('2025-12-31T22:00:00Z'));
 
-    await expect(count()).resolves.toBe(0);
+    await expect(count()).resolves.toMatchObject({ failures: 0, oldestFailureAt: null });
   });
 
   it('counts a failure recorded for the address with another username', async () => {
     await append('login_failed', NOW, 'beto', KEY.address);
 
-    await expect(count()).resolves.toBe(1);
+    await expect(count()).resolves.toMatchObject({ failures: 1 });
+  });
+
+  it('reports the oldest failure of the window, not the latest (S23)', async () => {
+    const oldest = new Date('2025-12-31T23:50:00Z');
+    const latest = new Date('2025-12-31T23:59:00Z');
+    await append('login_failed', latest);
+    await append('login_failed', oldest);
+    // Outside the window: never the answer, the window clears by the oldest one.
+    await append('login_failed', new Date('2025-12-31T22:00:00Z'));
+
+    const state = await count();
+
+    expect(state.failures).toBe(2);
+    expect(state.oldestFailureAt?.toISOString()).toBe(oldest.toISOString());
   });
 });
 
-describe('PostgresLoginThrottleRepository lock (S3, S23)', () => {
-  it('serialises two connections, so the second attempt sees the first committed failure', async () => {
-    let release: () => void = () => undefined;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+describe('PostgresLoginThrottleRepository tryLock (S3, S23)', () => {
+  it('grants the throttle to one connection and refuses the other instead of queueing it', async () => {
+    const release = await holdThrottle(KEY);
 
-    // A unit that keeps the advisory lock, like the admission of a request that
-    // is still inside its critical section.
-    const firstAttempt = unitOfWork.run(async () => {
-      await throttle.lock(KEY);
-      await audit.append({
-        businessId: null,
-        event: 'login_failed',
-        actorUserId: null,
-        username: KEY.username,
-        address: KEY.address,
-        occurredAt: NOW,
-      });
-      await held;
-    });
+    // S23: an attempt that finds the throttle taken does not wait for it. It gets
+    // `false` after a bounded number of non-blocking claims, not after the holder
+    // commits.
+    const startedAt = Date.now();
+    const refused = await unitOfWork.run(async () => await throttle.tryLock(KEY));
+    const elapsed = Date.now() - startedAt;
+    expect(refused).toBe(false);
+    expect(elapsed).toBeLessThan(2_000);
 
-    // Another connection asks for the same lock: it cannot enter until the first
-    // unit commits.
-    const secondAttempt = unitOfWork.run(async () => {
-      await throttle.lock(KEY);
-      return await throttle.countFailures(WINDOW);
-    });
-    await waitForAdvisoryWait();
-    await expect(settled(secondAttempt)).resolves.toBe(false);
+    await release();
 
-    release();
-    await firstAttempt;
-    await expect(secondAttempt).resolves.toBe(1);
+    // Free again: the next unit claims it and reads what the holder committed.
+    await expect(unitOfWork.run(async () => await throttle.tryLock(KEY))).resolves.toBe(true);
   });
 
-  it('does not block an attempt of another username and another address', async () => {
-    let release: () => void = () => undefined;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
+  it('lets the second attempt count what the first one committed after releasing it', async () => {
+    const release = await holdThrottle(KEY);
+    // While the throttle is taken, a failure that the holder has already written
+    // is visible to every other connection (the row is committed, the lock is not
+    // what holds the count).
+    await append('login_failed');
+    await release();
+
+    const state = await unitOfWork.run(async () => {
+      expect(await throttle.tryLock(KEY)).toBe(true);
+      return await throttle.countFailures(WINDOW);
     });
-    const firstAttempt = unitOfWork.run(async () => {
-      await throttle.lock(KEY);
-      await held;
-    });
-    await sleep(20);
+    expect(state.failures).toBe(1);
+  });
+
+  it('grants a key of another username and another address at the same time', async () => {
+    const release = await holdThrottle(KEY);
 
     await expect(
-      unitOfWork.run(async () =>
-        await throttle.lock({ username: 'beto', address: '10.0.0.6' }),
-      ),
-    ).resolves.toBeUndefined();
+      unitOfWork.run(async () => await throttle.tryLock({ username: 'beto', address: '10.0.0.6' })),
+    ).resolves.toBe(true);
 
-    release();
-    await firstAttempt;
+    await release();
+  });
+
+  it('refuses a pair that shares only the address with the holder (decision 0007 order)', async () => {
+    const release = await holdThrottle(KEY);
+
+    await expect(
+      unitOfWork.run(async () => await throttle.tryLock({ username: 'beto', address: KEY.address })),
+    ).resolves.toBe(false);
+
+    await release();
   });
 });

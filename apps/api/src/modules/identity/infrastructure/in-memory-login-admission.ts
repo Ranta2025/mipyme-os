@@ -6,20 +6,26 @@ import type { LoginAttemptKey } from '../application/ports/login-throttle.reposi
 import { loginThrottleLockNames } from '../domain/login-throttle';
 
 /**
- * Admission slots of one API process (S23).
+ * What this API process remembers about the attempts of a bucket (S23).
  *
- * A `Map` of counters keyed by the same names the database locks use, so the
- * username bucket and the address bucket are the same pair on both sides. The
- * operations are synchronous, so a check-then-increment is atomic in the event
- * loop: no `await` between reading the counter and writing it, which is what
- * makes a parallel burst of requests reserve slots without racing.
+ * A `Map` keyed by the same names the database locks use, so the username bucket
+ * and the address bucket are the same pair on both sides. The operations are
+ * synchronous, so a check-then-increment is atomic in the event loop: no `await`
+ * between reading the counter and writing it, which is what makes a parallel
+ * burst reserve slots without racing.
  *
- * Nothing here is business state. If the process dies the map dies with it, and
- * the only consequence is that a burst in the new process starts with free slots;
- * the limit itself is counted in the audit trail (S3, S24).
+ * It holds two things, both transient: the slots of the attempts that are
+ * verifying a password right now, and until when a window the database reported
+ * as exhausted stays exhausted. The second one is what makes a burst cheap: the
+ * attempt that reaches the limit writes down the instant the window clears, and
+ * the thousands of attempts behind it are refused without a count and without a
+ * lock. The failures themselves are never here — they are audit rows — so the
+ * entity that survives a restart loses nothing but these caches, which the next
+ * unit re-reads.
  */
 export class InMemoryLoginAdmission implements LoginAdmissionRepository {
   private readonly inFlightByBucket = new Map<string, number>();
+  private readonly exhaustedUntilByBucket = new Map<string, number>();
 
   inFlight(key: LoginAttemptKey): number {
     return Math.max(
@@ -57,5 +63,34 @@ export class InMemoryLoginAdmission implements LoginAdmissionRepository {
         }
       },
     };
+  }
+
+  markWindowExhausted(key: LoginAttemptKey, until: Date): void {
+    const instant = until.getTime();
+    for (const name of loginThrottleLockNames(key)) {
+      // Keep the latest instant: a bucket stays exhausted while the window that
+      // holds the limit is still open.
+      if ((this.exhaustedUntilByBucket.get(name) ?? 0) < instant) {
+        this.exhaustedUntilByBucket.set(name, instant);
+      }
+    }
+  }
+
+  isWindowExhausted(key: LoginAttemptKey, now: Date): boolean {
+    const instant = now.getTime();
+    let exhausted = false;
+    for (const name of loginThrottleLockNames(key)) {
+      const until = this.exhaustedUntilByBucket.get(name);
+      if (until === undefined) {
+        continue;
+      }
+      if (until <= instant) {
+        // The window cleared: forget the mark, so the next attempt counts again.
+        this.exhaustedUntilByBucket.delete(name);
+        continue;
+      }
+      exhausted = true;
+    }
+    return exhausted;
   }
 }

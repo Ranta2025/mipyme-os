@@ -1,23 +1,28 @@
 import type { LoginAttemptKey } from './login-throttle.repository';
 
 /**
- * Driven port: the admission slots of an attempt (S23).
+ * Driven port: what this process remembers about the attempts of a bucket (S23).
  *
  * S3/S22 keep the limit in the database — the failures are audit rows — but a
- * burst must not reach argon2 before the limit is committed: an attempt verifies
- * its password *outside* any transaction, so the only way to keep the limit the
- * source of truth without holding a connection is to reserve the budget before
- * verifying.
+ * burst must not reach the database to be refused either: an attempt that needs a
+ * connection just to learn that it is over the limit is what turns a burst of
+ * logins into a queue on the pool. Two pieces of transient state make the refusal
+ * cheap:
  *
- * `reserve` is the reservation: it hands out one slot per bucket (username and
- * address) while paying work is in flight, and the attempt releases it when it
- * finishes, whatever the outcome. The count of committed failures is still what
- * decides; the slots only keep a parallel burst from spending `argon2` on
- * attempts the limit is about to refuse.
+ * 1. **Slots.** `reserve` hands out one slot per bucket (username and address)
+ *    while paying work is in flight. A burst cannot reach argon2 more times than
+ *    the budget the window leaves, and the attempt releases its slot when it
+ *    finishes, whatever the outcome.
+ * 2. **Exhausted windows.** When an attempt counts the window and finds the limit
+ *    reached, `markWindowExhausted` remembers until when. That instant is exact
+ *    and not a guess: the failures are audit rows, and while the mark is in force
+ *    no attempt is admitted, so no failure can be added and the window clears at
+ *    the same moment the mark does — the oldest counted failure plus the window.
+ *    The first attempt after it expires counts again, and re-marks if later
+ *    failures still hold the limit.
  *
- * The slots are per process on purpose: they are transient state, not state of
- * the business. The limit itself never lives here — a restart loses nothing but
- * the queue of attempts that were already in flight.
+ * Nothing here is state of the business: the failure count is the audit trail, and
+ * a restart loses only the marks, which the next unit re-reads from the database.
  */
 export const LOGIN_ADMISSION_REPOSITORY = Symbol('LoginAdmissionRepository');
 
@@ -38,4 +43,12 @@ export interface LoginAdmissionRepository {
    * (`maxFailures - failures`). `undefined` means every slot is already taken.
    */
   reserve(key: LoginAttemptKey, slots: number): LoginAdmission | undefined;
+  /**
+   * Remembers that the window of these buckets is exhausted until `until`, so the
+   * attempts that come before that instant are refused without counting or
+   * locking (S23).
+   */
+  markWindowExhausted(key: LoginAttemptKey, until: Date): void;
+  /** Whether a window these buckets share is still exhausted at `now`. */
+  isWindowExhausted(key: LoginAttemptKey, now: Date): boolean;
 }
