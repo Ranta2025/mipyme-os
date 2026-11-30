@@ -17,6 +17,7 @@ import {
   type IntegrationDatabase,
   startIntegrationDatabase,
 } from '../../../platform/testing/integration-database.test-support';
+import { PASSWORD_HASHER, type PasswordHasher } from '../domain/ports/password-hasher.port';
 
 /**
  * Both start orders of the lock pairs of the identity paths (S13, S14, S28,
@@ -65,6 +66,33 @@ afterEach(async () => {
   await app.close();
   await db.close();
 });
+
+/**
+ * Holds the next password verification of the running API until `release()` is
+ * called, and resolves `started` once a request is inside it: the attempt is then
+ * in its argon2 call with no unit of work open (S23), which is the window the
+ * S28 races are about. Every call after the release goes through untouched.
+ */
+function holdVerification(hasher: PasswordHasher): {
+  readonly started: Promise<void>;
+  readonly release: () => void;
+} {
+  let release: () => void = () => undefined;
+  let started: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const wasStarted = new Promise<void>((resolve) => {
+    started = resolve;
+  });
+  const verify = hasher.verify.bind(hasher);
+  hasher.verify = async (passwordHash: string, password: string) => {
+    started();
+    await held;
+    return await verify(passwordHash, password);
+  };
+  return { started: wasStarted, release: () => release() };
+}
 
 async function request(
   method: string,
@@ -188,29 +216,30 @@ describe('a manager reset and a login of the target started together (S19, S23)'
     }
   });
 
-  it('does not deadlock when the login is already waiting for its admission lock', async () => {
+  it('answers 429 instead of waiting when another unit holds the throttle lock (S23)', async () => {
     const owner = await ownerCookie();
     const { userId, username } = await createCashier(owner, 90);
 
-    // Fixed interleaving: the login is blocked on the admission lock while the
-    // reset runs. The older code hashed inside the row locks, so the reset could
-    // hold the row the login needed; today no unit holds a row while it waits.
-    let attempt: Promise<HttpResponse> | undefined;
-    const interleaving = db.unitOfWork.run(async () => {
-      const holderPid = await holdThrottleLock(username);
-      attempt = loginAs(username, OLD_PASSWORD);
-      await throttleWaitIsHeld(holderPid);
-      return await request('POST', identityUserPath(userId, 'password'), {
-        cookie: owner,
-        body: { password: NEW_PASSWORD },
-      });
+    // The throttle of the cashier is taken by another transaction, the way a
+    // concurrent attempt of the same bucket holds it. The login must not stand in
+    // a queue behind it: S23 refuses it, and nothing of the pool is held while a
+    // request waits for a lock.
+    const release = await holdThrottleLock(username);
+    const startedAt = Date.now();
+    const attempt = await loginAs(username, OLD_PASSWORD);
+    const elapsed = Date.now() - startedAt;
+    await release();
+
+    expect(attempt.status).toBe(429);
+    expect(elapsed).toBeLessThan(2_000);
+
+    // The refusal did not hold the reset either: the same bucket is free again
+    // and the reserved password still works.
+    const reset = await request('POST', identityUserPath(userId, 'password'), {
+      cookie: owner,
+      body: { password: NEW_PASSWORD },
     });
-
-    const reset = await interleaving;
-    const logged = await attempt!;
-
     expect(reset.status).toBe(200);
-    expect([200, 401]).toContain(logged.status);
     expect((await loginAs(username, NEW_PASSWORD)).status).toBe(200);
   });
 });
@@ -293,40 +322,35 @@ async function logoutIsHeld(): Promise<void> {
   throw new Error('el logout nunca llegó a su registro de auditoría');
 }
 
-/** Takes the throttle lock of a username, so the request of that user waits. */
-async function holdThrottleLock(username: string): Promise<number> {
-  const { rows } = await runInTransaction<{ pid: number }>(
-    db.unitOfWork,
-    'select pg_backend_pid()::int as pid',
-  );
-  const pid = rows[0]?.pid;
-  if (pid === undefined) {
-    throw new Error('la transacción de la prueba no reportó su pid');
-  }
-  await runInTransaction(
-    db.unitOfWork,
-    `select pg_advisory_xact_lock(hashtextextended('identity_login:username:${username}', 0))`,
-  );
-  return pid;
-}
+/**
+ * Takes the throttle lock of a username from another connection and keeps it
+ * until the returned handle is awaited, the way a concurrent attempt of the same
+ * bucket holds it. The handle resolves once the lock is really taken.
+ */
+async function holdThrottleLock(username: string): Promise<() => Promise<void>> {
+  let release: () => void = () => undefined;
+  const held = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  let acquired: () => void = () => undefined;
+  const isAcquired = new Promise<void>((resolve) => {
+    acquired = resolve;
+  });
 
-/** Waits until the API has a request of this username waiting on the lock. */
-async function throttleWaitIsHeld(holderPid: number): Promise<void> {
-  for (let attempt = 0; attempt < 500; attempt += 1) {
-    const waiting = await db.query(
-      `select 1 from pg_locks
-        where not granted and locktype = 'advisory' and pid <> $1
-          and pid in (select pid from pg_stat_activity
-                       where datname = current_database()
-                         and application_name = 'mipyme-os-api')`,
-      [holderPid],
+  const holder = db.unitOfWork.run(async () => {
+    await runInTransaction(
+      db.unitOfWork,
+      `select pg_advisory_xact_lock(hashtextextended('identity_login:username:${username}', 0))`,
     );
-    if ((waiting.rowCount ?? 0) > 0) {
-      return;
-    }
-    await new Promise((resolve) => setTimeout(resolve, 10));
-  }
-  throw new Error('el cambio de contraseña nunca esperó el candado de admisión');
+    acquired();
+    await held;
+  });
+  await isAcquired;
+
+  return async () => {
+    release();
+    await holder;
+  };
 }
 
 /** Login of a cashier on the app under test. */
@@ -423,21 +447,18 @@ describe('a deactivation during the own password change (S28)', () => {
     const { userId, username } = await createCashier(owner, 60);
     const current = cookieOf(await loginAs(username, OLD_PASSWORD));
 
-    // The change passes its unlocked read, and the throttle lock holds it there
-    // while the deactivation commits: the row it locks afterwards is inactive.
-    let change: Promise<HttpResponse> | undefined;
-    const interleaving = db.unitOfWork.run(async () => {
-      const holderPid = await holdThrottleLock(username);
-      change = request('POST', IDENTITY_PATHS.ownPassword, {
-        cookie: current,
-        body: { currentPassword: OLD_PASSWORD, newPassword: NEW_PASSWORD },
-      });
-      await throttleWaitIsHeld(holderPid);
-      return await request('POST', identityUserPath(userId, 'deactivate'), { cookie: owner });
+    // The change is held inside its password verification — no transaction and no
+    // connection open (S23) — while the deactivation commits. The row it locks
+    // afterwards is inactive, so the proof is of state that no longer exists.
+    const verification = holdVerification(app.app.get<PasswordHasher>(PASSWORD_HASHER));
+    const change = request('POST', IDENTITY_PATHS.ownPassword, {
+      cookie: current,
+      body: { currentPassword: OLD_PASSWORD, newPassword: NEW_PASSWORD },
     });
-
-    const off = await interleaving;
-    const changed = await change!;
+    await verification.started;
+    const off = await request('POST', identityUserPath(userId, 'deactivate'), { cookie: owner });
+    verification.release();
+    const changed = await change;
 
     expect(off.status).toBe(200);
     expect(changed.status).toBe(401);
