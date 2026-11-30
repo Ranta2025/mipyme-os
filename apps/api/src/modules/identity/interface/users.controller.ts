@@ -14,6 +14,7 @@ import {
 } from './identity.dto';
 import { throwUserManagementError, unauthenticated } from './identity-http-errors';
 import { RequirePermission } from './permission-route';
+import { uuidTargetId } from './target-user-id';
 
 /**
  * User management (S10, S11, S12, S20).
@@ -66,7 +67,7 @@ export class UsersController {
   @HttpCode(200)
   @RequirePermission('manageBasicUsers')
   async update(
-    @Param('userId') targetId: string,
+    @Param('userId') rawTargetId: string,
     @Body() body: unknown,
     @Req() request: IdentityRequest,
   ): Promise<UserResponse> {
@@ -74,6 +75,7 @@ export class UsersController {
     if (identity === undefined) {
       throw unauthenticated();
     }
+    const targetId = uuidTargetId(rawTargetId);
     const input = parseUpdateUserRequest(body);
     try {
       return { user: await this.users.update(identity, targetId, input) };
@@ -86,13 +88,14 @@ export class UsersController {
   @HttpCode(200)
   @RequirePermission('manageBasicUsers')
   async deactivate(
-    @Param('userId') targetId: string,
+    @Param('userId') rawTargetId: string,
     @Req() request: IdentityRequest,
   ): Promise<UserResponse> {
     const identity = request.identity;
     if (identity === undefined) {
       throw unauthenticated();
     }
+    const targetId = uuidTargetId(rawTargetId);
     try {
       return { user: await this.users.deactivate(identity, targetId) };
     } catch (error) {
@@ -104,13 +107,14 @@ export class UsersController {
   @HttpCode(200)
   @RequirePermission('manageBasicUsers')
   async reactivate(
-    @Param('userId') targetId: string,
+    @Param('userId') rawTargetId: string,
     @Req() request: IdentityRequest,
   ): Promise<UserResponse> {
     const identity = request.identity;
     if (identity === undefined) {
       throw unauthenticated();
     }
+    const targetId = uuidTargetId(rawTargetId);
     try {
       return { user: await this.users.reactivate(identity, targetId) };
     } catch (error) {
@@ -122,7 +126,7 @@ export class UsersController {
   @HttpCode(200)
   @RequirePermission('manageBasicUsers')
   async resetPassword(
-    @Param('userId') targetId: string,
+    @Param('userId') rawTargetId: string,
     @Body() body: unknown,
     @Req() request: IdentityRequest,
   ): Promise<PasswordChangedResponse> {
@@ -130,6 +134,7 @@ export class UsersController {
     if (identity === undefined) {
       throw unauthenticated();
     }
+    const targetId = uuidTargetId(rawTargetId);
     const input = parseResetUserPasswordRequest(body);
     try {
       await this.users.resetPassword(identity, targetId, input.password);
