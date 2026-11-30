@@ -137,6 +137,18 @@ revocación confirma no queda ninguna sesión de un estado anterior. El cambio d
 contraseña propia vuelve a leer su fila bajo bloqueo antes de verificar la contraseña
 actual, para no aceptar una prueba de un hash que ya cambió.
 
+Desde S23 ese mismo hueco existe para la **sesión** de una petición ya autenticada: crear
+un usuario, restablecer una contraseña y cambiar la propia hashean con ninguna unidad
+abierta, y en esa ventana un cierre de sesión, un cambio de rol, una desactivación o un
+restablecimiento pueden revocar la sesión que hizo la petición. Por eso la unidad que
+guarda el hash bloquea primero la fila del actor —el orden de esta decisión— y **vuelve a
+leer su sesión** (`application/live-session.ts`): revocada, vencida o de otro usuario,
+responde `401` y no escribe nada. La fila del usuario es el punto de serialización, y por
+eso la relectura basta sin bloquear la fila de la sesión: todo camino que revoca sesiones
+—cierre de sesión, restablecimiento, cambio propio, desactivación, cambio de rol— bloquea
+esa fila antes de tocar las sesiones, así que la revocación o ya confirmó cuando se lee, o
+espera a esta unidad y revoca la sesión que acaba de quedar.
+
 Un identificador de usuario que no es un `uuid` responde `404` del mismo modo que uno de
 otro negocio: la validación ocurre en la interfaz antes de cualquier consulta, porque la
 base rechazaría la conversión con un `500`.

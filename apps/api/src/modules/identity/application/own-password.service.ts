@@ -2,18 +2,23 @@ import { isDatabaseContention } from '../../../kernel/database-contention';
 import type { UnitOfWork } from '../../../kernel/unit-of-work';
 import type { AuditRepository } from './ports/audit.repository';
 import type { LoginAdmission, LoginAdmissionRepository } from './ports/login-admission.repository';
-import type {
-  LoginAttemptKey,
-  LoginFailureWindowState,
-  LoginThrottleRepository,
-} from './ports/login-throttle.repository';
-import type { SessionRevocationRepository } from './ports/session-revocation.repository';
+import type { LoginAttemptKey, LoginThrottleRepository } from './ports/login-throttle.repository';
+import type { SessionRepository } from './ports/session.repository';
 import type { UserManagementRepository } from './ports/user-management.repository';
 import type { AuthenticatedSession } from './session.service';
-import { isThrottled, throttleWindowStart, type LoginThrottlePolicy } from '../domain/login-throttle';
+import {
+  exhaustedWindowMarks,
+  isThrottled,
+  throttleWindowStart,
+  windowAfterFailure,
+  type LoginFailureCounts,
+  type LoginThrottlePolicy,
+} from '../domain/login-throttle';
 import { UnauthenticatedError } from '../domain/identity-errors';
+import { requireLiveSession } from './live-session';
 import type { Clock } from '../domain/ports/clock.port';
 import type { PasswordHasher } from '../domain/ports/password-hasher.port';
+import type { SessionExpiryPolicy } from '../domain/session';
 import { normalizeUsername } from '../domain/username';
 import type { User } from '../domain/user';
 
@@ -38,7 +43,9 @@ import type { User } from '../domain/user';
  *    work open.
  * 3. **Write.** One short unit locks the own row and compares the stored hash with
  *    the one that was verified: a reset committed meanwhile is a `401` like any
- *    ended session, never a proof of an old password (S13).
+ *    ended session, never a proof of an old password (S13). In that same unit it
+ *    re-reads the session of the request, because a logout, a role change or a
+ *    deactivation can have ended it while the new password hashed (S13, S28).
  * 4. A wrong current password writes `password_change_failed` (or
  *    `attempt_throttled` when the last slot of the window went to another attempt)
  *    in its own short unit.
@@ -53,19 +60,18 @@ import type { User } from '../domain/user';
 export const OWN_PASSWORD_SERVICE = Symbol('OwnPasswordService');
 
 export type OwnPasswordResult =
-  | { readonly kind: 'ok' }
-  | { readonly kind: 'wrong' }
-  | { readonly kind: 'throttled' };
+  { readonly kind: 'ok' } | { readonly kind: 'wrong' } | { readonly kind: 'throttled' };
 
 export interface OwnPasswordServiceDependencies {
   readonly unitOfWork: UnitOfWork;
   readonly users: UserManagementRepository;
-  readonly sessions: SessionRevocationRepository;
+  readonly sessions: SessionRepository;
   readonly audit: AuditRepository;
   readonly throttleAttempts: LoginThrottleRepository;
   readonly admissions: LoginAdmissionRepository;
   readonly passwordHasher: PasswordHasher;
   readonly clock: Clock;
+  readonly sessionPolicy: SessionExpiryPolicy;
   readonly throttle: LoginThrottlePolicy;
 }
 
@@ -182,17 +188,28 @@ export class OwnPasswordService {
     );
   }
 
-  /** Remembers until when the window of these buckets is exhausted (S23). */
+  /**
+   * Remembers until when the window is exhausted (S23), with the rule of
+   * `exhaustedWindowMarks`: only a bucket that reached the limit on its own, or
+   * the exact pair when the union did (S3).
+   */
   private rememberExhaustedWindow(
     key: LoginAttemptKey,
-    window: LoginFailureWindowState,
+    window: LoginFailureCounts,
     now: Date,
   ): void {
-    const oldest = window.oldestFailureAt ?? now;
-    this.deps.admissions.markWindowExhausted(
-      key,
-      new Date(oldest.getTime() + this.deps.throttle.windowMs),
-    );
+    for (const mark of exhaustedWindowMarks(this.deps.throttle, key, window, now)) {
+      this.deps.admissions.markWindowExhausted(mark.bucket, mark.until);
+    }
+  }
+
+  /** Remembers the window this attempt's own failure just closed (S23). */
+  private rememberExhaustedAfterFailure(
+    key: LoginAttemptKey,
+    window: LoginFailureCounts,
+    now: Date,
+  ): void {
+    this.rememberExhaustedWindow(key, windowAfterFailure(window, now), now);
   }
 
   /**
@@ -218,6 +235,17 @@ export class OwnPasswordService {
         // verified: the proof is of state that no longer exists (S13, S14).
         throw new UnauthenticatedError();
       }
+      // The session itself can end while the new password hashes (S13, S23): the
+      // own row is already locked, which is the lock every revoking path takes
+      // before touching the session rows (decision 0007).
+      await requireLiveSession(
+        {
+          sessions: this.deps.sessions,
+          clock: this.deps.clock,
+          sessionPolicy: this.deps.sessionPolicy,
+        },
+        input.identity,
+      );
 
       await this.deps.users.setPasswordHash({
         id: actor.id,
@@ -266,9 +294,8 @@ export class OwnPasswordService {
       }
 
       await this.appendFailure(admission.actor, key, now);
-      const failures = window.failures + 1;
-      if (failures >= this.deps.throttle.maxFailures) {
-        this.rememberExhaustedWindow(key, { failures, oldestFailureAt: window.oldestFailureAt }, now);
+      if (window.failures + 1 >= this.deps.throttle.maxFailures) {
+        this.rememberExhaustedAfterFailure(key, window, now);
       }
       return { kind: 'wrong' } as const;
     });
@@ -289,11 +316,7 @@ export class OwnPasswordService {
   }
 
   /** One row per refused attempt, never counted by the throttle (S24). */
-  private async recordThrottled(
-    actor: User,
-    key: LoginAttemptKey,
-    at: Date,
-  ): Promise<void> {
+  private async recordThrottled(actor: User, key: LoginAttemptKey, at: Date): Promise<void> {
     await this.deps.audit.append({
       businessId: actor.businessId,
       event: 'attempt_throttled',

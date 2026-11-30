@@ -59,11 +59,13 @@ ventana agotada que el proceso recuerda.
 ## Plazas y ventanas agotadas, por proceso
 
 `InMemoryLoginAdmission` (`infrastructure/in-memory-login-admission.ts`) guarda dos cosas
-de este proceso, con las **mismas claves** que los candados de la base
-(`loginThrottleLockNames`: usuario y dirección, ordenadas): los intentos que están
-verificando ahora mismo —las plazas— y hasta cuándo una ventana que la base reportó
-agotada sigue agotada. Las plazas entregan una reserva por cubo mientras el presupuesto
-de la ventana lo permita: la reserva pide `maxFailures - fallos` plazas. Por eso:
+de este proceso: los intentos que están verificando ahora mismo —las plazas— y hasta cuándo
+una ventana que la base reportó agotada sigue agotada. Las plazas usan las **mismas claves**
+que los candados de la base (`loginThrottleLockNames`: usuario y dirección, ordenadas), y las
+marcas usan la clave del cubo que se marca —la misma de su candado— o la del par exacto
+(`loginThrottlePairName`), que ningún candado de la base usa. Las plazas entregan una
+reserva por cubo mientras el presupuesto de la ventana lo permita: la reserva pide
+`maxFailures - fallos` plazas. Por eso:
 
 - una ráfaga que ya llenó el presupuesto se rechaza **sin contar la ventana, sin tomar el
   candado de la base y sin argon2**: la respuesta es rápida y la conexión de esa unidad
@@ -78,14 +80,28 @@ de la ventana lo permita: la reserva pide `maxFailures - fallos` plazas. Por eso
 
 **La ventana agotada se recuerda hasta su instante exacto.** Cuando una unidad cuenta los
 fallos y encuentra el límite alcanzado —al reservar o al escribir un fallo— guarda en el
-mapa el instante en que la ventana se abre: el fallo contado más antiguo
-(`oldestFailureAt`, que `countFailures` devuelve junto con el total) más `windowMs`. No es
-una estimación: mientras la marca vale no se admite ningún intento, así que no se puede
-agregar ningún fallo, y la ventana se abre exactamente cuando el fallo más antiguo sale
-de ella. El primer intento posterior a ese instante vuelve a contar —la marca se borra al
-consultarla vencida— y, si los fallos que quedan siguen sosteniendo el límite, la vuelve a
-marcar. La marca es por cubo (usuario y dirección independientes) y se queda con el
-instante mayor cuando dos unidades marcan el mismo cubo.
+mapa el instante en que la ventana se abre: el fallo contado más antiguo del cubo que se
+marca (`oldestFailureAt`, que `countFailures` devuelve junto con el total) más `windowMs`.
+No es una estimación: mientras la marca vale no se admite ningún intento de ese cubo, así
+que no se puede agregar ningún fallo, y la ventana se abre exactamente cuando el fallo más
+antiguo sale de ella. El primer intento posterior a ese instante vuelve a contar —la marca
+se borra al consultarla vencida— y, si los fallos que quedan siguen sosteniendo el límite,
+la vuelve a marcar. Cuando dos unidades marcan el mismo cubo se queda con el instante
+mayor.
+
+**La marca nunca cubre más de lo que la base rechazaría.** `countFailures` cuenta la
+**unión** de los dos cubos, así que llegar al límite no dice cuál lo llenó: un intento
+puede tocar el límite porque su nombre de usuario acumula un solo fallo y su dirección
+está agotada. Marcar los dos cubos en ese caso bloquea para toda la ventana un nombre de
+usuario que la base todavía dejaría entrar —y con él a la persona que, con la contraseña
+correcta y desde su propia dirección, no ha fallado nunca—. Por eso `countFailures`
+devuelve, además de la unión, el total y el instante más antiguo de **cada** cubo, y la
+regla de `exhaustedWindowMarks` (`domain/login-throttle.ts`) marca solo el cubo que llegó
+al límite por sí mismo; cuando ninguno lo hizo, marca el **par exacto** de usuario y
+dirección, que es la ventana más ancha que esa unión realmente cierra: ese nombre de
+usuario desde esa dirección, y nada más. Una marca que vence antes de tiempo solo cuesta
+un conteo nuevo; una que dura de más rechaza un intento que la base permite, que es el
+defecto que esta regla corrige.
 
 El rechazo rápido no es gratis: sigue escribiendo su fila `attempt_throttled` (S24), que
 el ingreso atribuye al negocio del usuario cuando lo conoce. Lo que ahorra es el conteo y
@@ -130,6 +146,23 @@ hasher y permite probar la cola con un doble.
   fallo escrito bajo el candado con espera. Un restablecimiento que se confirmó mientras
   tanto es un `401` como cualquier sesión terminada, nunca una prueba de una contraseña
   vieja.
+
+**La sesión de la petición se vuelve a leer en la unidad que guarda.** El hash corre con
+ninguna unidad abierta, así que en esos ~100 ms un cierre de sesión, un cambio de rol, una
+desactivación o un restablecimiento pueden terminar la sesión que hizo la petición: sin
+volver a leerla, la unidad que guarda escribiría el hash y respondería `200` sobre una
+sesión que ya no existe (S13, S28). La relectura vive en `application/live-session.ts`
+(`requireLiveSession`) y la llaman los tres caminos que hashean fuera de una unidad con una
+sesión ya emitida: la creación de usuario y el restablecimiento del gestor —la sesión del
+**actor**— y el cambio de contraseña propia —la suya—. Corre después de bloquear la fila
+del actor y en el orden de [0007](0007-permisos.md), y eso es lo que la hace suficiente sin
+bloquear la fila de la sesión: todo camino que revoca sesiones bloquea antes la fila del
+usuario, así que la revocación o ya confirmó —y la respuesta es `401` sin escribir nada— o
+espera a esta unidad y revoca la sesión que acaba de quedar. El ingreso también hashea
+fuera de la unidad, pero no tiene sesión que releer: su relectura es la fila del usuario
+bajo bloqueo, con la comparación de hash, estado, rol y negocio que ya describe 0007. Y el
+arranque tampoco tiene sesión: su relectura es el conteo de negocios dentro de la unidad
+(S25).
 
 ## El único candado que espera
 

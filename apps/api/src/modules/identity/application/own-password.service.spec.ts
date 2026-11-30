@@ -17,6 +17,7 @@ import { OwnPasswordService } from './own-password.service';
 const NOW = new Date('2026-01-01T00:00:00.000Z');
 const BUSINESS = 'business-1';
 const THROTTLE = { maxFailures: 3, windowMs: 900_000 };
+const SESSION_POLICY = { absoluteTtlMs: 43_200_000, idleTtlMs: 1_800_000 };
 const CURRENT = 'frase segura 123';
 const NEXT = 'frase nueva 456';
 
@@ -52,6 +53,7 @@ function harness(options: { isActive?: boolean } = {}) {
     admissions,
     passwordHasher,
     clock,
+    sessionPolicy: SESSION_POLICY,
     throttle: THROTTLE,
   });
 
@@ -75,6 +77,9 @@ function harness(options: { isActive?: boolean } = {}) {
       });
     }
   }
+
+  // The session the guard resolved is live: the unit that writes re-reads it (S13).
+  startSessions();
 
   return {
     service,
@@ -557,9 +562,55 @@ describe('OwnPasswordService under contention (S7, S22, S23, S24)', () => {
     expect(store.users[0]?.passwordHash).toBe(`argon2id$${NEXT}`);
   });
 
+  it('refuses from memory only what the count of the database would also refuse (S3, S22)', async () => {
+    const { service, store, identity, startSessions } = harness();
+    startSessions();
+    // Two failures of the own password from two addresses and one failed login of
+    // another username from a third: neither bucket alone reaches the limit.
+    store.audit.push(
+      ...(
+        [
+          ['password_change_failed', 'ana', '10.0.0.1'],
+          ['password_change_failed', 'ana', '10.0.0.2'],
+          ['login_failed', 'beto', '10.0.0.3'],
+        ] as const
+      ).map(([event, username, address]) => ({
+        businessId: BUSINESS,
+        event,
+        actorUserId: event === 'password_change_failed' ? 'u-ana' : null,
+        username,
+        address,
+        occurredAt: NOW,
+      })),
+    );
+
+    // The union of this attempt is the limit: two of `ana` plus this address.
+    await expect(
+      service.change({
+        identity,
+        currentPassword: CURRENT,
+        newPassword: NEXT,
+        address: '10.0.0.3',
+      }),
+    ).resolves.toEqual({ kind: 'throttled' });
+
+    // From a clean address the same person counts its two failures, below the
+    // limit: the memory of the process must not refuse the change.
+    await expect(
+      service.change({
+        identity,
+        currentPassword: CURRENT,
+        newPassword: NEXT,
+        address: '10.0.0.4',
+      }),
+    ).resolves.toEqual({ kind: 'ok' });
+    expect(store.users[0]?.passwordHash).toBe(`argon2id$${NEXT}`);
+  });
+
   it('answers throttled instead of 500 when the pool cannot lend a connection (S23)', async () => {
     const { service, unitOfWork, identity } = harness();
-    unitOfWork.run = async () => await Promise.reject(new Error('timeout exceeded when trying to connect'));
+    unitOfWork.run = async () =>
+      await Promise.reject(new Error('timeout exceeded when trying to connect'));
 
     await expect(
       service.change({
@@ -586,5 +637,77 @@ describe('OwnPasswordService under contention (S7, S22, S23, S24)', () => {
         address: '10.0.0.5',
       }),
     ).rejects.toThrow('connect ECONNREFUSED');
+  });
+});
+
+/**
+ * The session that ends while the new password hashes (S13, S23).
+ *
+ * Since S23 the hash runs with no unit of work open, so a logout, a role change,
+ * a deactivation or a reset can revoke this very session while the request is in
+ * argon2. The unit that stores the hash locks the actor's row first (decision
+ * 0007) and re-reads its session: a session of a state that no longer exists
+ * writes nothing and answers like any ended session.
+ */
+describe('OwnPasswordService: a session that ends while the password hashes (S13, S23)', () => {
+  it('writes nothing when the session was revoked during the hash', async () => {
+    const { service, store, identity, passwordHasher, sessions } = harness();
+
+    const hash = passwordHasher.hash.bind(passwordHasher);
+    passwordHasher.hash = async (password, options) => {
+      // A logout or a revoking action of another request committed here.
+      await sessions.revoke(identity.sessionId, NOW);
+      return await hash(password, options);
+    };
+
+    await expect(
+      service.change({
+        identity,
+        currentPassword: CURRENT,
+        newPassword: NEXT,
+        address: '10.0.0.5',
+      }),
+    ).rejects.toBeInstanceOf(UnauthenticatedError);
+
+    // Nothing was stored: the password, the sessions and the trail are untouched.
+    expect(store.users[0]?.passwordHash).toBe(`argon2id$${CURRENT}`);
+    expect(store.sessions.find((session) => session.id === 's-other')?.revokedAt).toBeNull();
+    expect(store.audit).toHaveLength(0);
+  });
+
+  it('writes nothing when the session expired during the hash', async () => {
+    const { service, store, identity, passwordHasher, clock } = harness();
+
+    const hash = passwordHasher.hash.bind(passwordHasher);
+    passwordHasher.hash = async (password, options) => {
+      clock.advance(SESSION_POLICY.idleTtlMs + 1);
+      return await hash(password, options);
+    };
+
+    await expect(
+      service.change({
+        identity,
+        currentPassword: CURRENT,
+        newPassword: NEXT,
+        address: '10.0.0.5',
+      }),
+    ).rejects.toBeInstanceOf(UnauthenticatedError);
+
+    expect(store.users[0]?.passwordHash).toBe(`argon2id$${CURRENT}`);
+    expect(store.audit).toHaveLength(0);
+  });
+
+  it('changes the password of a live session (control)', async () => {
+    const { service, store, identity } = harness();
+
+    await expect(
+      service.change({
+        identity,
+        currentPassword: CURRENT,
+        newPassword: NEXT,
+        address: '10.0.0.5',
+      }),
+    ).resolves.toEqual({ kind: 'ok' });
+    expect(store.users[0]?.passwordHash).toBe(`argon2id$${NEXT}`);
   });
 });
