@@ -66,7 +66,8 @@ termina con error en vez de dejar un contenedor a medias en segundo plano. Despu
 Antes de la primera respuesta, el servicio `migrate` aplica el SQL versionado de
 `apps/api/drizzle` sobre el volumen nuevo y termina; la API espera a que salga bien
 (`service_completed_successfully`), así que nunca atiende contra un esquema sin migrar.
-Las migraciones no corren al arrancar la API: un segundo `up` no repite nada. Los datos
+Las migraciones no corren al arrancar la API: un segundo `up` no repite el SQL aplicado,
+pero sí vuelve a reconciliar el rol con el que entra la API (sección siguiente). Los datos
 sobreviven a `docker compose down`; solo `docker compose down --volumes` los borra y
 deja el stack como recién instalado.
 
@@ -77,6 +78,50 @@ deja el stack como recién instalado.
 | `docker compose logs -f api` | Registros JSON de la API |
 | `docker compose down` | Para y elimina los contenedores; **los datos se conservan** |
 | `docker compose down --volumes` | Además borra el volumen `postgres-data` (empezar de cero) |
+
+### Dos roles de base de datos
+
+`POSTGRES_USER` es el **propietario** del esquema: es la conexión del servicio `migrate`,
+que aplica el SQL y después crea o actualiza el rol con el que entra la API. La API usa un
+segundo rol, **limitado**: no es superusuario, no es dueño de ninguna tabla, no puede crear
+objetos, no puede crear, alterar ni desactivar los triggers que hacen la auditoría
+append-only, y solo tiene los privilegios que usa.
+
+| Tabla | Lo que el rol de la aplicación puede hacer |
+|---|---|
+| `business` | `SELECT`, `INSERT` |
+| `identity_user` | `SELECT`, `INSERT`, `UPDATE` (el `SELECT … FOR UPDATE` de los bloqueos exige `UPDATE`) |
+| `identity_session` | `SELECT`, `INSERT`, `UPDATE` |
+| `identity_audit_log` | `SELECT`, `INSERT`: solo agregar y leer |
+
+En ninguna tabla hay `DELETE`: nada de lo que hace la API borra filas. El porqué del
+modelo, los atributos del rol y el mapa completo están en
+[decisiones/0008-base-datos-dos-roles.md](docs/decisiones/0008-base-datos-dos-roles.md).
+
+| Variable en `.env` | Por defecto | Qué es |
+|---|---|---|
+| `POSTGRES_APP_USER` | `mipyme_app` | Nombre del rol con el que se conecta la API. |
+| `POSTGRES_APP_PASSWORD` | `mipyme_app` | Contraseña de ese rol. |
+
+Los dos valores por defecto son de desarrollo local: un despliegue real tiene que cambiar
+la contraseña antes de publicar la demo. Ninguno aparece en un registro —`migrate` informa
+el nombre del rol, si hubo que crearlo y cuántas tablas recibieron concesiones, nunca la
+contraseña— y el rol no puede modificar el historial ni siquiera si los triggers de la
+auditoría fallaran: no tiene `UPDATE` ni `DELETE` sobre esa tabla.
+
+`compose.yaml` pasa esos dos valores al servicio `migrate` como `DATABASE_APP_USER` y
+`DATABASE_APP_PASSWORD` (los nombres que lee el comando) y arma con ellos el `DATABASE_URL`
+de la API. La reconciliación ocurre en **cada** `docker compose up`, no solo la primera
+vez: si el rol falta se crea, si existe se le reescriben atributos y contraseña, y en cada
+tabla se revoca todo y se concede exactamente lo de la tabla. Así un volumen con datos
+termina en el mismo estado que una instalación nueva, y una migración futura que agregue
+una tabla recibe sus concesiones sin editar nada —una tabla nueva sin clasificar hace
+fallar la suite antes de llegar a producción—. Si falta la contraseña, `migrate` sale con
+código distinto de cero y la API no arranca: un despliegue a medias no queda servido.
+
+Para correr las migraciones desde el host (`npm run db:migrate --workspace @mipyme-os/api`)
+hacen falta `DATABASE_URL` (del propietario) y `DATABASE_APP_PASSWORD`; `DATABASE_APP_USER`
+es opcional y cae en `mipyme_app`.
 
 ### Puertos
 
@@ -129,6 +174,21 @@ y el cuerpo de `/api/v1/health` dice `degraded` con `checks.database.status: "do
 (ver la sección del endpoint más abajo): Docker no retira la API por un problema de su
 dependencia, y quien necesite el detalle de la base lo lee del cuerpo.
 
+Si PostgreSQL se detiene, la API **no se cae**: el pool reporta el fallo
+(`database.pool.error`, con la clase de la excepción y el `databaseErrorCode` del
+servidor), las peticiones que necesitan la base responden el sobre de error, sin texto del
+driver y sin que el proceso muera, y `/api/v1/health` queda en `degraded`. Cuando la base
+vuelve, la petición siguiente abre una conexión nueva y todo funciona otra vez, sin
+reiniciar ningún contenedor; la sonda de Docker nunca retiró la API porque acepta 200.
+`database-resilience.int.spec.ts` lo prueba con un relé TCP que corta y restablece la
+conexión del servidor real.
+
+Si el contenedor `api` se reemplaza (`docker compose up -d`, o Compose la vuelve a
+levantar con otra dirección), nginx en `web` llega al nuevo **sin reiniciar `web`**:
+resuelve el nombre `api` en cada petición contra el DNS embebido de Compose y guarda la
+respuesta diez segundos como máximo. El bloque y su porqué están en
+[decisiones/0010-nginx-upstream-recreado.md](docs/decisiones/0010-nginx-upstream-recreado.md).
+
 Los datos viven en el volumen nombrado `postgres-data` montado en
 `/var/lib/postgresql` (la ruta versionada de PostgreSQL 18). `docker compose down` los
 conserva; solo `docker compose down --volumes` los borra.
@@ -172,7 +232,7 @@ build; en producción ese es el único ajuste de red del panel.
 | `IDENTITY_SESSION_COOKIE_SECURE` | no | `auto` | `auto`, `true` o `false`. `auto` enciende `Secure` en `production` y lo apaga fuera de ella; `compose.yaml` fija `false` para la instalación local por HTTP y la demo en línea pone `true`. |
 | `IDENTITY_SESSION_ABSOLUTE_TTL_SECONDS` | no | `43200` | Entero entre 60 y 31536000: vida máxima de una sesión, con actividad o sin ella (12 h). |
 | `IDENTITY_SESSION_IDLE_TTL_SECONDS` | no | `1800` | Entero entre 60 y 31536000 y nunca mayor que el absoluto: sin peticiones la sesión vence (30 min). |
-| `IDENTITY_LOGIN_MAX_FAILURES` | no | `5` | Entero entre 1 y 100: ingresos fallidos por usuario o por dirección antes del `429`. |
+| `IDENTITY_LOGIN_MAX_FAILURES` | no | `5` | Entero entre 1 y 100: ingresos fallidos por usuario o por dirección antes del `429`. También es el tope de verificaciones simultáneas del proceso sobre un mismo usuario o dirección. |
 | `IDENTITY_LOGIN_THROTTLE_WINDOW_SECONDS` | no | `900` | Entero entre 1 y 86400: ventana en la que se cuentan esos fallos (15 min). |
 | `IDENTITY_TRUSTED_PROXY_CIDRS` | no | — (ninguno) | Lista de CIDR separada por comas cuyos pares son proxies de confianza (`X-Real-IP`); vacío no confía en ninguno y cada cliente cuenta por su dirección de conexión. Un valor vacío explícito vale como vacío: `compose.yaml` interpola `${IDENTITY_TRUSTED_PROXY_CIDRS-…}` (guion, no `:-`), así que dejar la variable vacía en `.env` no cae en los rangos por defecto, sino que deja de creer el encabezado. |
 
@@ -355,9 +415,12 @@ Una línea JSON por evento, con `time`, `level`, `msg` y campos:
 ```
 
 Cada petición recibe un `x-request-id` (se reutiliza el que llega si es seguro) y emite
-un evento `http.request` con la latencia; los errores emiten `http.error`, con la traza
-solo dentro del registro, nunca en la respuesta. El nivel se filtra con `LOG_LEVEL` y
-los errores van a `stderr`.
+un evento `http.request` con la latencia. Los errores emiten `http.error` con la clase de
+la excepción y, cuando la base rechazó una sentencia, su `databaseErrorCode` (el SQLSTATE:
+`23505` única violada, `55P03` bloqueo no disponible, `57P01` apagado por el
+administrador). Ni el mensaje ni el texto del driver entran al registro ni a la respuesta:
+pueden citar la petición —la contraseña incluida— o la consulta con sus parámetros. El
+nivel se filtra con `LOG_LEVEL` y los errores van a `stderr`.
 
 ## Identidad: primer arranque, ingreso y sesión
 
@@ -384,9 +447,21 @@ exigen sesión.
   OWASP para la versión de Node fijada). El valor guardado es la forma PHC, así que un
   hash viejo sigue verificando aunque cambien los parámetros. Ni contraseñas, ni hashes,
   ni tokens aparecen en respuestas, registros o auditoría.
-- **Auditoría append-only:** el arranque, el ingreso correcto, el ingreso fallido y la
-  salida se guardan en `identity_audit_log` (quién, cuándo, qué, negocio) en la misma
-  transacción que el cambio que describen, y un trigger rechaza `UPDATE` y `DELETE`.
+- **El ingreso no retiene la base mientras verifica:** cada intento reserva su turno en una
+  unidad de trabajo corta, verifica la contraseña con **ninguna** transacción abierta y
+  decide en otra unidad corta. argon2 corre con un tope de cuatro hashes o verificaciones
+  simultáneas por proceso y el resto espera en memoria, sin conexión del pool: un pico
+  grande en un solo usuario no bloquea las lecturas de sesión ni el ingreso de otra
+  persona (decisión [0009](docs/decisiones/0009-ingreso-reserva-y-hash-acotado.md)).
+- **Un `429` del pico no es un fallo:** el intento rechazado deja una fila
+  `attempt_throttled`, que el límite nunca cuenta. Por eso, mientras las plazas del
+  presupuesto están ocupadas, un ingreso con la contraseña **correcta** puede recibir
+  `429`, y el reintento entra en cuanto una plaza se libera o la ventana avanza. Las
+  plazas son por proceso: la entrega corre una sola instancia de la API.
+- **Auditoría append-only:** el arranque, el ingreso correcto, el ingreso fallido, la
+  salida y el intento rechazado por el freno se guardan en `identity_audit_log` (quién,
+  cuándo, qué, negocio) en la misma transacción que el cambio que describen —el rechazo,
+  en la unidad que lo rechaza—, y un trigger rechaza `UPDATE` y `DELETE`.
 - **Origen comprobado:** una petición que cambia estado y llega con `Origin` de otro host
   responde `403 FORBIDDEN`. Una petición sin `Origin` pasa: los navegadores lo envían en
   esos métodos, así que su ausencia es un cliente que no es un navegador (`curl`, una
@@ -502,9 +577,53 @@ npm run test:integration
 ```
 
 Cada corrida crea su propio esquema `it_<aleatorio>` y lo elimina al terminar, así que
-no toca datos ajenos. Esas credenciales son las mismas por defecto de `compose.yaml`:
-una base local desechable, no un secreto. La suite corre en serie (`maxWorkers: 1`) y
-falla con un mensaje explícito si no hay base de datos, en lugar de saltear pruebas.
+no toca datos ajenos. Desde S24 también crea su propio **rol limitado**
+(`it_app_<aleatorio>`): la aplicación que arranca la suite se conecta con ese rol y no con
+el propietario, así que cada prueba e2e ejerce la superficie de privilegios real del
+despliegue; las migraciones y el SQL del arnés siguen usando la conexión del propietario,
+igual que el servicio `migrate`. Por eso esas credenciales necesitan `CREATEROLE`. Son las
+mismas por defecto de `compose.yaml`: una base local desechable, no un secreto. La suite
+corre en serie (`maxWorkers: 1`) y falla con un mensaje explícito si no hay base de datos,
+en lugar de saltear pruebas.
+
+### Prueba de carga del ingreso (S23)
+
+`scripts/load-login-burst.mjs` mide lo que la suite no puede: 3000 ingresos a la vez contra
+el stack real. No corre en `npm test` y necesita el stack levantado y dos usuarios —el que
+recibe la ráfaga y otro cuya sesión debe seguir respondiendo—:
+
+```bash
+docker compose up -d --build --wait
+LOAD_USERNAME=ana LOAD_PASSWORD=una-clave-incorrecta \
+LOAD_PROBE_USERNAME=beto LOAD_PROBE_PASSWORD='su clave' \
+node scripts/load-login-burst.mjs
+```
+
+Qué hace, en orden: una ráfaga chica (`LOAD_SMALL`, 50) para ver la forma de las respuestas,
+la ráfaga de `LOAD_TOTAL` (3000) disparada de una vez por el **proxy del panel** —la única
+entrada del despliegue— y, mientras corre, dos sondas cada 250 ms: una lectura de sesión con
+la cookie de `LOAD_PROBE_USERNAME` y un ingreso de esa misma persona. No imprime
+contraseñas, tokens ni cuerpos, descarta cada cuerpo sin leerlo, aborta cada petición a los
+`LOAD_TIMEOUT_MS` y se relanza a sí mismo con `--max-old-space-size` para no convertirse en
+la caída que mide.
+
+| Variable | Por defecto | Qué es |
+|---|---|---|
+| `LOAD_BASE_URL` | `http://localhost:8180` | Panel; la ráfaga pega en `/api/v1/auth/login` de ese mismo origen. |
+| `LOAD_USERNAME` / `LOAD_PASSWORD` | `ana` / `probe-mala` | Usuario atacado y contraseña incorrecta que se envía. |
+| `LOAD_PROBE_USERNAME` / `LOAD_PROBE_PASSWORD` | — (obligatorias) | Otra persona: su ingreso y su lectura de sesión son las sondas. |
+| `LOAD_TOTAL` / `LOAD_SMALL` | `3000` / `50` | Intentos de la ráfaga grande y de la primera. |
+| `LOAD_CONCURRENCY` | = `LOAD_TOTAL` | Peticiones en vuelo de la ráfaga grande. |
+| `LOAD_TIMEOUT_MS` | `15000` | Corte por petición. |
+| `LOAD_PROBE_INTERVAL_MS` | `250` | Espera entre sondas. |
+| `LOAD_MEMORY_CAP_MB` | `256` | Tope de heap del propio proceso. |
+| `LOAD_DRY_RUN=1` | — | Imprime el plan y sale sin enviar una sola petición. |
+
+Lo que prueba: el freno sigue respondiendo `429` (un `429` es un aprobado, no un fallo), la
+API no devuelve ningún `5xx` ni un error de red bajo la ráfaga, ninguna sonda tarda 5 s o
+más y las lecturas de sesión siguen siendo `200`. Sale con código 1 si algo de eso se
+rompe, y corta antes de la ráfaga grande si la chica ya trae `5xx`: no sigue midiendo un
+stack que se está cayendo.
 
 ## Reglas de negocio clave
 - Todo cuelga de `business_id`.
@@ -536,6 +655,15 @@ usuario y contraseña, sesión opaca en PostgreSQL con vencimiento absoluto e in
 auditoría append-only, guarda global con rutas públicas explícitas, migraciones
 versionadas aplicadas por Compose y las pantallas de configuración inicial, ingreso y
 sesión en el shell. La decisión está en
-[decisiones/0006-identidad-sesiones.md](docs/decisiones/0006-identidad-sesiones.md); la
-gestión de usuarios y roles, las sucursales con la auditoría en pantalla y los respaldos
-siguen en [odd/tasks/identity.md](odd/tasks/identity.md).
+[decisiones/0006-identidad-sesiones.md](docs/decisiones/0006-identidad-sesiones.md).
+
+Bloque 2: gestión de usuarios y roles con la matriz de permisos del servidor, la pantalla
+de usuarios en Ajustes y el cambio de contraseña propia
+([0007](docs/decisiones/0007-permisos.md)). Endurecimiento antes de la demo: el ingreso y
+los cambios de contraseña ya no retienen una transacción ni una conexión mientras corre
+argon2 y el hash tiene un tope por proceso ([0009](docs/decisiones/0009-ingreso-reserva-y-hash-acotado.md)),
+la API entra con un rol de base limitado que reconcilia `migrate`
+([0008](docs/decisiones/0008-base-datos-dos-roles.md)) y ni una base caída ni un `api`
+reemplazado dejan el panel sin servicio ([0010](docs/decisiones/0010-nginx-upstream-recreado.md)).
+Las sucursales con la auditoría en pantalla y los respaldos siguen en
+[odd/tasks/identity.md](odd/tasks/identity.md).

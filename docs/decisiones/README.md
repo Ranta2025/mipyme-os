@@ -1,6 +1,6 @@
 # Decisiones técnicas
 
-Registro corto de las decisiones de la fase 0. Una decisión por archivo, con la
+Registro corto de las decisiones del proyecto. Una decisión por archivo, con la
 alternativa descartada y la consecuencia conocida.
 
 ## Índice
@@ -12,6 +12,9 @@ alternativa descartada y la consecuencia conocida.
 - [0005 — Entrega: Docker Compose de tres servicios](0005-entrega-docker.md)
 - [0006 — Identidad: sesiones, guarda global y auditoría](0006-identidad-sesiones.md)
 - [0007 — Permisos: matriz por rol, un solo propietario y endpoints cerrados por defecto](0007-permisos.md)
+- [0008 — Base de datos: el propietario migra y la API entra con un rol limitado](0008-base-datos-dos-roles.md)
+- [0009 — Ingreso: reservar, verificar fuera de toda unidad y acotar el hash](0009-ingreso-reserva-y-hash-acotado.md)
+- [0010 — nginx: resolver propio y upstream en variable para seguir al `api` recreado](0010-nginx-upstream-recreado.md)
 
 ## 0002 — Vitest como único ejecutor de pruebas
 

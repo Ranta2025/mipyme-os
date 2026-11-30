@@ -11,7 +11,7 @@
 | Servicio | Imagen | Qué hace |
 |---|---|---|
 | `postgres` | `postgres:18-alpine` | Base de datos con volumen nombrado persistente y sonda `pg_isready`. |
-| `api` | construcción multi-etapa de `apps/api/Dockerfile` sobre `node:26-alpine` | Corre `node apps/api/dist/main.js` como usuario `node`, sin migraciones (la fase 0 no tiene tablas) y sirve `GET /api/v1/health` contra `DATABASE_URL`. |
+| `api` | construcción multi-etapa de `apps/api/Dockerfile` sobre `node:26-alpine` | Corre `node apps/api/dist/main.js` como usuario `node` y sirve `GET /api/v1/health` contra `DATABASE_URL`. No migra: un servicio `migrate` aparte aplica el SQL y reconcilia el rol de la aplicación antes de que la API arranque (S9, [0008](0008-base-datos-dos-roles.md)). |
 | `web` | construcción multi-etapa de `apps/web/Dockerfile` + `nginx:stable-alpine` | Sirve el `dist` de Vite y reenvía `/api` al servicio `api`. |
 
 El panel y la base publican en el host solo puertos que vienen del entorno
@@ -106,9 +106,12 @@ deja el volumen inservible. `docker compose down` conserva los datos;
   `docker compose up -d --wait postgres`.
 - Un cambio en `apps/web/nginx.conf` o en un Dockerfile exige
   `docker compose up -d --build`.
-- La contraseña de PostgreSQL entra en `DATABASE_URL` del servicio `api`: si
-  lleva caracteres especiales, hay que codificarlos (`@` como `%40`) o usar una
-  contraseña alfanumérica en `.env`.
+- La **API no se conecta como el propietario del esquema**: usa el rol limitado que crea
+  o actualiza `migrate` (`POSTGRES_APP_USER`), y por eso `DATABASE_URL` del servicio `api`
+  lleva la contraseña de ese rol y no la de `POSTGRES_USER`
+  ([0008](0008-base-datos-dos-roles.md)). Cualquiera de las dos contraseñas que entre en
+  una URL y lleve caracteres especiales tiene que ir codificada (`@` como `%40`), o ser
+  alfanumérica.
 - La verificación sin contenedores es `docker compose config` (lee, interpola y
   valida el archivo; no construye ni arranca nada).
 - La suite de integración corre en CI contra un servicio `postgres:18-alpine`

@@ -112,10 +112,11 @@ contraseña, desactivar, reactivar, cambiar rol) no toman candados de admisión 
 bloquean filas en `id` ascendente, que es lo que ya exige S19. El cierre de sesión
 (S28) sigue el mismo orden: bloquea primero la fila de `identity_user` y después
 revoca la fila de sesión, así que un cierre que corre contra una acción revocadora
-no forma ciclo. La verificación de
-argon2 del ingreso corre **antes** del bloqueo de la fila, así que nunca serializa dos
-usuarios distintos; el candado de admisión de un mismo usuario ya serializaba su
-propia ráfaga desde S3.
+no forma ciclo. Desde S23 la verificación de argon2 del ingreso corre **sin ninguna
+unidad de trabajo abierta**, así que ni siquiera entra en este orden: no serializa dos
+usuarios distintos ni retiene una conexión. Lo que serializa la ráfaga de un mismo
+usuario son el candado de admisión de S3 y las plazas de admisión del proceso
+([0009](0009-ingreso-reserva-y-hash-acotado.md)).
 
 ## Ninguna sesión de un estado viejo (S13)
 
@@ -142,10 +143,11 @@ base rechazaría la conversión con un `500`.
 - `IDENTITY_ASSIGNABLE_ROLES` excluye `owner` a propósito: el tipo del contrato impide
   que un cuerpo de petición nombre ese rol.
 - Los eventos de auditoría nuevos (usuario creado, nombre o rol cambiado, desactivado,
-  reactivado, contraseña restablecida por un gestor, contraseña propia cambiada y cambio
-  de contraseña fallido) llevan usuario objetivo y, en un cambio de rol, el rol anterior
-  y el nuevo; la migración `0003_identity_users_and_permissions.sql` los agrega con sus
-  `check` (S16).
+  reactivado, contraseña restablecida por un gestor, contraseña propia cambiada, cambio
+  de contraseña fallido y el intento rechazado por el freno) llevan usuario objetivo y, en
+  un cambio de rol, el rol anterior y el nuevo; la migración
+  `0003_identity_users_and_permissions.sql` los agrega con sus `check` (S16) y
+  `0004_identity_attempt_throttled_event.sql` suma `attempt_throttled` (S24).
 - **Revisión:** si aparece un rol nuevo, o una capacidad que dependa del objetivo y no del
   actor (por ejemplo «editar el nombre de un `admin`»), esta tabla y `domain/permissions.ts`
   se amplían juntos y con sus pruebas.

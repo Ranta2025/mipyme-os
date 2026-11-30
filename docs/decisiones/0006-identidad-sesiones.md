@@ -123,9 +123,11 @@ verificación lee los parámetros del propio valor y un hash viejo sigue funcion
 un cambio de parámetros. `scrypt` se descartó: argon2id es la primera recomendación de
 OWASP y está en la biblioteca estándar, sin dependencia nativa.
 
-El hash se calcula **antes** de abrir la unidad de trabajo (~100 ms con estos
-parámetros): sostener una transacción abierta ese tiempo serializaría escrituras ajenas
-sin necesidad.
+El hash y la verificación corren **entre** unidades de trabajo, nunca dentro de una
+(~100 ms con estos parámetros): sostener una transacción abierta ese tiempo serializaría
+escrituras ajenas y, bajo una ráfaga, retendría conexiones del pool. Desde S23 hay además
+un tope de cuatro hashes o verificaciones simultáneas por proceso y el resto espera en
+memoria ([0009](0009-ingreso-reserva-y-hash-acotado.md)).
 
 En el ingreso, **todo intento cuesta exactamente una verificación**: un usuario que no
 existe y uno inactivo verifican contra un hash argon2id fijo (`DUMMY_PASSWORD_HASH` en
@@ -136,8 +138,9 @@ existen. La verificación se hace antes de mirar `is_active` por la misma razón
 
 ## Auditoría append-only y freno de ingreso, una sola fuente (S3, S7)
 
-`identity_audit_log` guarda arranque, ingreso correcto, ingreso fallido y salida, con
-`business_id`, actor, nombre de usuario normalizado, dirección y momento. Se escribe
+`identity_audit_log` guarda arranque, ingreso correcto, ingreso fallido, salida y el
+intento rechazado por el freno, con `business_id`, actor, nombre de usuario normalizado,
+dirección y momento. Se escribe
 **en la misma transacción** que el cambio que describe: por eso el caso de uso del
 ingreso devuelve un resultado (`ok` / `invalid` / `throttled`) y el controlador lanza
 después la excepción HTTP; lanzar dentro de `unitOfWork.run()` desharía justamente la
@@ -167,16 +170,22 @@ fila de auditoría del fallo.
   dirección dentro de la ventana configurada; al llegar al límite, el ingreso responde
   `429` (mensaje por defecto de la plataforma) aunque la contraseña sea correcta. Se
   descartó una tabla aparte de intentos: duplicaría estado, habría que podarlo y podría
-  discrepar con la auditoría. Consecuencia asumida: la auditoría crece con los intentos
-  fallidos (es su propósito) y el índice `(event, occurred_at)` mantiene la cuenta barata.
+  discrepar con la auditoría. El intento rechazado deja **una** fila propia,
+  `attempt_throttled`, que el conteo no mira: reusar `login_failed` habría hecho que
+  insistir extendiera el límite que se acaba de alcanzar (S24). Consecuencia asumida: la
+  auditoría crece con los intentos fallidos y con los rechazados (es su propósito) y el
+  índice `(event, occurred_at)` mantiene la cuenta barata.
 - **La cuenta y el registro son un solo paso atómico:** antes de contar, el ingreso toma
   un *advisory lock* de transacción por el usuario normalizado y otro por la dirección
   (`pg_advisory_xact_lock`, en orden fijo para no bloquearse en ciclo). Así dos intentos
   simultáneos no pueden leer los dos «todavía no hay fallos» y verificar los dos la
   contraseña: el que espera ve el `login_failed` que el anterior confirmó. El bloqueo se
-  libera al terminar la unidad de trabajo, así que cubre también el trabajo de argon2 y
-  un pico en paralelo verifica como mucho tantas contraseñas como el límite. Se descartó
-  un contador en memoria: no vale con dos procesos de API y no sobrevive a un reinicio.
+  libera al terminar la unidad de trabajo, que desde S23 es corta: cubre la cuenta y la
+  fila de auditoría, nunca la verificación. El tope de verificaciones simultáneas lo dan
+  las plazas de admisión del proceso, para que un pico no gaste argon2 en intentos que el
+  límite va a rechazar ([0009](0009-ingreso-reserva-y-hash-acotado.md)). Se descartó un
+  contador en memoria **del límite**: no vale con dos procesos de API y no sobrevive a un
+  reinicio.
 - **Dirección del cliente:** la del socket, salvo que el par sea un proxy declarado en
   `IDENTITY_TRUSTED_PROXY_CIDRS`; en ese caso se cree `X-Real-IP` (que nginx fija desde
   `$remote_addr` y un cliente no puede añadir). El valor por defecto es **vacío: no se
