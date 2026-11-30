@@ -57,15 +57,16 @@ Open findings of the verifier and the native reviews. Not part of B2.
 
 ## Tasks
 - B1 (S2-S9) delegated to gentle-shell, done: 091fa6f, 781b1a1, e2efcfb, 6ea7bd4, b5b459f; corrections 5225b69, 68aff92, 81bb9df, fe3bd44, 305b36a, 30fb61d. Verified; native review partial (see Log).
-- B2 (S1, S10-S22) delegated to gentle-shell (user rule). Implemented cbf8510..e0ae2aa; verify found 5 blockers, correction round 1 pending.
+- B2 (S1, S10-S22) delegated to gentle-shell (user rule). Implemented cbf8510..e0ae2aa; verify found 5 blockers, fixed in 558a5d0, 61319d9, 9e887b9; recheck passed. Native review pending.
   - B2.1 (S18) done: bfdcfea.
   - B2.2 (S11, S16, S19-S22) done: bb31aee.
-  - B2.3 (S10-S16, S19-S22) API: 437ca7e, 914dcd9, 2b82da0, 42499c5, 715c6f7, 7d9b218, 6c1e639, d14081a, b302015, e0ae2aa. Reopened: BL1-BL3.
-  - B2.4 (S17) web: 55ac887, fd3cc99, d6a81bc, 6cad1de. Reopened: BL4, BL5.
+  - B2.3 (S10-S16, S19-S22) API: 437ca7e, 914dcd9, 2b82da0, 42499c5, 715c6f7, 7d9b218, 6c1e639, d14081a, b302015, e0ae2aa; fixes 558a5d0 (BL1, BL2), 61319d9 (BL3). Done.
+  - B2.4 (S17) web: 55ac887, fd3cc99, d6a81bc, 6cad1de; fix 9e887b9 (BL4, BL5). Done.
   - B2.5 done: 399cb07.
 - B3 (S1) pending: branches and audit screen.
 - B4 (S1) pending: backups and restore.
 - H (S23-S27) specified, pending: after B2 and before publishing the demo. It can run before B3.
+- F (S12, S13) pending: verify follow-ups A1-A3 (see Log).
 
 ## Log
 - L1: "ya cuando termines de configurar todo, revisa lo de la fase 0 que todo este bien y si pasa todo sigue con la siguente"
@@ -96,3 +97,6 @@ Open findings of the verifier and the native reviews. Not part of B2.
 - 2026-11-29: B2 report done. Delegation checked in the gentle-shell session: explorer, then one writer each for B2.1, B2.2, the API and web writers launched in the same turn, then docs. 17 commits, no AI attribution, all within the allowed surfaces; 2b82da0 (775) and d6a81bc (841) exceed the 600-line note. Parent rerun at e0ae2aa: lint, typecheck, check:arch and `npm test` (8 contracts, 258 API, 140 web) pass.
 - 2026-11-29: independent verify of cbf8510..e0ae2aa (integration 61/61, build and `db:generate` clean, migration over data made by the block 1 app, 177 permission cases through HTTP with 0 mismatches, S2-S7 and S9 rechecked live; S8 from code and tests). Five blockers: BL1 a login in flight survives a manager reset (24/24) or a deactivation (3/24, usable again after reactivation) (S13); BL2 own password change deadlocks with a login of the same user and answers 500 (18/18) (S13, S14); BL3 a non-uuid target id answers 500 instead of 404 (S12); BL4 every role is offered the users link in Ajustes (S17); BL5 the owner cannot change their own full name in the web app (S11, S17).
 - 2026-11-29: verify advisories, later work: unknown body fields are accepted and ignored (as in block 1); direct SQL can demote the only owner (no API path does); the reset panel does not name the target user; own-password validation repeats the password rule instead of reusing the shared helper; audit time is taken before lock waits; argon2 runs inside transactions holding row locks (belongs to S23). Not checked in a browser: phone width, light/dark, 44 px targets. `?vista=` URLs accepted: no spec requires child URLs.
+- 2026-11-30: correction round 1 done (558a5d0, 61319d9, 9e887b9; two writers in the same turn). Parent rerun at 9e887b9: lint, typecheck, check:arch, `npm test` (8 contracts, 272 API, 146 web) pass. API probe added unchanged; the web probe only gained assertions. A disposable database `mipyme-p1-pg`, created by a gentle-shell sub-agent and left running (the report said otherwise), was removed with its volume by the parent.
+- 2026-11-30: limited recheck at 9e887b9: BL1-BL5 fixed, no direct regression (integration 70/70, build and `db:generate` clean; reset, deactivate and own-password races on the shipped stack with no surviving session, 500 or deadlock).
+- 2026-11-30: follow-ups found by the recheck, present since e0ae2aa, not part of the correction round: A1 logout racing a revoking action of the same user deadlocks and logout answers 500 (23/25 against reset or own-password change); the revocation still succeeds; it breaks the lock order of decision 0007. A2 deactivation during the user's own password change answers 500 instead of 401 (no session survives): `changePassword` in the session controller does not catch `UnauthenticatedError`. A3 an uppercase UUID of an existing user answers 404 on the four user routes. A4 (from code) the shown session name stays old after the owner renames themselves. Note: a login racing a role change is rejected as invalid and counts against the throttle budget; no spec contradiction.
