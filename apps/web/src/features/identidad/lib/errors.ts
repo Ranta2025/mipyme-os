@@ -138,6 +138,28 @@ export function managementErrorMessage(failure: ApiFailure): string {
 }
 
 /**
+ * `true` when a password change got no readable answer (S32): the connection
+ * was lost, the request timed out, or the body could not be read. The API may
+ * already have applied the change, so the screen must not call it a failure and
+ * invite a retry that would consume the new password again.
+ */
+export function isUnknownPasswordChangeOutcome(failure: ApiFailure): boolean {
+  return failure.kind === 'unreachable' || failure.kind === 'unexpected';
+}
+
+/**
+ * The most specific Spanish message of a failure that has no field to sit next
+ * to: the named field messages, or the envelope message when there are none.
+ */
+export function failureMessage(failure: ApiFailure): string {
+  const split = managementFieldErrors(failure);
+  const messages = [...Object.values(split.fields), ...split.others].filter(
+    (message): message is string => message !== undefined,
+  );
+  return messages.length > 0 ? messages.join(' ') : managementErrorMessage(failure);
+}
+
+/**
  * Field errors of a user-management call, with the one code that names its
  * field but may arrive without `details`: a taken username is a 409, and S21
  * wants it next to the username input.

@@ -21,8 +21,17 @@ import { SessionProvider, useSession, type SessionState } from './session-provid
 
 /** Shows every field of the context, so each rule is asserted on the rendered value. */
 function SessionProbe(): JSX.Element {
-  const { status, session, setupRequired, notice, login, setup, logout, expireSession } =
-    useSession();
+  const {
+    status,
+    session,
+    setupRequired,
+    notice,
+    login,
+    setup,
+    logout,
+    expireSession,
+    updateSessionUser,
+  } = useSession();
 
   return (
     <div>
@@ -57,6 +66,13 @@ function SessionProbe(): JSX.Element {
         salir
       </button>
       <button onClick={expireSession}>expirar</button>
+      <button
+        onClick={() => {
+          updateSessionUser({ fullName: 'Ana Pérez Gil' });
+        }}
+      >
+        renombrar
+      </button>
     </div>
   );
 }
@@ -271,6 +287,21 @@ describe('SessionProvider', () => {
 
     expect(screen.getByText('estado:anonymous')).toBeTruthy();
     expect(screen.getByText('setup:false')).toBeTruthy();
+  });
+
+  it('updates the signed-in name without reading the session again', async () => {
+    const session = vi.fn(() => Promise.resolve({ ok: true as const, data: TEST_SESSION }));
+    renderProvider({ initialState: SIGNED_IN_STATE, client: createIdentityStub({ session }) });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'renombrar' }));
+      await Promise.resolve();
+    });
+
+    // The header of the shell reads this value, so the rename shows at once (S31).
+    expect(screen.getByText('usuario:Ana Pérez Gil')).toBeTruthy();
+    expect(screen.getByText('estado:authenticated')).toBeTruthy();
+    expect(session).not.toHaveBeenCalled();
   });
 
   it('boots from the injected state without asking the API', async () => {

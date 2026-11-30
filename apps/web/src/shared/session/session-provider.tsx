@@ -38,6 +38,11 @@ export type SessionState =
   | { readonly status: 'anonymous'; readonly setupRequired: boolean }
   | { readonly status: 'authenticated'; readonly session: SessionResponse };
 
+/** The signed-in user's own data the shell may change without a new session read. */
+export interface SessionUserUpdate {
+  readonly fullName: string;
+}
+
 export interface SessionContextValue {
   readonly status: SessionState['status'];
   /** The signed-in user and business, or `null` outside `authenticated`. */
@@ -53,6 +58,12 @@ export interface SessionContextValue {
    * or the session was revoked, so the shell must return to the login (S8).
    */
   readonly expireSession: () => void;
+  /**
+   * Replaces the signed-in user's own data after the shell changed it, so the
+   * header shows the new name at once (S31). It only applies to `authenticated`
+   * and never reads the session again.
+   */
+  readonly updateSessionUser: (update: SessionUserUpdate) => void;
   /** Boots again: the retry of the unreachable notice. */
   readonly reload: () => void;
 }
@@ -196,6 +207,20 @@ export function SessionProvider({
     commit({ status: 'anonymous', setupRequired: false });
   }, [commit]);
 
+  const updateSessionUser = useCallback(
+    (update: SessionUserUpdate) => {
+      const current = stateRef.current;
+      if (current.status !== 'authenticated') {
+        return;
+      }
+      commit({
+        status: 'authenticated',
+        session: { ...current.session, user: { ...current.session.user, ...update } },
+      });
+    },
+    [commit],
+  );
+
   const reload = useCallback(() => {
     boot();
   }, [boot]);
@@ -250,9 +275,10 @@ export function SessionProvider({
       setup,
       logout,
       expireSession,
+      updateSessionUser,
       reload,
     }),
-    [state, notice, login, setup, logout, expireSession, reload],
+    [state, notice, login, setup, logout, expireSession, updateSessionUser, reload],
   );
 
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;

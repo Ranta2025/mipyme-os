@@ -7,7 +7,12 @@ import {
 } from '../../../shared/api/identity-client';
 import { useSession } from '../../../shared/session/session-provider';
 import { Button } from '../../../shared/ui/button';
-import { managementErrorMessage, managementFieldErrors } from '../lib/errors';
+import { PASSWORD_CHANGE_UNKNOWN_MESSAGE } from '../lib/copy';
+import {
+  isUnknownPasswordChangeOutcome,
+  managementErrorMessage,
+  managementFieldErrors,
+} from '../lib/errors';
 import { validateOwnPassword, type OwnPasswordValues } from '../lib/validation';
 import { FormField } from '../ui/form-field';
 
@@ -39,6 +44,13 @@ export function CambiarContrasenaPage({
   const fail = (failure: ApiFailure): void => {
     if (failure.kind === 'http' && failure.status === 401) {
       expireSession();
+      return;
+    }
+    if (isUnknownPasswordChangeOutcome(failure)) {
+      // S32: without a readable answer the change may already have happened, so
+      // the screen never calls it a plain failure and invites a check first.
+      setFieldErrors({});
+      setFormError(PASSWORD_CHANGE_UNKNOWN_MESSAGE);
       return;
     }
     const split = managementFieldErrors(failure);

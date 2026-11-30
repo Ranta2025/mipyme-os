@@ -11,9 +11,10 @@ import { SessionProvider } from '../../../shared/session/session-provider';
 import {
   SIGNED_IN_STATE,
   httpFailure,
+  unexpectedFailure,
   unreachableFailure,
 } from '../../../test/identity-fixtures';
-import { THROTTLED_MESSAGE, UNREACHABLE_MESSAGE } from '../lib/copy';
+import { THROTTLED_MESSAGE, PASSWORD_CHANGE_UNKNOWN_MESSAGE } from '../lib/copy';
 import { RequireSession } from '../routing/require-session';
 import { CambiarContrasenaPage } from './cambiar-contrasena-page';
 
@@ -134,15 +135,27 @@ describe('CambiarContrasenaPage', () => {
     expect((await screen.findByRole('alert')).textContent).toBe(THROTTLED_MESSAGE);
   });
 
-  it('reports an unreachable API instead of a wrong password', async () => {
+  it('says the password may already be changed when no answer arrives', async () => {
     const changeOwnPassword = vi.fn(() => Promise.resolve(unreachableFailure()));
     renderPage(createUsersStub({ changeOwnPassword }));
 
     fill('secreta', 'nueva-secreta');
     submit();
 
-    expect((await screen.findByRole('alert')).textContent).toBe(UNREACHABLE_MESSAGE);
+    // S32: without an answer the change may already have happened, so the
+    // screen never calls it a plain failure.
+    expect((await screen.findByRole('alert')).textContent).toBe(PASSWORD_CHANGE_UNKNOWN_MESSAGE);
     expect(screen.queryByText(IDENTITY_ERROR_MESSAGES.currentPasswordWrong)).toBeNull();
+  });
+
+  it('says the password may already be changed when the answer cannot be read', async () => {
+    const changeOwnPassword = vi.fn(() => Promise.resolve(unexpectedFailure()));
+    renderPage(createUsersStub({ changeOwnPassword }));
+
+    fill('secreta', 'nueva-secreta');
+    submit();
+
+    expect((await screen.findByRole('alert')).textContent).toBe(PASSWORD_CHANGE_UNKNOWN_MESSAGE);
   });
 
   it('returns to the login when the API answers 401', async () => {

@@ -9,16 +9,23 @@ import {
 import { useSession } from '../../../shared/session/session-provider';
 import { Button } from '../../../shared/ui/button';
 import type { UserSummary } from '@mipyme-os/contracts';
-import { useEffect, useState, type FormEvent, type JSX } from 'react';
+import { useEffect, useRef, useState, type FormEvent, type JSX } from 'react';
 import { Link } from 'react-router';
 import {
+  PASSWORD_CHANGE_UNKNOWN_MESSAGE,
   ROLE_LABELS,
   USER_ACTIVE_LABEL,
   USER_INACTIVE_LABEL,
   USERS_EMPTY_MESSAGE,
   USERS_LOADING_MESSAGE,
+  resetPasswordTargetMessage,
 } from '../lib/copy';
-import { managementErrorMessage, managementFieldErrors } from '../lib/errors';
+import {
+  failureMessage,
+  isUnknownPasswordChangeOutcome,
+  managementErrorMessage,
+  managementFieldErrors,
+} from '../lib/errors';
 import {
   assignableRoles,
   canCreateUser,
@@ -96,7 +103,7 @@ export interface UsuariosPageProps {
  * screen without the capability shows the no-permission page.
  */
 export function UsuariosPage({ client = DEFAULT_CLIENT }: UsuariosPageProps): JSX.Element {
-  const { session, expireSession } = useSession();
+  const { session, expireSession, updateSessionUser } = useSession();
   const actor = session?.user ?? null;
   const canView = actor !== null && canViewUserList(actor.role);
   const roles = actor === null ? [] : assignableRoles(actor.role);
@@ -110,6 +117,20 @@ export function UsuariosPage({ client = DEFAULT_CLIENT }: UsuariosPageProps): JS
   const [actionError, setActionError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
+
+  /** Monotonic id of every change this screen starts. */
+  const nextChangeIdRef = useRef(0);
+  /**
+   * Id of the change in flight. Only the answer that matches it is applied, so
+   * a late one never acts on a panel opened afterwards (S31).
+   */
+  const activeChangeRef = useRef<number | null>(null);
+  /** The panel open right now, compared by identity with the one that sent a request. */
+  const openPanelRef = useRef<Panel | null>(null);
+
+  useEffect(() => {
+    openPanelRef.current = panel;
+  }, [panel]);
 
   /** Bumped by the retry button; the effect owns the request lifecycle. */
   const [reloadToken, setReloadToken] = useState(0);
@@ -143,63 +164,150 @@ export function UsuariosPage({ client = DEFAULT_CLIENT }: UsuariosPageProps): JS
     setReloadToken((current) => current + 1);
   };
 
-  const fail = (failure: ApiFailure, target: 'form' | 'page'): void => {
+  /**
+   * Starts one change: the screen now waits for this answer alone, and the
+   * notices of the previous action go away (S31).
+   */
+  const beginChange = (): number => {
+    nextChangeIdRef.current += 1;
+    activeChangeRef.current = nextChangeIdRef.current;
+    setPending(true);
+    setNotice(null);
+    setActionError(null);
+    setFormError(null);
+    setFieldErrors({});
+    return nextChangeIdRef.current;
+  };
+
+  /** `true` only for the answer of the change the screen is waiting for. */
+  const finishChange = (id: number): boolean => {
+    if (activeChangeRef.current !== id) {
+      return false;
+    }
+    activeChangeRef.current = null;
+    setPending(false);
+    return true;
+  };
+
+  /** `true` while the panel that sent the request is the one still on screen. */
+  const isPanelOpen = (sentFrom: Panel): boolean => openPanelRef.current === sentFrom;
+
+  const closeSendingPanel = (sentFrom: Panel): void => {
+    if (isPanelOpen(sentFrom)) {
+      setPanel(null);
+    }
+  };
+
+  /** `true` when the answer was a 401, which ends the session instead of a message. */
+  const endsTheSession = (failure: ApiFailure): boolean => {
     if (failure.kind === 'http' && failure.status === 401) {
       expireSession();
+      return true;
+    }
+    return false;
+  };
+
+  /** Failure of a row action, which owns no panel of its own. */
+  const failAtPage = (failure: ApiFailure): void => {
+    if (endsTheSession(failure)) {
+      return;
+    }
+    setActionError(failureMessage(failure));
+  };
+
+  /**
+   * Failure of a form: next to its field while its panel is open. A message that
+   * belongs to a panel the user already left never marks another user's panel;
+   * it goes to the page instead (S8, S31).
+   */
+  const failAtPanel = (sentFrom: Panel, failure: ApiFailure): void => {
+    if (endsTheSession(failure)) {
+      return;
+    }
+    if (sentFrom.kind === 'reset' && isUnknownPasswordChangeOutcome(failure)) {
+      // S32: the reset may already have happened, so it is never a plain failure.
+      if (isPanelOpen(sentFrom)) {
+        setFormError(PASSWORD_CHANGE_UNKNOWN_MESSAGE);
+      } else {
+        setActionError(PASSWORD_CHANGE_UNKNOWN_MESSAGE);
+      }
+      return;
+    }
+    if (!isPanelOpen(sentFrom)) {
+      setActionError(failureMessage(failure));
       return;
     }
     const split = managementFieldErrors(failure);
-    if (target === 'page') {
-      setActionError(managementErrorMessage(failure));
-      return;
-    }
     setFieldErrors(split.fields);
     // A message already shown next to its field is not repeated above the form.
     setFormError(Object.keys(split.fields).length > 0 ? null : managementErrorMessage(failure));
   };
 
-  const runUserAction = (call: Promise<ApiResult<{ readonly user: UserSummary }>>): void => {
-    setPending(true);
-    setActionError(null);
-    setFormError(null);
-    setFieldErrors({});
+  const applyUser = (user: UserSummary): void => {
+    setList((current) =>
+      current.status === 'ready'
+        ? { status: 'ready', users: sortUsers(upsert(current.users, user)) }
+        : current,
+    );
+  };
+
+  const runFormAction = (
+    call: Promise<ApiResult<{ readonly user: UserSummary }>>,
+    sentFrom: Panel,
+    successNotice: string,
+  ): void => {
+    const id = beginChange();
     void call.then((result) => {
-      setPending(false);
-      if (!result.ok) {
-        fail(result.failure, 'form');
+      if (!finishChange(id)) {
         return;
       }
-      setList((current) =>
-        current.status === 'ready'
-          ? { status: 'ready', users: sortUsers(upsert(current.users, result.data.user)) }
-          : current,
-      );
-      setPanel(null);
-      setNotice(
-        panel?.kind === 'create'
-          ? 'Usuario creado.'
-          : panel?.kind === 'reset'
-            ? 'Contraseña restablecida.'
-            : 'Usuario actualizado.',
-      );
+      if (!result.ok) {
+        failAtPanel(sentFrom, result.failure);
+        return;
+      }
+      applyUser(result.data.user);
+      if (actor !== null && result.data.user.id === actor.id) {
+        // The owner renamed themselves: the header follows without a reload (S31).
+        updateSessionUser({ fullName: result.data.user.fullName });
+      }
+      closeSendingPanel(sentFrom);
+      setNotice(successNotice);
     });
   };
 
   const runResetPassword = (
     call: Promise<ApiResult<{ readonly passwordChanged: true }>>,
+    sentFrom: Panel,
   ): void => {
-    setPending(true);
-    setActionError(null);
-    setFormError(null);
-    setFieldErrors({});
+    const id = beginChange();
     void call.then((result) => {
-      setPending(false);
-      if (!result.ok) {
-        fail(result.failure, 'form');
+      if (!finishChange(id)) {
         return;
       }
-      setPanel(null);
+      if (!result.ok) {
+        failAtPanel(sentFrom, result.failure);
+        return;
+      }
+      closeSendingPanel(sentFrom);
       setNotice('Contraseña restablecida.');
+    });
+  };
+
+  const runRowAction = (
+    call: Promise<ApiResult<{ readonly user: UserSummary }>>,
+    successNotice: string,
+  ): void => {
+    const id = beginChange();
+    void call.then((result) => {
+      if (!finishChange(id)) {
+        return;
+      }
+      if (!result.ok) {
+        failAtPage(result.failure);
+        return;
+      }
+      applyUser(result.data.user);
+      setNotice(successNotice);
     });
   };
 
@@ -253,13 +361,15 @@ export function UsuariosPage({ client = DEFAULT_CLIENT }: UsuariosPageProps): JS
       if (!isAssignableRole(values.role, roles)) {
         return;
       }
-      runUserAction(
+      runFormAction(
         client.createUser({
           fullName: values.fullName.trim(),
           username: values.username.trim(),
           role: values.role,
           password: values.password,
         }),
+        panel,
+        'Usuario creado.',
       );
       return;
     }
@@ -276,11 +386,13 @@ export function UsuariosPage({ client = DEFAULT_CLIENT }: UsuariosPageProps): JS
       if (values.role !== panel.user.role && !isAssignableRole(values.role, roles)) {
         return;
       }
-      runUserAction(
+      runFormAction(
         client.updateUser(panel.user.id, {
           fullName: values.fullName.trim(),
           role: values.role,
         }),
+        panel,
+        'Usuario actualizado.',
       );
       return;
     }
@@ -290,7 +402,7 @@ export function UsuariosPage({ client = DEFAULT_CLIENT }: UsuariosPageProps): JS
       setFieldErrors({ password: passwordError });
       return;
     }
-    runResetPassword(client.resetUserPassword(panel.user.id, { password: values.password }));
+    runResetPassword(client.resetUserPassword(panel.user.id, { password: values.password }), panel);
   };
 
   if (actor === null || !canView) {
@@ -389,24 +501,10 @@ export function UsuariosPage({ client = DEFAULT_CLIENT }: UsuariosPageProps): JS
                           size="sm"
                           disabled={pending}
                           onClick={() => {
-                            setPending(true);
-                            setActionError(null);
-                            void client.deactivateUser(user.id).then((result) => {
-                              setPending(false);
-                              if (!result.ok) {
-                                fail(result.failure, 'page');
-                                return;
-                              }
-                              setList((current) =>
-                                current.status === 'ready'
-                                  ? {
-                                      status: 'ready',
-                                      users: sortUsers(upsert(current.users, result.data.user)),
-                                    }
-                                  : current,
-                              );
-                              setNotice('Usuario desactivado.');
-                            });
+                            runRowAction(
+                              client.deactivateUser(user.id),
+                              'Usuario desactivado.',
+                            );
                           }}
                         >
                           Desactivar
@@ -418,24 +516,10 @@ export function UsuariosPage({ client = DEFAULT_CLIENT }: UsuariosPageProps): JS
                           size="sm"
                           disabled={pending}
                           onClick={() => {
-                            setPending(true);
-                            setActionError(null);
-                            void client.reactivateUser(user.id).then((result) => {
-                              setPending(false);
-                              if (!result.ok) {
-                                fail(result.failure, 'page');
-                                return;
-                              }
-                              setList((current) =>
-                                current.status === 'ready'
-                                  ? {
-                                      status: 'ready',
-                                      users: sortUsers(upsert(current.users, result.data.user)),
-                                    }
-                                  : current,
-                              );
-                              setNotice('Usuario reactivado.');
-                            });
+                            runRowAction(
+                              client.reactivateUser(user.id),
+                              'Usuario reactivado.',
+                            );
                           }}
                         >
                           Reactivar
@@ -523,16 +607,21 @@ export function UsuariosPage({ client = DEFAULT_CLIENT }: UsuariosPageProps): JS
           ) : null}
 
           {panel.kind === 'reset' ? (
-            <FormField
-              id="user-new-password"
-              label="Nueva contraseña"
-              type="password"
-              value={values.password}
-              autoComplete="new-password"
-              error={fieldErrors['password']}
-              disabled={pending}
-              onChange={(value) => setValues((current) => ({ ...current, password: value }))}
-            />
+            <>
+              <p className="text-sm text-muted-foreground">
+                {resetPasswordTargetMessage(panel.user.fullName, panel.user.username)}
+              </p>
+              <FormField
+                id="user-new-password"
+                label="Nueva contraseña"
+                type="password"
+                value={values.password}
+                autoComplete="new-password"
+                error={fieldErrors['password']}
+                disabled={pending}
+                onChange={(value) => setValues((current) => ({ ...current, password: value }))}
+              />
+            </>
           ) : null}
 
           {formError === null ? null : (

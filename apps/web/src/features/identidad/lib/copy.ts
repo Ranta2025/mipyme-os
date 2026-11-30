@@ -16,6 +16,25 @@ export const UNREACHABLE_MESSAGE =
 /** The API answered something the panel cannot use. */
 export const UNEXPECTED_MESSAGE = 'No se pudo completar la solicitud. Inténtalo de nuevo.';
 
+/**
+ * A password change that got no readable answer (S32): the connection was lost,
+ * the request timed out, or the body could not be read. The API may have
+ * applied it, so the screen never calls it a plain failure.
+ */
+export const PASSWORD_CHANGE_UNKNOWN_MESSAGE =
+  'No se pudo confirmar el cambio de contraseña: puede que ya se haya cambiado. Antes de intentarlo de nuevo, prueba iniciar sesión con la contraseña nueva.';
+
+/**
+ * Names the user a manager is resetting the password of, so the panel never
+ * makes the manager guess whose password it is about to replace (S31).
+ */
+export function resetPasswordTargetMessage(fullName: string, username: string): string {
+  return `Vas a restablecer la contraseña de ${fullName} (${username}). Al guardarla, todas sus sesiones se cierran y deberá entrar con la nueva.`;
+}
+
+/** Link to the offline help, which is reachable without a session (S26). */
+export const OFFLINE_HELP_LINK_LABEL = 'Ver qué hacer sin conexión';
+
 /** Platform default of the error envelope for HTTP 429 (see `identity.ts`). */
 export const THROTTLED_MESSAGE = 'Demasiadas solicitudes. Inténtalo de nuevo más tarde.';
 
