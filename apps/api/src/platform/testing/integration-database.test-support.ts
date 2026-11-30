@@ -4,6 +4,7 @@ import { drizzle } from 'drizzle-orm/node-postgres';
 import pg from 'pg';
 import { PostgresUnitOfWork } from '../database/postgres-unit-of-work';
 import { applyMigrations, defaultMigrationsFolder } from '../database/apply-migrations';
+import { applyApplicationRole, type ApplicationRoleReport } from '../database/application-role';
 
 /**
  * Real PostgreSQL for the integration suite: locks, rollback and isolation only
@@ -13,10 +14,17 @@ import { applyMigrations, defaultMigrationsFolder } from '../database/apply-migr
  * teardown, so the suite never touches data that is not its own, and two runs
  * cannot see each other's rows.
  *
+ * Since S24 the run also creates its own **limited login role**: the application
+ * the suite boots connects with that role, not with the owner, so every e2e test
+ * exercises the real privilege surface of the deployment. The migrations and the
+ * harness's own SQL keep using the owner connection, exactly like the Compose
+ * `migrate` service does. Teardown drops the schema and the role.
+ *
  * `INTEGRATION_DATABASE_URL` overrides the target. The default is the disposable
  * local database: credentials are the same defaults as `compose.yaml`, and the
  * port belongs to the throwaway container the README documents (`npm run
- * db:test:up` is not required; see «Pruebas de integración»).
+ * db:test:up` is not required; see «Pruebas de integración»). Creating the role
+ * needs `CREATEROLE` on that database, which the documented credentials have.
  */
 export const DEFAULT_INTEGRATION_DATABASE_URL = 'postgres://mipyme:mipyme@127.0.0.1:55433/mipyme';
 
@@ -47,19 +55,29 @@ export interface IntegrationDatabase {
   readonly schema: string;
   /** Schema-qualified probe table owned by this run. */
   readonly table: string;
+  /** Limited login role the booted application connects with (S24). */
+  readonly applicationRole: string;
   /**
-   * The same database with this run's schema first in `search_path`, so an
-   * application booted with it writes and reads inside the throwaway schema.
+   * The same database with this run's schema first in `search_path` and the
+   * limited role's credentials: what the application must be booted with.
    */
   readonly databaseUrl: string;
+  /** The owner of the schema: the migrations and the harness's own SQL. */
+  readonly ownerDatabaseUrl: string;
   readonly unitOfWork: PostgresUnitOfWork;
-  /** Runs a statement outside any unit of work, on a pooled connection. */
+  /** Runs a statement outside any unit of work, as the owner, on a pooled connection. */
   query<Row extends pg.QueryResultRow = pg.QueryResultRow>(
     text: string,
     values?: readonly unknown[],
   ): Promise<pg.QueryResult<Row>>;
-  /** Applies the versioned SQL migrations inside this run's schema. */
+  /**
+   * Applies the versioned SQL migrations inside this run's schema and reconciles
+   * the application role, in that order: the same two steps the Compose `migrate`
+   * service runs (S9, S24).
+   */
   migrate(): Promise<void>;
+  /** Creates or updates the limited role and re-applies its grants (S24). */
+  provisionApplicationRole(): Promise<ApplicationRoleReport>;
   /** Waits until the server reports a session of this run blocked on a lock. */
   waitForLockWait(): Promise<void>;
   close(): Promise<void>;
@@ -69,6 +87,14 @@ export interface IntegrationDatabase {
 function scopedDatabaseUrl(databaseUrl: string, schema: string): string {
   const url = new URL(databaseUrl);
   url.searchParams.set('options', `-c search_path=${schema},public`);
+  return url.toString();
+}
+
+/** The same URL with the credentials of the limited role (S24). */
+function withCredentials(databaseUrl: string, role: string, password: string): string {
+  const url = new URL(databaseUrl);
+  url.username = role;
+  url.password = password;
   return url.toString();
 }
 
@@ -82,6 +108,10 @@ export async function startIntegrationDatabase(): Promise<IntegrationDatabase> {
   const databaseUrl = integrationDatabaseUrl();
   const schema = `it_${randomBytes(6).toString('hex')}`;
   const scopedUrl = scopedDatabaseUrl(databaseUrl, schema);
+  // The application role of this run: a random name (two runs must not fight for
+  // it) and a random password that is never printed.
+  const applicationRole = `it_app_${randomBytes(6).toString('hex')}`;
+  const applicationPassword = randomBytes(18).toString('base64url');
   const pool = new pg.Pool({ connectionString: scopedUrl, max: 4, connectionTimeoutMillis: 5_000 });
 
   try {
@@ -108,7 +138,9 @@ export async function startIntegrationDatabase(): Promise<IntegrationDatabase> {
   return {
     schema,
     table,
-    databaseUrl: scopedUrl,
+    applicationRole,
+    databaseUrl: withCredentials(scopedUrl, applicationRole, applicationPassword),
+    ownerDatabaseUrl: scopedUrl,
     unitOfWork: new PostgresUnitOfWork(database),
     query: async <Row extends pg.QueryResultRow = pg.QueryResultRow>(
       text: string,
@@ -120,7 +152,22 @@ export async function startIntegrationDatabase(): Promise<IntegrationDatabase> {
         migrationsFolder: defaultMigrationsFolder(),
         migrationsSchema: schema,
       });
+      // After the SQL, so the grants cover the tables it just created; the same
+      // order as the Compose `migrate` service.
+      await applyApplicationRole({
+        adminDatabaseUrl: scopedUrl,
+        role: applicationRole,
+        password: applicationPassword,
+        schema,
+      });
     },
+    provisionApplicationRole: async () =>
+      await applyApplicationRole({
+        adminDatabaseUrl: scopedUrl,
+        role: applicationRole,
+        password: applicationPassword,
+        schema,
+      }),
     waitForLockWait: async () => {
       const deadline = Date.now() + LOCK_WAIT_DEADLINE_MS;
       while (Date.now() < deadline) {
@@ -143,6 +190,11 @@ export async function startIntegrationDatabase(): Promise<IntegrationDatabase> {
     },
     close: async () => {
       await pool.query(`drop schema "${schema}" cascade`).catch(() => undefined);
+      // The role belongs to this run: drop its grants and the role itself, so a
+      // suite run does not leave logins behind. A server that does not allow it
+      // (the harness user is not a superuser) leaves the role; it grants nothing.
+      await pool.query(`drop owned by "${applicationRole}"`).catch(() => undefined);
+      await pool.query(`drop role "${applicationRole}"`).catch(() => undefined);
       await pool.end();
     },
   };
@@ -176,15 +228,11 @@ export async function transactionIdentity(
   return { transactionId: row.transaction_id, backendPid: row.backend_pid };
 }
 
-/** PostgreSQL error code of a drizzle failure (`cause.code`, e.g. `55P03`). */
-export function postgresErrorCode(error: unknown): string | undefined {
-  if (typeof error !== 'object' || error === null) {
-    return undefined;
-  }
-  const cause = (error as { cause?: unknown }).cause;
-  if (typeof cause === 'object' && cause !== null && 'code' in cause) {
-    const code = (cause as { code?: unknown }).code;
-    return typeof code === 'string' ? code : undefined;
-  }
-  return undefined;
-}
+/**
+ * PostgreSQL error code of a drizzle failure (`cause.code`, e.g. `55P03`).
+ *
+ * Re-exported from the platform module, which is where the application reads it:
+ * the same helper feeds the `databaseErrorCode` of the 500 logs (S24), so a test
+ * and the API agree on what a SQLSTATE is.
+ */
+export { postgresErrorCode } from '../database/postgres-errors';
