@@ -589,7 +589,10 @@ no toca datos ajenos. Desde S24 también crea su propio **rol limitado**
 (`it_app_<aleatorio>`): la aplicación que arranca la suite se conecta con ese rol y no con
 el propietario, así que cada prueba e2e ejerce la superficie de privilegios real del
 despliegue; las migraciones y el SQL del arnés siguen usando la conexión del propietario,
-igual que el servicio `migrate`. Por eso esas credenciales necesitan `CREATEROLE`. Son las
+igual que el servicio `migrate`. Por eso esas credenciales necesitan `CREATEROLE` y
+`CREATEDB`, y `migrate` además retira permisos que afectan a todo el servidor PostgreSQL
+(ver [0008](docs/decisiones/0008-base-datos-dos-roles.md)): apuntá la suite solo a un
+servidor desechable, con un superusuario. Son las
 mismas por defecto de `compose.yaml`: una base local desechable, no un secreto. La suite
 corre en serie (`maxWorkers: 1`) y falla con un mensaje explícito si no hay base de datos,
 en lugar de saltear pruebas.
