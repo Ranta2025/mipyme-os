@@ -140,7 +140,12 @@ rol se reconcilia siempre:
   exactamente el mapa;
 - el `CONNECT` de las demás bases del clúster se vuelve a revocar en cada corrida, así
   que una base agregada al clúster después (con la concesión por defecto de `PUBLIC`)
-  también queda cerrada sin editar nada;
+  también queda cerrada sin editar nada. El cierre vale **después de cada `migrate`**,
+  no de forma continua: una base creada a mano entre dos corridas queda abierta a este
+  rol hasta la siguiente, y las que ya tengan objetos grandes creados por una versión
+  anterior los conservan (el rol deja de alcanzarlos, pero `migrate` no los borra). Un
+  control permanente sería restringir el rol a la base de la aplicación en `pg_hba.conf`;
+  queda fuera de esta ronda;
 - una tabla nueva aparece en el esquema y recibe los privilegios que el mapa declara para
   ella, sin editar la migración.
 
