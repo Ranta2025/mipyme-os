@@ -108,34 +108,51 @@ it('prints the plan and changes nothing without --yes (S49)', () => {
 
 it('refuses while other sessions are connected and says so in Spanish (S49)', async () => {
   const before = businessName();
-  const sleeper = h.docker([
-    'exec',
-    '-d',
-    h.PG_NAME,
-    'psql',
-    '-X',
-    '-q',
-    '-U',
-    h.DB_USER,
-    '-d',
-    h.DB_NAME,
-    '-c',
-    'select pg_sleep(30)',
-  ]);
-  assert.equal(sleeper.status, 0, sleeper.stderr);
+  const openSleeper = () => {
+    const sleeper = h.docker([
+      'exec',
+      '-d',
+      h.PG_NAME,
+      'psql',
+      '-X',
+      '-q',
+      '-U',
+      h.DB_USER,
+      '-d',
+      h.DB_NAME,
+      '-c',
+      'select pg_sleep(30)',
+    ]);
+    assert.equal(sleeper.status, 0, sleeper.stderr);
+  };
 
+  openSleeper();
   try {
     await waitForSessions(1);
     const result = restore([mainDump, '--yes']);
 
     assert.notEqual(result.status, 0);
     assert.match(result.stderr, /Detén el panel y la API/u);
+    // One session is singular in Spanish: "hay 1 sesión conectada".
+    assert.match(result.stderr, /hay 1 sesión conectada a la base de datos/u);
+    assert.equal(/hay 1 sesiones/u.test(result.stderr), false);
     assert.match(result.stderr, /No se restauró nada/u);
     assert.equal(businessName(), before);
     assert.deepEqual(preRestoreDumps(), []);
+
+    // Two are plural, and the number is the one that is really there.
+    openSleeper();
+    await waitForSessions(2);
+    const plural = restore([mainDump, '--yes']);
+
+    assert.notEqual(plural.status, 0);
+    assert.match(plural.stderr, /hay 2 sesiones conectadas a la base de datos/u);
+    assert.match(plural.stderr, /No se restauró nada/u);
+    assert.equal(businessName(), before);
+    assert.deepEqual(preRestoreDumps(), []);
   } finally {
-    // Only the session this test opened; it is a query inside the disposable
-    // container, not a process of this machine.
+    // Only the sessions this test opened; they are queries inside the disposable
+    // container, not processes of this machine.
     h.sql(
       "select pg_terminate_backend(pid) from pg_stat_activity where query like '%pg_sleep(30)%' and pid <> pg_backend_pid()",
     );
@@ -172,26 +189,32 @@ it('writes a pre-restore copy, restores the backup and never prints the password
 });
 
 it('leaves the data exactly as it was when the restore fails in the middle (S49)', () => {
-  h.sleep(1100);
-  const created = attempt();
-  assert.equal(created.status, 0, created.stderr);
-  const failingDump = validDumps()
-    .filter((name) => name !== mainDump)
-    .sort()
-    .pop();
-  assert.ok(failingDump);
+  // A real dump that cannot be loaded: it carries a row-level policy for a role
+  // that only existed in the cluster where it was taken. The policy is created
+  // after the tables and their data have been loaded, so the failure really
+  // happens mid-way, inside the one transaction.
+  const failingDump = 'mipyme-20200102T000000Z.dump';
+  h.sql(`
+    CREATE ROLE restore_probe_role NOLOGIN;
+    CREATE TABLE policy_probe (id integer PRIMARY KEY);
+    INSERT INTO policy_probe VALUES (1);
+    ALTER TABLE policy_probe ENABLE ROW LEVEL SECURITY;
+    CREATE POLICY policy_probe_policy ON policy_probe TO restore_probe_role USING (true);
+  `);
+  h.containerExec([
+    'sh',
+    '-c',
+    `set -eu; cd /backups; PGUSER=${h.DB_USER} pg_dump -Fc --no-owner --no-privileges -f '${failingDump}' ${h.DB_NAME}; sha256sum '${failingDump}' > '${failingDump}.sha256'; chmod 0600 '${failingDump}' '${failingDump}.sha256'`,
+  ]);
+  h.sql('DROP TABLE policy_probe; DROP ROLE restore_probe_role');
+
   const copiesBefore = preRestoreDumps().length;
   const auditBefore = auditCount();
-
   // Changed after the dump: a successful restore would bring the old values back.
   h.sql("update business set name = 'Cambiado después del respaldo'");
   h.sql(
     "insert into identity_user (business_id, full_name, username, password_hash, role) select id, 'Carla', 'carla', 'x', 'cashier' from business",
   );
-  // The view is newer than the dump and depends on a table the dump recreates,
-  // so `DROP TABLE` in the --clean phase fails after earlier tables were
-  // already replaced: the perfect moment to prove the rollback.
-  h.sql('create view audit_probe_view as select id from identity_audit_log');
 
   try {
     const result = restore([failingDump, '--yes']);
@@ -200,18 +223,85 @@ it('leaves the data exactly as it was when the restore fails in the middle (S49)
     assert.match(result.stderr, /La restauración falló/u);
     assert.match(result.stderr, /la base quedó como estaba/u);
 
+    // The dropped schemas come back too: the drop is inside the same
+    // transaction as the load, so nothing of the current database is lost.
     assert.equal(businessName(), 'Cambiado después del respaldo');
     assert.equal(userCount(), 3);
     assert.equal(auditCount(), auditBefore);
-    assert.equal(h.sql("select to_regclass('public.audit_probe_view') is not null"), 't');
+    assert.equal(h.sql("select to_regclass('public.branch') is not null"), 't');
+    assert.equal(h.sql("select to_regclass('drizzle.__drizzle_migrations') is not null"), 't');
+    assert.equal(Number(h.sql('select count(*) from branch where is_main')), 1);
+    assert.equal(h.sql("select to_regclass('public.policy_probe') is null"), 't');
 
     const copies = preRestoreDumps();
     assert.equal(copies.length, copiesBefore + 1);
     const copy = copies.sort().pop();
     assert.match(h.backupTableData(copy, 'business'), /Cambiado después del respaldo/u);
   } finally {
-    h.sql('drop view audit_probe_view');
+    h.removeBackupFiles([failingDump, `${failingDump}.sha256`]);
   }
+});
+
+it('leaves no partial pre-restore copy when that copy cannot be written (S49)', () => {
+  const before = businessName();
+  const copiesBefore = preRestoreDumps().length;
+  // The folder of the restore is the shared backup folder, so the listing after
+  // the failure has to be exactly the one before it.
+  const folderBefore = h.listBackups(scratch.backups);
+  // `pg_dump` of the current state dies after writing part of the file, which is
+  // what a full disk or a killed container does. A half-written file must not
+  // stay behind: it would carry the name of a complete copy of the previous
+  // state and retention never deletes `pre-restore-*` files (S46). The database
+  // must stay untouched.
+  //
+  // The failure is injected with a `pg_dump` earlier in `PATH` instead of a full
+  // disk on purpose: it is the same moment of the script (the dump of the
+  // current state, after the checksum and the session check, before anything is
+  // replaced) and it does not depend on the size of a temporary filesystem.
+  h.startContainer(h.PARTIAL_NAME, null, {
+    root: scratch.root,
+    backups: scratch.backups,
+    status: scratch.status,
+    command: `mkdir -p /tmp/shim
+cat > /tmp/shim/pg_dump <<'SHIM'
+#!/bin/sh
+target=''
+for argument in "$@"; do
+  case $argument in
+    --file=*) target=$(printf '%s' "$argument" | sed 's/^--file=//') ;;
+  esac
+done
+printf 'half a dump' > "$target"
+exit 1
+SHIM
+chmod 0755 /tmp/shim/pg_dump
+PATH=/tmp/shim:$PATH /bin/sh /opt/mipyme-backup/restore.sh "/backups/${mainDump}" --yes
+restore_status=$?
+printf 'LIST-START\\n'
+ls -A /backups
+printf 'LIST-END\\n'
+printf 'EXIT=%s\\n' "$restore_status"
+exit 0`,
+  });
+
+  h.waitForContainer(h.PARTIAL_NAME);
+  const log = h.logs(h.PARTIAL_NAME);
+  h.removeContainer(h.PARTIAL_NAME);
+
+  assert.match(log, /No se pudo guardar una copia del estado actual/u, log);
+  assert.match(log, /EXIT=1/u, log);
+  // `docker logs` merges stdout and stderr, so the listing is read between two
+  // markers and only the lines that are a bare file name are kept.
+  const listing = log.slice(log.indexOf('LIST-START'), log.indexOf('LIST-END'));
+  const files = listing
+    .split('\n')
+    .slice(1)
+    .map((line) => line.trim())
+    .filter((line) => /^[\w.-]+$/u.test(line))
+    .sort();
+  assert.deepEqual(files, folderBefore, `a failed pre-restore dump leaves no file behind: ${log}`);
+  assert.equal(preRestoreDumps().length, copiesBefore);
+  assert.equal(businessName(), before);
 });
 
 it('refuses a dump whose checksum does not match and changes nothing (S49)', () => {
