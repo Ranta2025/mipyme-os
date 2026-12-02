@@ -65,6 +65,34 @@ export class UserNotFoundError extends Error {
   }
 }
 
+/**
+ * The requested branch does not exist inside the session's business (S37). A
+ * branch of another business answers exactly like a missing one, so the answer
+ * cannot confirm that it exists (S5).
+ */
+export class BranchNotFoundError extends Error {
+  constructor() {
+    super('The requested branch does not exist in this business.');
+    this.name = 'BranchNotFoundError';
+  }
+}
+
+/** The branch name is taken inside the business, ignoring case (S35). */
+export class BranchNameAlreadyTakenError extends Error {
+  constructor() {
+    super('The requested branch name already exists in this business.');
+    this.name = 'BranchNameAlreadyTakenError';
+  }
+}
+
+/** The main branch can never be deactivated: a business always keeps one active (S35). */
+export class MainBranchUndeactivatableError extends Error {
+  constructor() {
+    super('The main branch of the business cannot be deactivated.');
+    this.name = 'MainBranchUndeactivatableError';
+  }
+}
+
 /** A role outside the assignable set (`owner` included) was requested (S11). */
 export class RoleNotAssignableError extends Error {
   constructor() {

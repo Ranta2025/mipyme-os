@@ -89,11 +89,17 @@ export const LARGE_OBJECT_CREATION_FUNCTIONS = [
  *   The triggers of migration 0001 also stop the application from *changing*
  *   history, and with no `UPDATE`/`DELETE` grant it could not do it even if the
  *   triggers were dropped.
+ * - `branch`: listed, looked up, created and updated (name, address, phone,
+ *   active flag). `SELECT ... FOR UPDATE` needs `UPDATE` as well, and that is the
+ *   lock an edit and a deactivation take (S37). Branches are never deleted — a
+ *   deactivated branch stays in the list and can be reactivated (S35) — so there is
+ *   no `DELETE` here either.
  *
  * No `DELETE` anywhere: nothing the application does deletes a row.
  */
 export const APPLICATION_ROLE_PRIVILEGES: ApplicationPrivilegeMap = {
   business: ['SELECT', 'INSERT'],
+  branch: ['SELECT', 'INSERT', 'UPDATE'],
   identity_user: ['SELECT', 'INSERT', 'UPDATE'],
   identity_session: ['SELECT', 'INSERT', 'UPDATE'],
   identity_audit_log: ['SELECT', 'INSERT'],

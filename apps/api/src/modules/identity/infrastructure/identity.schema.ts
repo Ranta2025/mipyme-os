@@ -38,6 +38,19 @@ import type { AuditEvent } from '../domain/audit';
  * - `identity_audit_log` is append-only: a trigger rejects UPDATE and DELETE, and
  *   every identity table refuses TRUNCATE (and a `... CASCADE` that reaches the
  *   trail), so no code path — present or future — can rewrite it (S7).
+ * - `branch` holds the branches of the business (S35). It has no deletion: the
+ *   application role gets no `DELETE` on it and the API only deactivates. Three
+ *   rules are decided by the database so no code path can skip them: the name is
+ *   1 to 80 characters after trimming (stored trimmed), the name is unique per
+ *   business **ignoring case** with an index on `(business_id, lower(name))`, and
+ *   exactly one main branch exists per business with a partial unique index on
+ *   `business_id` where `is_main`. A fourth check keeps that main branch active,
+ *   so the deactivation of S35 is refused in the database and not only in the
+ *   use case.
+ * - a branch event (S38) is the only row that sets `target_branch_id`, and every
+ *   branch event must set it; `identity_audit_log_target_branch_check` says so the
+ *   same way `identity_audit_log_role_change_check` says that only a role change
+ *   carries the two roles.
  */
 
 const createdAt = timestamp('created_at', { withTimezone: true, mode: 'date' })
@@ -114,6 +127,56 @@ export const identitySession = pgTable(
   ],
 );
 
+export const branch = pgTable(
+  'branch',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    businessId: uuid('business_id')
+      .notNull()
+      .references(() => business.id, { onDelete: 'restrict' }),
+    /** Trimmed; compared and made unique through `lower(name)` (S35). */
+    name: text('name').notNull(),
+    address: text('address'),
+    phone: text('phone'),
+    isActive: boolean('is_active').notNull().default(true),
+    isMain: boolean('is_main').notNull().default(false),
+    createdAt,
+  },
+  (table) => [
+    /**
+     * S35: one name per business, ignoring case. Two parallel creations with the
+     * same name cannot both insert; the loser gets `23505`, which the adapter
+     * turns into the 409 of the contract.
+     */
+    uniqueIndex('branch_business_name_lower_unique').on(
+      table.businessId,
+      sql`lower(${table.name})`,
+    ),
+    /** S35: exactly one main branch per business, whatever the concurrency. */
+    uniqueIndex('branch_single_main_unique')
+      .on(table.businessId)
+      .where(sql`${table.isMain}`),
+    /** S35: the main branch can be renamed and edited but never deactivated. */
+    check('branch_main_active_check', sql`not ${table.isMain} or ${table.isActive}`),
+    /** S35: 1 to 80 characters after trimming. */
+    check('branch_name_length_check', sql`char_length(${table.name}) between 1 and 80`),
+    check(
+      'branch_address_length_check',
+      sql`${table.address} is null or char_length(${table.address}) <= 200`,
+    ),
+    check(
+      'branch_phone_length_check',
+      sql`${table.phone} is null or char_length(${table.phone}) <= 30`,
+    ),
+    /** S35: digits, spaces and `+ - ( )` only. */
+    check(
+      'branch_phone_format_check',
+      sql`${table.phone} is null or ${table.phone} ~ '^[0-9 +()-]+$'`,
+    ),
+    index('branch_business_idx').on(table.businessId),
+  ],
+);
+
 export const identityAuditLog = pgTable(
   'identity_audit_log',
   {
@@ -126,9 +189,14 @@ export const identityAuditLog = pgTable(
     }),
     /**
      * The user a user-management event is about (S16). Null for the events of
-     * the auth flow, which name their user in `username`.
+     * the auth flow, which name their user in `username`, and for the branch
+     * events of S38.
      */
     targetUserId: uuid('target_user_id').references(() => identityUser.id, {
+      onDelete: 'restrict',
+    }),
+    /** The branch a branch event is about (S38); null for every other event. */
+    targetBranchId: uuid('target_branch_id').references(() => branch.id, {
       onDelete: 'restrict',
     }),
     /** Role before and after a role change; both null for every other event (S16). */
@@ -140,19 +208,24 @@ export const identityAuditLog = pgTable(
   },
   (table) => [
     /**
-     * The events of S7 (auth), S16 (user management) and the throttled attempt of
-     * S24. The list lives in the database too, so an event name that nobody
-     * specified cannot be stored by accident and the audit screen can switch on a
-     * closed set.
+     * The events of S7 (auth), S16 (user management), S24 (throttled attempt) and
+     * S38 (branches). The list lives in the database too, so an event name that
+     * nobody specified cannot be stored by accident and the audit screen can
+     * switch on a closed set.
      */
     check(
       'identity_audit_log_event_check',
-      sql`${table.event} in ('setup', 'login_succeeded', 'login_failed', 'logout', 'user_created', 'user_name_changed', 'user_role_changed', 'user_deactivated', 'user_reactivated', 'user_password_reset', 'own_password_changed', 'password_change_failed', 'attempt_throttled')`,
+      sql`${table.event} in ('setup', 'login_succeeded', 'login_failed', 'logout', 'user_created', 'user_name_changed', 'user_role_changed', 'user_deactivated', 'user_reactivated', 'user_password_reset', 'own_password_changed', 'password_change_failed', 'attempt_throttled', 'branch_created', 'branch_updated', 'branch_deactivated', 'branch_reactivated')`,
     ),
     /** A role change carries both roles; every other event carries none (S16). */
     check(
       'identity_audit_log_role_change_check',
       sql`(${table.oldRole} is null) = (${table.newRole} is null)`,
+    ),
+    /** Only a branch event names a branch, and every branch event must (S38). */
+    check(
+      'identity_audit_log_target_branch_check',
+      sql`(${table.targetBranchId} is not null) = (${table.event} in ('branch_created', 'branch_updated', 'branch_deactivated', 'branch_reactivated'))`,
     ),
     check(
       'identity_audit_log_role_values_check',
@@ -160,6 +233,13 @@ export const identityAuditLog = pgTable(
     ),
     index('identity_audit_log_event_idx').on(table.event, table.occurredAt),
     index('identity_audit_log_target_user_idx').on(table.targetUserId),
+    index('identity_audit_log_target_branch_idx').on(table.targetBranchId),
+    /** The keyset page of S40: one business, newest first, with the id as tiebreak. */
+    index('identity_audit_log_business_occurred_idx').on(
+      table.businessId,
+      table.occurredAt,
+      table.id,
+    ),
     index('identity_audit_log_username_idx').on(table.username),
     index('identity_audit_log_address_idx').on(table.address),
   ],

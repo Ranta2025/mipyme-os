@@ -1,6 +1,7 @@
 import { readFileSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
+import { IDENTITY_AUDIT_EVENTS } from '@mipyme-os/contracts';
 
 /**
  * S24: a throttled attempt is stored in the audit trail with its own event, one
@@ -79,5 +80,23 @@ describe('audit events (S7, S16, S24)', () => {
 
     expect(schemaEvents()).toEqual(domain);
     expect(latestMigrationEvents()).toEqual(domain);
+  });
+
+  it('adds the four branch events of S38 to the closed set', () => {
+    const events = domainEvents();
+
+    expect(events.slice(-4)).toEqual([
+      'branch_created',
+      'branch_updated',
+      'branch_deactivated',
+      'branch_reactivated',
+    ]);
+  });
+
+  it('offers the contracts list and the events the domain writes as one list', () => {
+    // The panel switches on `IDENTITY_AUDIT_EVENTS` (S40); the API writes the
+    // union of `audit.ts`. A name added to one of them only would compile and
+    // then show up as an unknown event on the screen.
+    expect([...IDENTITY_AUDIT_EVENTS]).toEqual(domainEvents());
   });
 });

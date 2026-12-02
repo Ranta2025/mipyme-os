@@ -21,6 +21,13 @@ import type { UserRole } from '@mipyme-os/contracts';
  * it names the attempt with the same `username` and `address` the limit counts. It
  * is not a failure: the throttle never counts it, and reusing `login_failed` would
  * make every throttled request extend the limit it just hit.
+ *
+ * The four `branch_*` events are the branch trail of S38: creating, editing,
+ * deactivating and reactivating a branch name the branch they are about in
+ * `targetBranchId` and nothing else does, which is what the database check
+ * `identity_audit_log_target_branch_check` enforces. The main branch created by
+ * setup has no branch event of its own: the `setup` record covers it, so setup
+ * does not write a second row for the branch it creates.
  */
 export type AuditEvent =
   | 'setup'
@@ -35,7 +42,11 @@ export type AuditEvent =
   | 'user_password_reset'
   | 'own_password_changed'
   | 'password_change_failed'
-  | 'attempt_throttled';
+  | 'attempt_throttled'
+  | 'branch_created'
+  | 'branch_updated'
+  | 'branch_deactivated'
+  | 'branch_reactivated';
 
 export interface AuditEntry {
   readonly businessId: string | null;
@@ -46,8 +57,10 @@ export interface AuditEntry {
   /** Address the request came from, used for the per-address throttle. */
   readonly address: string | null;
   readonly occurredAt: Date;
-  /** User a management event is about (S16); null for the auth events. */
+  /** User a management event is about (S16); null for the auth and branch events. */
   readonly targetUserId?: string | null;
+  /** Branch a branch event is about (S38); null for every other event. */
+  readonly targetBranchId?: string | null;
   /** Role before and after a role change; both null for every other event. */
   readonly oldRole?: UserRole | null;
   readonly newRole?: UserRole | null;

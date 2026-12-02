@@ -26,6 +26,12 @@ export const IDENTITY_ERROR_CODES = {
   notFound: 'NOT_FOUND',
   /** Username already taken, ignoring case and including deactivated users (HTTP 409). */
   usernameTaken: 'CONFLICT',
+  /** Branch name already taken inside the business, ignoring case (HTTP 409, S35). */
+  branchNameTaken: 'CONFLICT',
+  /** Branch of the session's business not found; one of another business answers the same (HTTP 404, S37). */
+  branchNotFound: 'NOT_FOUND',
+  /** The main branch cannot be deactivated, so a business always keeps one (HTTP 409, S35). */
+  mainBranchCannotBeDeactivated: 'CONFLICT',
   /** Rejected user-management body, including a wrong current password (HTTP 400). */
   validation: 'VALIDATION_ERROR',
 } as const;

@@ -36,6 +36,13 @@
       "when": 1796023032130,
       "tag": "0004_identity_attempt_throttled_event",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1796197824795,
+      "tag": "0005_identity_branches",
+      "breakpoints": true
     }
   ]
 }

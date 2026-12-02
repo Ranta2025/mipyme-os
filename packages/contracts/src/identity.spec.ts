@@ -10,6 +10,7 @@ import {
   IDENTITY_VALIDATION_FIELD_BY_MESSAGE,
   IDENTITY_VALIDATION_MESSAGES,
   canManageUser,
+  identityBranchPath,
   identityUserPath,
   type UserRole,
 } from './index.js';
@@ -36,6 +37,9 @@ describe('permission matrix (S11)', () => {
         manageAdmins: true,
         changeOwnFullName: true,
         changeOwnPassword: true,
+        viewBranchList: true,
+        manageBranches: true,
+        viewAudit: true,
       },
       admin: {
         viewUserList: true,
@@ -43,6 +47,9 @@ describe('permission matrix (S11)', () => {
         manageAdmins: false,
         changeOwnFullName: false,
         changeOwnPassword: true,
+        viewBranchList: true,
+        manageBranches: true,
+        viewAudit: false,
       },
       cashier: {
         viewUserList: false,
@@ -50,6 +57,9 @@ describe('permission matrix (S11)', () => {
         manageAdmins: false,
         changeOwnFullName: false,
         changeOwnPassword: true,
+        viewBranchList: false,
+        manageBranches: false,
+        viewAudit: false,
       },
       warehouse: {
         viewUserList: false,
@@ -57,8 +67,24 @@ describe('permission matrix (S11)', () => {
         manageAdmins: false,
         changeOwnFullName: false,
         changeOwnPassword: true,
+        viewBranchList: false,
+        manageBranches: false,
+        viewAudit: false,
       },
     });
+  });
+
+  it('reserves the branches for owner and admin and the audit trail for the owner (S37, S41)', () => {
+    for (const role of ROLES) {
+      const expected = role === 'owner' || role === 'admin';
+      expect(IDENTITY_ROLE_PERMISSIONS[role].viewBranchList, role).toBe(expected);
+      expect(IDENTITY_ROLE_PERMISSIONS[role].manageBranches, role).toBe(expected);
+      expect(IDENTITY_ROLE_PERMISSIONS[role].viewAudit, role).toBe(role === 'owner');
+    }
+    // Nobody but the owner reads the trail: it names every address of the business.
+    expect(IDENTITY_ROLE_PERMISSIONS.admin.viewAudit).toBe(false);
+    expect(IDENTITY_ROLE_PERMISSIONS.cashier.viewAudit).toBe(false);
+    expect(IDENTITY_ROLE_PERMISSIONS.warehouse.viewAudit).toBe(false);
   });
 
   it('never assigns the owner role (S11: it is created only by setup)', () => {
@@ -111,6 +137,26 @@ describe('user endpoints (S10, S20, S21)', () => {
   });
 });
 
+describe('branch and audit endpoints (S37, S40)', () => {
+  it('exposes the branch list and one branch under the versioned base path', () => {
+    expect(IDENTITY_PATHS.branches).toBe(`${API_V1_BASE_PATH}/branches`);
+    expect(IDENTITY_PATHS.branch).toBe(`${API_V1_BASE_PATH}/branches/:branchId`);
+    expect(identityBranchPath('branch-1')).toBe(`${API_V1_BASE_PATH}/branches/branch-1`);
+    // Deactivate and reactivate are separate actions, like the user ones.
+    expect(identityBranchPath('branch-1', 'deactivate')).toBe(
+      `${API_V1_BASE_PATH}/branches/branch-1/deactivate`,
+    );
+    expect(identityBranchPath('branch-1', 'reactivate')).toBe(
+      `${API_V1_BASE_PATH}/branches/branch-1/reactivate`,
+    );
+    expect(identityBranchPath('a/b')).toBe(`${API_V1_BASE_PATH}/branches/a%2Fb`);
+  });
+
+  it('exposes the read-only audit trail', () => {
+    expect(IDENTITY_PATHS.audit).toBe(`${API_V1_BASE_PATH}/audit`);
+  });
+});
+
 describe('messages of user management (S10-S22)', () => {
   it('has one Spanish message per refusal, keyed by its stable code', () => {
     expect(IDENTITY_ERROR_CODES.forbidden).toBe('FORBIDDEN');
@@ -132,6 +178,36 @@ describe('messages of user management (S10-S22)', () => {
     expect(IDENTITY_ERROR_MESSAGES.currentPasswordWrong).toBe(
       'La contraseña actual no es correcta.',
     );
+  });
+
+  it('answers a duplicate branch name with 409, an unusable branch with 404 and the main branch with a conflict', () => {
+    expect(IDENTITY_ERROR_CODES.branchNameTaken).toBe('CONFLICT');
+    expect(IDENTITY_ERROR_CODES.branchNotFound).toBe('NOT_FOUND');
+    expect(IDENTITY_ERROR_CODES.mainBranchCannotBeDeactivated).toBe('CONFLICT');
+    expect(IDENTITY_ERROR_MESSAGES.branchNameTaken).toBe('Ya existe una sucursal con ese nombre.');
+    expect(IDENTITY_ERROR_MESSAGES.branchNotFound).toBe('La sucursal no existe.');
+    expect(IDENTITY_ERROR_MESSAGES.mainBranchCannotBeDeactivated).toBe(
+      'La sucursal principal no se puede desactivar.',
+    );
+  });
+
+  it('sends every branch message next to the field that caused it (S35)', () => {
+    const mapped = [
+      [IDENTITY_VALIDATION_MESSAGES.branchNameRequired, 'name'],
+      [IDENTITY_VALIDATION_MESSAGES.branchNameTooLong, 'name'],
+      [IDENTITY_VALIDATION_MESSAGES.branchNameInvalid, 'name'],
+      [IDENTITY_VALIDATION_MESSAGES.branchAddressTooLong, 'address'],
+      [IDENTITY_VALIDATION_MESSAGES.branchAddressInvalid, 'address'],
+      [IDENTITY_VALIDATION_MESSAGES.branchPhoneTooLong, 'phone'],
+      [IDENTITY_VALIDATION_MESSAGES.branchPhoneInvalid, 'phone'],
+      // A duplicate name is a 409, not a validation error, and it still belongs
+      // next to the name input (S37).
+      [IDENTITY_ERROR_MESSAGES.branchNameTaken, 'name'],
+    ] as const;
+
+    for (const [message, field] of mapped) {
+      expect(IDENTITY_VALIDATION_FIELD_BY_MESSAGE[message]).toBe(field);
+    }
   });
 
   it('sends every user-management message next to the field that caused it', () => {

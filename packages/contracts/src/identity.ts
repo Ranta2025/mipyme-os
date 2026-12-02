@@ -35,6 +35,16 @@ export const IDENTITY_PATHS = {
   userPassword: `${API_V1_BASE_PATH}/users/:userId/password`,
   /** `POST`: the signed-in user changes its own password with the current one (S14). */
   ownPassword: `${API_V1_BASE_PATH}/auth/password`,
+  /** `GET` the branches of the business (S37) and `POST` to create one; needs a permission. */
+  branches: `${API_V1_BASE_PATH}/branches`,
+  /** `PATCH`: name, address and phone of one branch; needs a permission. */
+  branch: `${API_V1_BASE_PATH}/branches/:branchId`,
+  /** `POST`: deactivates one branch; `POST /reactivate` brings it back (S35). */
+  branchDeactivate: `${API_V1_BASE_PATH}/branches/:branchId/deactivate`,
+  /** `POST`: reactivates one branch; repeating it succeeds without a new audit row. */
+  branchReactivate: `${API_V1_BASE_PATH}/branches/:branchId/reactivate`,
+  /** `GET`: the audit trail of the business, newest first (S40). Read-only. */
+  audit: `${API_V1_BASE_PATH}/audit`,
 } as const;
 
 /** Manager actions of one user, the suffix of its path. */
@@ -46,6 +56,18 @@ export type IdentityUserAction = 'deactivate' | 'reactivate' | 'password';
  */
 export function identityUserPath(userId: string, action?: IdentityUserAction): string {
   const base = `${API_V1_BASE_PATH}/users/${encodeURIComponent(userId)}`;
+  return action === undefined ? base : `${base}/${action}`;
+}
+
+/** Actions of one branch that are their own endpoint (S35). */
+export type IdentityBranchAction = 'deactivate' | 'reactivate';
+
+/**
+ * Path of one branch, with or without the state action of S35. The branch comes
+ * from the list, so the panel never concatenates this path by hand either.
+ */
+export function identityBranchPath(branchId: string, action?: IdentityBranchAction): string {
+  const base = `${API_V1_BASE_PATH}/branches/${encodeURIComponent(branchId)}`;
   return action === undefined ? base : `${base}/${action}`;
 }
 
@@ -86,6 +108,15 @@ export interface RolePermissions {
   /** Only the owner may hand in a different full name for itself (S11). */
   readonly changeOwnFullName: boolean;
   readonly changeOwnPassword: boolean;
+  /**
+   * The branches screen of S37: `viewBranchList` lists them, `manageBranches`
+   * creates, edits, deactivates and reactivates them. Both belong to `owner` and
+   * `admin` and to nobody else (S37).
+   */
+  readonly viewBranchList: boolean;
+  readonly manageBranches: boolean;
+  /** The audit trail of S40: only the owner, because it names every address (S41). */
+  readonly viewAudit: boolean;
 }
 
 /**
@@ -101,6 +132,9 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     manageAdmins: true,
     changeOwnFullName: true,
     changeOwnPassword: true,
+    viewBranchList: true,
+    manageBranches: true,
+    viewAudit: true,
   },
   admin: {
     viewUserList: true,
@@ -108,6 +142,9 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     manageAdmins: false,
     changeOwnFullName: false,
     changeOwnPassword: true,
+    viewBranchList: true,
+    manageBranches: true,
+    viewAudit: false,
   },
   cashier: {
     viewUserList: false,
@@ -115,6 +152,9 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     manageAdmins: false,
     changeOwnFullName: false,
     changeOwnPassword: true,
+    viewBranchList: false,
+    manageBranches: false,
+    viewAudit: false,
   },
   warehouse: {
     viewUserList: false,
@@ -122,6 +162,9 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     manageAdmins: false,
     changeOwnFullName: false,
     changeOwnPassword: true,
+    viewBranchList: false,
+    manageBranches: false,
+    viewAudit: false,
   },
 };
 
@@ -231,6 +274,56 @@ export interface PasswordChangedResponse {
   readonly passwordChanged: true;
 }
 
+/**
+ * One branch as the screen of S39 lists it (S35): the state, the main marker and
+ * the two optional contact fields. Deactivated branches stay in the list; a
+ * branch is never deleted.
+ *
+ * The business is never part of any of these shapes: it comes from the session
+ * (S5), so a request cannot name it and a branch of another business answers 404.
+ */
+export interface BranchSummary {
+  readonly id: string;
+  /** Trimmed, 1 to 80 characters, unique per business ignoring case. */
+  readonly name: string;
+  readonly address: string | null;
+  readonly phone: string | null;
+  readonly isActive: boolean;
+  /** The one branch of the business that can never be deactivated (S35). */
+  readonly isMain: boolean;
+}
+
+/** Body of `GET /api/v1/branches`; the main branch is always in it (S37). */
+export interface BranchListResponse {
+  readonly branches: readonly BranchSummary[];
+}
+
+/** Result of creating, editing, deactivating or reactivating one branch. */
+export interface BranchResponse {
+  readonly branch: BranchSummary;
+}
+
+/**
+ * Body of `POST /api/v1/branches` (S35): the name is required and trimmed; a
+ * blank address or phone is stored as `null`, not as an empty string.
+ */
+export interface CreateBranchRequest {
+  readonly name: string;
+  readonly address: string | null;
+  readonly phone: string | null;
+}
+
+/**
+ * Body of `PATCH /api/v1/branches/:branchId`: the editable fields, sent whole,
+ * so the same request says what the name, the address and the phone must become.
+ * The state changes through the deactivate and reactivate actions, not here.
+ */
+export interface UpdateBranchRequest {
+  readonly name: string;
+  readonly address: string | null;
+  readonly phone: string | null;
+}
+
 /** Body of `GET /api/v1/setup/status`. Public. */
 export interface SetupStatusResponse {
   /** `true` while no business exists; `POST /setup` answers 409 once one does. */
@@ -303,6 +396,12 @@ export const IDENTITY_ERROR_MESSAGES = {
   ownPasswordViaManager: 'Para cambiar tu contraseña usa la opción "Cambiar contraseña".',
   /** 400, `VALIDATION_ERROR`: the current password of S14 does not match. */
   currentPasswordWrong: 'La contraseña actual no es correcta.',
+  /** 409, `CONFLICT`: the branch name is taken inside the business, ignoring case (S35). */
+  branchNameTaken: 'Ya existe una sucursal con ese nombre.',
+  /** 404, `NOT_FOUND`: no such branch inside the session's business (S37). */
+  branchNotFound: 'La sucursal no existe.',
+  /** 409, `CONFLICT`: the main branch can never be deactivated, so a business keeps one (S35). */
+  mainBranchCannotBeDeactivated: 'La sucursal principal no se puede desactivar.',
 } as const;
 
 /**
@@ -339,6 +438,13 @@ export const IDENTITY_VALIDATION_MESSAGES = {
   newPasswordRequired: 'La nueva contraseña es obligatoria.',
   newPasswordMinLength: 'La nueva contraseña debe tener al menos 8 caracteres.',
   newPasswordTooLong: 'La nueva contraseña no puede superar los 200 caracteres.',
+  branchNameRequired: 'El nombre de la sucursal es obligatorio.',
+  branchNameTooLong: 'El nombre de la sucursal no puede superar los 80 caracteres.',
+  branchNameInvalid: 'El nombre de la sucursal contiene caracteres no válidos.',
+  branchAddressTooLong: 'La dirección no puede superar los 200 caracteres.',
+  branchAddressInvalid: 'La dirección contiene caracteres no válidos.',
+  branchPhoneTooLong: 'El teléfono no puede superar los 30 caracteres.',
+  branchPhoneInvalid: 'El teléfono solo admite números, espacios y los signos +, -, ( y ).',
 } as const;
 
 /**
@@ -353,7 +459,10 @@ export type IdentityField =
   | 'role'
   | 'password'
   | 'currentPassword'
-  | 'newPassword';
+  | 'newPassword'
+  | 'name'
+  | 'address'
+  | 'phone';
 
 /**
  * Every setup and login validation message, mapped to the input that produced
@@ -384,6 +493,16 @@ export const IDENTITY_VALIDATION_FIELD_BY_MESSAGE: Readonly<Record<string, Ident
   [IDENTITY_VALIDATION_MESSAGES.newPasswordRequired]: 'newPassword',
   [IDENTITY_VALIDATION_MESSAGES.newPasswordMinLength]: 'newPassword',
   [IDENTITY_VALIDATION_MESSAGES.newPasswordTooLong]: 'newPassword',
+  [IDENTITY_VALIDATION_MESSAGES.branchNameRequired]: 'name',
+  [IDENTITY_VALIDATION_MESSAGES.branchNameTooLong]: 'name',
+  [IDENTITY_VALIDATION_MESSAGES.branchNameInvalid]: 'name',
+  [IDENTITY_VALIDATION_MESSAGES.branchAddressTooLong]: 'address',
+  [IDENTITY_VALIDATION_MESSAGES.branchAddressInvalid]: 'address',
+  [IDENTITY_VALIDATION_MESSAGES.branchPhoneTooLong]: 'phone',
+  [IDENTITY_VALIDATION_MESSAGES.branchPhoneInvalid]: 'phone',
+  // A duplicate branch name is a 409, not a validation error, and it still
+  // belongs next to the name input (S35).
+  [IDENTITY_ERROR_MESSAGES.branchNameTaken]: 'name',
   // A taken username is a 409, not a validation error, and it still belongs next
   // to the field that produced it (S21).
   [IDENTITY_ERROR_MESSAGES.usernameTaken]: 'username',

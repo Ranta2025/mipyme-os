@@ -61,6 +61,17 @@ describe('application role privileges (S24)', () => {
     }
   });
 
+  it('gives the branch table exactly what the use cases need: select, insert and update (S35, S43)', () => {
+    // Created, listed, edited, deactivated and reactivated: `UPDATE` is also the
+    // grant `SELECT ... FOR UPDATE` needs, and that is the lock of an edit or a
+    // deactivation (S37). Branches are never deleted, so no `DELETE`.
+    expect([...(APPLICATION_ROLE_PRIVILEGES['branch'] ?? [])].sort()).toEqual([
+      'INSERT',
+      'SELECT',
+      'UPDATE',
+    ]);
+  });
+
   it('names a role that is an identifier, never a fragment of SQL', () => {
     expect(DEFAULT_APPLICATION_ROLE).toBe('mipyme_app');
     expect(() => assertApplicationRole('mipyme_app')).not.toThrow();
