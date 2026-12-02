@@ -75,12 +75,21 @@ Un intento, en este orden, en `scripts/backup/attempt.sh`:
 3. `pg_dump --format=custom --no-owner --no-privileges` escribe bajo un **nombre
    temporal** (`.mipyme-<UTC>.dump.part`): nadie ve una copia a medias con el nombre
    final;
-4. la suma de verificación y `pg_restore --list` pasan (`dump_failed`);
+4. la suma de verificación se escribe y **no queda vacía** —con la carpeta exactamente
+   llena el archivo se crea y lo que falla es la escritura— y `pg_restore --list` acepta el
+   volcado (`dump_failed`, o `disk_full` cuando el disco no tiene espacio);
 5. `tested-restore.sh` restaura la copia en un clúster desechable (`verify_failed`);
-6. **solo entonces** el archivo se renombra a `mipyme-<UTC yyyymmddThhmmssZ>.dump` y se
-   escribe su `.sha256`;
+6. **solo entonces** el archivo se renombra a `mipyme-<UTC yyyymmddThhmmssZ>.dump`, se
+   escribe su `.sha256` y, ya con el nombre final, `sha256sum -c` desde la carpeta lo
+   verifica: sin eso el intento falla y no deja nada;
 7. se reescribe `status.json` y, con una copia nueva válida, la retención borra las más
    viejas.
+
+Una copia cuenta solo si tiene su `.sha256` no vacío y ese control pasa **después** de la
+escritura, además de `pg_restore --list` y la restauración probada. Con el disco lleno el
+intento termina en `disk_full` y el estado conserva la última copia buena: nunca queda un
+archivo a medias con nombre de copia válida, y la restauración se niega a usar un archivo
+así.
 
 `--no-owner --no-privileges` está en los dos guiones a propósito: una copia tiene que
 poder restaurarse en un equipo nuevo cuyos roles se llamen distinto, y `migrate` vuelve a
@@ -124,6 +133,14 @@ nombre, tamaño, `sha256` y filas por tabla; `null` hasta la primera copia váli
 `database_unreachable`, `dump_failed`, `verify_failed`, `disk_full`, `unexpected`— y un
 intento fallido **no toca** los campos de la última copia buena: el panel sigue diciendo
 cuál es el último archivo que realmente existe.
+
+El lector de la API es estricto y responde `unknown` —nunca una fecha inventada ni un `500`—
+cuando el archivo falta, no se puede leer, no tiene la forma publicada, lleva un intervalo
+mayor de 8784 horas (366 días) o un instante más de diez minutos en el futuro; la misma
+tolerancia de diez minutos aplica el servicio de respaldos a los nombres de archivo. Y si el
+volumen de estado se pierde pero la carpeta tiene una copia reciente y completa, el
+siguiente chequeo escribe el estado a partir de esa copia —instante, tamaño y suma salen del
+archivo— en lugar de quedarse en `unknown` hasta el próximo respaldo.
 
 La API lee ese archivo desde `BACKUP_STATUS_PATH` (por defecto
 `/backup-status/status.json`), el volumen `backup-status` montado **en solo lectura** en el
@@ -172,17 +189,34 @@ El servicio `restore` usa la misma imagen y los mismos guiones, tiene el perfil 
 1. comprueba el `.sha256` de al lado y que `pg_restore --list` lea el archivo;
 2. **se niega si hay otras sesiones conectadas a la base** (cuenta las conexiones de
    cliente que no son la suya) y lo dice en español, con el comando para detener el panel y
-   la API;
-3. escribe `pre-restore-<UTC>.dump` del estado actual y lo verifica con `pg_restore --list`;
-4. restaura con `--single-transaction --clean --if-exists --no-owner --no-privileges`;
+   la API (y el servicio de respaldos, si está copiando en ese momento);
+3. escribe `pre-restore-<UTC>.dump` del estado actual y lo verifica con `pg_restore --list`
+   (si esa copia no se puede escribir o queda dañada, borra el archivo a medias y no
+   restaura nada);
+4. abre **una sola transacción** con `psql`, borra dentro de ella los esquemas de la
+   aplicación con `CASCADE`, vuelve a crear `public` y carga el volcado (`--clean
+   --if-exists --no-owner --no-privileges`) por esa misma conexión;
 5. cualquier fallo sale con código distinto de cero y un mensaje en español.
 
-Sin `--yes` solo imprime el plan y no toca nada.
+Sin `--yes` solo imprime el plan y no toca nada. La negativa por sesiones conectadas
+distingue una de varias en español: «hay 1 sesión conectada» y «hay N sesiones conectadas».
 
-- **Una sola transacción** (`--single-transaction`, que además implica `--exit-on-error`):
-  si algo falla a mitad, PostgreSQL deshace todo y la base queda exactamente como estaba.
-  Sin eso, una restauración fallida dejaría media base vieja y media nueva, que es peor que
-  no haber restaurado.
+- **Una sola transacción, abierta por `psql`.** `pg_restore --single-transaction` no sirve
+  para este caso, porque no puede envolver el borrado de esquemas que hace falta debajo. La
+  transacción la abre `psql` (`BEGIN`) y el SQL del volcado se le transmite por la tubería,
+  así que el borrado y la carga se confirman juntos: si algo falla a mitad, PostgreSQL
+  deshace todo y la base queda exactamente como estaba. Sin eso, una restauración fallida
+  dejaría media base vieja y media nueva, que es peor que no haber restaurado.
+- **El `COMMIT` solo se imprime si el volcado se generó entero.** El código de salida de
+  `pg_restore` no llega al final de una tubería, así que un testigo recuerda que falló; sin
+  el `COMMIT`, la sesión termina con la transacción abierta y PostgreSQL la revierte, de modo
+  que un guion truncado nunca deja media restauración confirmada.
+- **Se reemplazan los esquemas de la aplicación, no objeto por objeto.** `pg_restore --clean`
+  borra cosa por cosa y se detiene en el primer objeto del que algo dependa: una base que ya
+  corrió una migración más nueva es exactamente ese caso, y por eso antes una copia de
+  esquema anterior no se podía restaurar encima (S50 c). Borrar `public` y `drizzle` con
+  `CASCADE` y volver a crear `public` deja la base con la forma que el volcado espera, sea
+  cual sea lo que la migración nueva agregó.
 - **La copia previa** existe porque restaurar el archivo equivocado es la única forma de
   perder el trabajo del día: primero se guarda lo que hay, después se pisa. Esa copia tiene
   también modo `0600` y retención no la borra nunca (`pre-restore-*` no coincide con el
@@ -221,10 +255,13 @@ Los tres caminos comparten el procedimiento del README:
   sucursal «Principal» existe **una sola vez** (está en la copia, y la migración que la
   repone es idempotente) y `migrate` crea el rol de la aplicación, que no viaja en el
   volcado.
-- **(c) una copia de un esquema anterior bajo código nuevo.** Se restaura como en (a) o
-  (b) y el siguiente `up` aplica las migraciones más nuevas que la copia: el registro de
-  migraciones de la copia dice hasta dónde llegó, así que `migrate` aplica solo lo que
-  falta y reaplica las concesiones.
+- **(c) una copia de un esquema anterior bajo código nuevo.** Funciona **en la misma
+  instalación**, encima de una base que ya corrió migraciones más nuevas, y también en un
+  equipo nuevo con el volumen vacío: en los dos casos la restauración reemplaza los esquemas
+  de la aplicación por los del respaldo y el siguiente `up` aplica las migraciones que
+  falten (por ejemplo `0005`, que rellena exactamente una sucursal «Principal») y reaplica el
+  rol limitado de la aplicación con sus concesiones (S24). El registro de migraciones de la
+  copia dice hasta dónde llegó, así que `migrate` aplica solo lo que falta.
 
 **Qué prueba la suite y qué no.** `npm run test:backup` corre los guiones dentro de la
 misma imagen `postgres:18-alpine`, contra un PostgreSQL desechable propio y con las
@@ -232,6 +269,14 @@ migraciones reales del proyecto:
 
 - el intento guarda un archivo con nombre, suma de verificación y modo `0600`, y registra
   el éxito; `status.json` tiene exactamente los cinco campos publicados;
+- una variable mal escrita cae a su valor por defecto con una sola línea y el bucle sigue
+  vivo, y un `BACKUP_KEEP` mal escrito no borra copias;
+- los restos de un intento interrumpido (`.part` viejos y las carpetas temporales de la
+  restauración probada) se borran sin tocar nada más;
+- con el disco lleno el intento falla como `disk_full` sin dejar archivo a medias, y un
+  nombre con fecha en el futuro no cuenta para la decisión ni para la retención;
+- faltando `status.json` pero con una copia válida reciente, el estado se escribe desde esa
+  copia, y nunca se inventa un éxito cuando no hay ninguna;
 - un fallo se registra con su código y conserva la última copia buena; una carpeta que no
   se puede escribir sale como `dir_not_writable` y no como una caída;
 - la retención se aplica solo después de una copia válida y nunca toca archivos ajenos ni
@@ -244,18 +289,20 @@ migraciones reales del proyecto:
 - la restauración: el plan sin `--yes` no cambia nada, se niega con sesiones conectadas y lo
   dice en español, escribe la copia previa, restaura, **deja los datos como estaban cuando
   falla a mitad** (una vista que depende de una tabla que el volcado recrea) y rechaza una
-  suma que no coincide;
+  suma que no coincide; y una copia de esquema anterior se restaura encima de uno más nuevo,
+  sobre la misma base y sobre una base vacía, con el registro de migraciones de la copia
+  intacto;
 - la conexión de Compose se lee como texto: imagen, guion versionado, `BACKUP_DIR`, volumen
   de estado en solo lectura, perfil `tools` y ningún puerto.
 
 Lo que **no** cubre una prueba automática es el recorrido de punta a punta en el stack
-entregado: entrar al panel con los usuarios restaurados, `migrate` creando el rol de la
-aplicación después de restaurar en un volumen vacío y una copia de esquema anterior
-recibiendo las migraciones nuevas. Las piezas están probadas por separado —el volcado, la
-restauración, `migrate` y sus concesiones, el ingreso—, pero la secuencia completa se
-comprueba siguiendo el procedimiento del README; conviene recorrerlo al menos una vez antes
-de publicar la demo y anotar el resultado en la especificación. La pantalla «Respaldos» se
-prueba con respuestas simuladas de la API, no contra el servicio real.
+entregado: entrar al panel con los usuarios restaurados y `migrate` aplicando las
+migraciones pendientes y el rol de la aplicación después de restaurar en un volumen vacío.
+Las piezas están probadas por separado —el volcado, la restauración, `migrate` y sus
+concesiones, el ingreso—, pero la secuencia completa se comprueba siguiendo el
+procedimiento del README; conviene recorrerlo al menos una vez antes de publicar la demo y
+anotar el resultado en la especificación. La pantalla «Respaldos» se prueba con respuestas
+simuladas de la API, no contra el servicio real.
 
 ## Nombres, permisos y retención (S44, S46)
 
@@ -274,6 +321,20 @@ prueba con respuestas simuladas de la API, no contra el servicio real.
   con el patrón **y** tienen su `.sha256`, y solo hasta dejar las `BACKUP_KEEP` más nuevas
   (14 por defecto, mínimo 1). Nada se borra tras un intento fallido y `pre-restore-*` nunca
   entra en la cuenta.
+- **Nombres del futuro.** Un archivo con fecha más de diez minutos en el futuro (un reloj
+  mal puesto) no cuenta como copia reciente, no es el más nuevo para la retención y
+  **nunca** lo borra la retención: el bucle deja una línea de aviso y lo ignora hasta que el
+  reloj se corrija.
+- **Restos de un intento interrumpido.** Un corte de energía deja archivos
+  `.mipyme-….dump.part`; el bucle los borra bajo el candado, solo los dos nombres que crea
+  `attempt.sh` y solo si tienen más de una hora, así que nunca molesta a un intento en
+  curso. La restauración probada barre por nombre exacto las carpetas temporales que dejó un
+  `kill -9`, sin buscar procesos ni matar nada. Y una copia previa a una restauración que no
+  se pudo terminar se borra a sí misma antes de abortar.
+- **Dueño de los archivos.** El contenedor de respaldos corre como `root`, así que en Linux
+  los volcados quedan a nombre de `root` con `0600`: copiarlos a un disco externo desde una
+  cuenta normal necesita `sudo`, o el servicio `restore`, que lee cualquier archivo que se
+  ponga en `BACKUP_DIR` (acepta el nombre dentro de esa carpeta o una ruta completa).
 
 ## Variables de entorno
 
@@ -286,11 +347,12 @@ prueba con respuestas simuladas de la API, no contra el servicio real.
 
 `BACKUP_STATUS_PATH` no se escribe en `.env`: `compose.yaml` lo fija en
 `/backup-status/status.json` para `backup` y para `api`, y el valor por defecto de la API
-sin Compose es el mismo camino. Un valor no numérico o por debajo del mínimo (por ejemplo
-`BACKUP_INTERVAL_HOURS=0`) detiene el bucle con una línea de registro legible en lugar de
-copiar en un intervalo absurdo: el contenedor se reinicia y vuelve a fallar, y
-`docker compose logs backup` dice cuál es la variable. Es un error de configuración visible,
-no una copia silenciosa cada minuto.
+sin Compose es el mismo camino. Un valor que no sirve —vacío, `0`, texto o un número fuera
+del rango— **no** detiene el bucle: el servicio usa el valor documentado (900 s, 24 h o 14)
+con **una** línea `AVISO …` en `docker compose logs backup` que nombra la variable, y sigue
+copiando. `BACKUP_INTERVAL_HOURS` se limita a 8784 horas (366 días), el mismo tope que acepta
+el lector de `status.json`, así que el servicio nunca escribe un archivo que la API tenga
+que descartar. Un `BACKUP_KEEP` mal escrito cae al valor por defecto y nunca borra copias.
 
 ## Asunciones (no pedidas por el usuario, cambiables)
 
@@ -303,6 +365,10 @@ no una copia silenciosa cada minuto.
   medio extraíble. Es un pendiente, no una propiedad que ya exista.
 - **El servicio de respaldos usa las credenciales del propietario.** Un rol de respaldo de
   solo lectura es un pendiente.
+- **El contenedor de respaldos corre como `root`** (el `entrypoint` del servicio es el
+  bucle, así que no cambia de usuario como haría el de la imagen), y por eso los volcados
+  quedan a nombre de `root`; en Linux copiarlos a un disco externo necesita `sudo` o el
+  servicio `restore`. Correr el bucle como un usuario sin privilegios es un pendiente.
 - **El propietario y el administrador leen el estado** y nadie dispara un respaldo ni una
   restauración desde el panel.
 - **La auditoría no registra respaldos ni restauraciones.**

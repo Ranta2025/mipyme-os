@@ -219,14 +219,26 @@ respaldo no entra al repositorio.
 | Variable en `.env` | Por defecto | Qué es |
 |---|---|---|
 | `BACKUP_DIR` | `./backups` | carpeta donde quedan las copias; puede ser una ruta absoluta |
-| `BACKUP_CHECK_SECONDS` | `900` | cada cuántos segundos el servicio revisa si toca copiar |
-| `BACKUP_INTERVAL_HOURS` | `24` | edad máxima de la copia más nueva antes de hacer otra (mínimo 1) |
+| `BACKUP_CHECK_SECONDS` | `900` | cada cuántos segundos el servicio revisa si toca copiar (mínimo 1) |
+| `BACKUP_INTERVAL_HOURS` | `24` | edad máxima de la copia más nueva antes de hacer otra (de 1 a 8784 horas) |
 | `BACKUP_KEEP` | `14` | cuántas copias válidas se conservan (mínimo 1) |
+
+El servicio lee estas variables al arrancar. Un valor que no sirve —vacío, `0`, texto o un
+número fuera del rango— **no detiene nada**: escribe una línea `AVISO …` en el registro con
+el valor por defecto que usa en su lugar (el de la tabla) y sigue copiando; un `BACKUP_KEEP`
+mal escrito nunca borra copias.
 
 Cada intento bueno deja `mipyme-<UTC yyyymmddThhmmssZ>.dump` y, al lado, su
 `mipyme-….dump.sha256`. Los dos archivos quedan con permisos de solo lectura para su dueño
 (`0600`). Cuando hay más de `BACKUP_KEEP` copias válidas, las más viejas se borran solas; una
 copia anterior a una restauración (`pre-restore-….dump`) no se borra nunca sola.
+
+Los escribe el contenedor de respaldos, que corre como `root`, así que en Linux quedan a
+nombre de `root` con `0600`: para copiarlos a una memoria USB o a otro disco desde una
+cuenta normal hace falta `sudo` (por ejemplo `sudo cp mipyme-*.dump* /media/backup/`), o
+pasar por el servicio `restore`, que lee cualquier archivo que esté en `BACKUP_DIR`. Para
+mirar una copia recién copiada, `docker compose run --rm restore <archivo>` imprime el plan
+sin cambiar nada.
 
 **Para ponerlas en un disco externo, una memoria USB o una carpeta sincronizada**, cambia
 `BACKUP_DIR` en `.env` y vuelve a levantar el stack:
@@ -254,30 +266,40 @@ nada a mano: el servicio escribe siempre en la carpeta configurada.
 
 ### Cómo revisar que se están haciendo
 
-**En el panel:** Ajustes → **Respaldos** (propietario y administrador). La pantalla traduce
-el estado a palabras llanas:
+**En el panel:** Ajustes → **Respaldos** (propietario y administrador). La pantalla se llama
+**Respaldos**, como la entrada de Ajustes, y traduce el estado a palabras llanas con una
+etiqueta y un título:
 
-| Estado en pantalla | Qué significa |
-|---|---|
-| «Sin respaldos» | todavía no hay ninguna copia válida |
-| «Tus datos están respaldados» | hay una copia y es reciente |
-| «El respaldo está atrasado» | la última copia buena tiene más de dos intervalos |
-| «El último respaldo falló» | el último intento no terminó bien; la copia anterior sigue ahí |
-| «No se pudo leer el estado de los respaldos» | el panel no pudo leer el archivo de estado; no significa que los datos se hayan perdido |
+| Etiqueta en pantalla | Título | Qué significa |
+|---|---|---|
+| «Sin respaldos» | «Todavía no hay ningún respaldo» | todavía no hay ninguna copia válida |
+| «Al día» | «Tus datos están respaldados» | hay una copia y es reciente |
+| «Atrasado» | «El respaldo está atrasado» | la última copia buena tiene más de dos intervalos |
+| «Falló el último intento» | «El último respaldo falló» | el último intento no terminó bien; la copia anterior sigue ahí |
+| «Sin información» | «No se pudo leer el estado de los respaldos» | el panel no pudo leer el archivo de estado; no significa que los datos se hayan perdido |
 
 También muestra cuándo fue la última copia correcta, su tamaño y, cuando algo va mal, qué
 revisar (la carpeta, el disco, el servicio). Un rol sin la capacidad no ve la entrada y la
 URL a mano da «sin permiso».
 
 **En los registros:** `docker compose logs -f backup` muestra una línea por intento
-(`backup written: …`, `backup attempt failed: …`) y nunca la contraseña.
+(`backup written: …`, `backup attempt failed: …`) y nunca la contraseña. Una variable mal
+escrita deja una sola línea `AVISO …` al arrancar, y un archivo de la carpeta con fecha en
+el futuro (más de diez minutos, por un reloj mal puesto) deja una línea de aviso y se ignora
+hasta que el reloj se corrija: no se usa para decidir si toca copiar y la retención no lo
+borra.
 
 **El archivo de estado:** `status.json` se escribe en el volumen `backup-status`, que la API
 monta en solo lectura, no en la carpeta de respaldos. Se puede leer tal cual:
 `docker compose exec backup cat /backup-status/status.json`. Tiene cinco campos: la versión
 del formato, el intervalo en horas, el último intento (instante y resultado), la última
 copia buena (instante, archivo, tamaño, `sha256` y filas por tabla) y, si falló, un código
-de fallo. Un intento fallido **no** borra los datos de la última copia buena.
+de fallo. Un intento fallido **no** borra los datos de la última copia buena. El intervalo
+que lleva nunca pasa de 8784 horas (366 días) y un archivo con instantes o un intervalo
+imposibles se descarta entero: la pantalla muestra «Sin información» en lugar de una fecha
+inventada. Si el volumen de estado se pierde pero hay una copia reciente y completa en la
+carpeta, el siguiente chequeo escribe el estado a partir de esa copia, así que la pantalla
+deja de decir «Sin información» sin esperar al próximo respaldo.
 
 **La suma de verificación**, sin restaurar nada: desde la carpeta de respaldos,
 `sha256sum -c mipyme-20261202T030000Z.dump.sha256` responde `OK` o dice que el archivo está
@@ -291,8 +313,10 @@ propósito. Se hace con la base para ella sola y con la copia en la mano. El com
 el perfil `tools`, así que `docker compose up` nunca lo arranca.
 
 ```bash
-# 1. Detén el panel, la API y el servicio de respaldos: nadie debe estar usando la base.
-docker compose stop web api backup
+# 1. Detén el panel y la API: nadie debe estar usando la base. Si el servicio de respaldos
+#    está copiando en ese momento, detenlo también.
+docker compose stop web api
+docker compose stop backup   # solo si hay una copia en curso
 
 # 2. Mira el plan. No cambia nada: comprueba la suma, el archivo y los datos que hay.
 docker compose run --rm restore mipyme-20261202T030000Z.dump
@@ -312,8 +336,9 @@ Lo que hace el paso 3, en orden:
    mensaje, faltó detener algo en el paso 1;
 3. guarda el estado actual en `pre-restore-<UTC>.dump`, dentro de la carpeta de respaldos y
    con los mismos permisos, antes de tocar nada;
-4. restaura **en una sola transacción**: si algo falla a mitad, la base queda exactamente
-   como estaba y el comando sale con error;
+4. reemplaza los esquemas de la aplicación (`public` y `drizzle`) por los del respaldo y
+   carga el volcado **en una sola transacción**: si algo falla a mitad, la base queda
+   exactamente como estaba y el comando sale con error;
 5. deja la copia previa en la carpeta y pide volver a levantar.
 
 Si falta el archivo `.sha256` al lado de la copia, o la suma no coincide, la restauración no
@@ -343,24 +368,32 @@ Después de esto **no** aparece la configuración inicial: la empresa ya existe 
 se entra con el usuario de la copia.
 
 **c) Una copia de un esquema anterior bajo código nuevo.** Se actualizó el sistema y hay que
-volver a una copia hecha antes de la actualización: se restaura como en (a) o en (b) y el
-paso 5 aplica las migraciones más nuevas que la copia. El registro de migraciones de la
-copia dice hasta dónde llegó, así que `migrate` aplica solo lo que falta; la API espera a que
-termine y nunca atiende contra un esquema a medio actualizar.
+volver a una copia hecha antes de la actualización. Funciona **en la misma instalación**,
+encima de una base que ya tiene las tablas nuevas: la restauración reemplaza los esquemas de
+la aplicación por los del respaldo, así que no choca con lo que la migración nueva agregó.
+También funciona en un equipo nuevo con el volumen vacío. En los dos casos, el siguiente
+`up` aplica las migraciones que falten —por ejemplo `0005`, que repone la sucursal
+«Principal» una sola vez— y reaplica el rol limitado de la aplicación (S24). El registro de
+migraciones de la copia dice hasta dónde llegó, así que `migrate` aplica solo lo que falta;
+la API espera a que termine y nunca atiende contra un esquema a medio actualizar.
 
 **Qué está probado y qué no.** La suite `npm run test:backup` corre estos guiones dentro de
 la misma imagen `postgres:18-alpine` y contra un PostgreSQL desechable con las migraciones
 reales del proyecto: guardar una copia con su nombre, su suma y sus permisos; registrar el
 éxito y el fallo en `status.json`; la retención; descartar una copia que no se puede
 restaurar; el candado y la primera comprobación al arrancar; seguir en pie con PostgreSQL
-inalcanzable; la restauración con su plan sin `--yes`, la negativa con sesiones conectadas,
-la copia previa, la transacción única cuando falla a mitad y el rechazo de una suma que no
-coincide; y la conexión de `compose.yaml`. Lo que **no** cubre una prueba automática es el
-recorrido completo en el stack entregado: entrar al panel con los usuarios restaurados,
-`migrate` creando el rol de la aplicación después de restaurar en un volumen vacío y una
-copia de esquema anterior recibiendo las migraciones nuevas. Esas tres cosas se comprueban
-siguiendo esta sección, que es el procedimiento que hay que recorrer al menos una vez antes
-de publicar la demo.
+inalcanzable y con variables mal escritas, que caen a su valor por defecto con una sola
+línea; los restos de un intento interrumpido; una carpeta llena; un archivo con fecha en el
+futuro; el estado que se escribe a partir de la copia existente cuando falta `status.json`;
+la restauración con su plan sin `--yes`, la negativa con sesiones conectadas, la copia
+previa, el reemplazo de esquemas en una sola transacción cuando falla a mitad y el rechazo
+de una suma que no coincide; restaurar una copia de esquema anterior encima de uno más
+nuevo, la misma base y una base vacía; y la conexión de `compose.yaml`. Lo que **no** cubre
+una prueba automática es el recorrido completo en el stack entregado: entrar al panel con
+los usuarios restaurados, `migrate` aplicando después la migración pendiente y el rol de la
+aplicación, y el `up` completo tras una restauración. Esas cosas se comprueban siguiendo
+esta sección, que es el procedimiento que hay que recorrer al menos una vez antes de
+publicar la demo.
 
 ## Desarrollo local
 
