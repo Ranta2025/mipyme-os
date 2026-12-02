@@ -5,13 +5,18 @@
 #   1. the folder is writable and has room;
 #   2. `pg_dump -Fc` writes under a temporary name — a reader never sees a
 #      half-written dump under the final name;
-#   3. the checksum and `pg_restore --list` succeed (S44);
+#   3. the checksum file is written and is not empty, and `pg_restore --list`
+#      accepts the dump (S44);
 #   4. the tested restore succeeds against a throwaway cluster (S47);
 #   5. only then the file is renamed to `mipyme-<UTC>.dump` and gets its
-#      `.sha256`; an attempt that fails leaves nothing behind and never touches
-#      the previous backups;
+#      `.sha256`, and the checksum is verified with `sha256sum -c` from the
+#      backup folder, the command the owner uses by hand. An attempt that fails
+#      leaves nothing behind and never touches the previous backups;
 #   6. the status file is written atomically (S48) and, after a new valid
 #      backup, retention removes the oldest ones beyond `BACKUP_KEEP` (S46).
+#
+# The `.part` files of a killed attempt are removed by the loop, under the lock
+# and after an hour (W4).
 #
 # Exit 0 when a new valid backup was stored, 1 when the attempt failed (the
 # failure is recorded in the status file; the last good backup stays).
@@ -24,8 +29,8 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 # Owner-only files (S44). The dumps hold password hashes and the audit trail.
 umask 077
 
-interval_hours=$(require_int BACKUP_INTERVAL_HOURS "${BACKUP_INTERVAL_HOURS:-24}" 24 1)
-keep=$(require_int BACKUP_KEEP "${BACKUP_KEEP:-14}" 14 1)
+interval_hours=$(require_int BACKUP_INTERVAL_HOURS "${BACKUP_INTERVAL_HOURS--}" 24 1 8784)
+keep=$(require_int BACKUP_KEEP "${BACKUP_KEEP--}" 14 1 999999999)
 backup_dir=${BACKUP_DIR:-/backups}
 status_path=${BACKUP_STATUS_PATH:-/backup-status/status.json}
 attempt_at=$(now_iso)
@@ -44,6 +49,24 @@ fail() {
   fi
   log "backup attempt failed: $failure"
   exit 1
+}
+
+# Removes everything this attempt produced, under its temporary name and under
+# the final one: a failure never leaves a partial file in the listing (S44).
+cleanup_partial() {
+  rm -f "$temp_dump" "$temp_dump.sha256" "$backup_dir/$final_name" "$backup_dir/$final_name.sha256"
+}
+
+# A failed dump is `disk_full` when the folder has no room left and
+# `dump_failed` otherwise; the difference is what tells the owner to free space
+# or to look at PostgreSQL.
+fail_dump() {
+  cleanup_partial
+  room=$(free_kb "$backup_dir")
+  if [ -n "$room" ] && [ "$room" -eq 0 ]; then
+    fail disk_full
+  fi
+  fail dump_failed
 }
 
 if ! mkdir -p "$backup_dir" 2>/dev/null; then
@@ -72,42 +95,43 @@ temp_dump="$backup_dir/.$final_name.part"
 # restores into a new machine whose role names differ (recovery path b of S50);
 # `migrate` reapplies the application role and its grants afterwards (S24, S49).
 if ! pg_dump --format=custom --no-owner --no-privileges --file="$temp_dump"; then
-  room=$(free_kb "$backup_dir")
-  if [ -n "$room" ] && [ "$room" -eq 0 ]; then
-    rm -f "$temp_dump"
-    fail disk_full
-  fi
-  rm -f "$temp_dump"
-  fail dump_failed
+  fail_dump
 fi
 chmod 0600 "$temp_dump"
 
 # The checksum file names the final file, so `sha256sum -c` works from the
-# backup folder once both are renamed.
+# backup folder once both are renamed. A complete checksum is part of what makes
+# the file a backup: an empty one is a broken backup, never a success (W2).
 if ! write_checksum_file "$temp_dump" "$final_name"; then
-  rm -f "$temp_dump" "$temp_dump.sha256"
-  fail dump_failed
+  fail_dump
 fi
 
 if ! pg_restore --list "$temp_dump" >/dev/null 2>&1; then
-  rm -f "$temp_dump" "$temp_dump.sha256"
-  fail dump_failed
+  fail_dump
 fi
 
 row_counts=$(
   sh "$SCRIPT_DIR/tested-restore.sh" "$temp_dump"
 ) || {
-  rm -f "$temp_dump" "$temp_dump.sha256"
+  cleanup_partial
   fail verify_failed
 }
 
 if ! mv "$temp_dump" "$backup_dir/$final_name"; then
-  rm -f "$temp_dump" "$temp_dump.sha256"
+  cleanup_partial
   fail unexpected
 fi
 if ! mv "$temp_dump.sha256" "$backup_dir/$final_name.sha256"; then
-  rm -f "$backup_dir/$final_name" "$temp_dump.sha256"
+  cleanup_partial
   fail unexpected
+fi
+
+# Verified after the write, with the same command the owner uses to check a
+# backup by hand (S44): a file whose checksum does not verify is not a backup
+# and never reaches a listing or the status file (W2).
+if ! (cd "$backup_dir" && sha256sum -c "$final_name.sha256" >/dev/null 2>&1); then
+  log 'ERROR the checksum of the new backup does not verify'
+  fail_dump
 fi
 
 size_bytes=$(stat -c %s "$backup_dir/$final_name")

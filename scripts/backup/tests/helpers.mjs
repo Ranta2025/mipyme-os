@@ -5,10 +5,11 @@
  * in that same image, mounted read-only from the repository, and against a
  * **disposable** PostgreSQL container this file creates and removes. Nothing
  * here touches a stack of the machine: the container has its own name
- * (`mipyme-p1-t19-pg`), its own anonymous tmpfs data directory, the port the
- * task reserves for tests (55433) and a backup folder made with `mktemp -d`
- * outside the repository. `stopPostgres` removes the container and its
- * anonymous volumes with `docker rm -f -v <exact name>`.
+ * (`mipyme-p1-t19-pg`, or `<T19_NAME_PREFIX>-pg`), its own anonymous tmpfs data
+ * directory, the port the task reserves for tests (55433, or `T19_DB_PORT`) and
+ * a backup folder made with `mktemp -d` outside the repository. `stopPostgres`
+ * removes the container and its anonymous volumes with
+ * `docker rm -f -v <exact name>`.
  *
  * The scripts read `PG*` from the environment, never from a command line, so the
  * password reaches a container through an `--env-file` written with mode 0600 in
@@ -29,10 +30,22 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const IMAGE = 'postgres:18-alpine';
-export const PG_NAME = 'mipyme-p1-t19-pg';
-export const LOOP_NAME = 'mipyme-p1-t19-loop';
-export const LOCK_NAME = 'mipyme-p1-t19-lock';
-export const DB_PORT = 55433;
+/**
+ * Container names and the published port can be moved with `T19_NAME_PREFIX`
+ * and `T19_DB_PORT`, because two suites of this folder can run at the same time
+ * (two writers work on `scripts/backup/**` in parallel) and would otherwise
+ * remove each other's PostgreSQL. The defaults are the names and the port the
+ * task reserves.
+ */
+const NAME_PREFIX = process.env['T19_NAME_PREFIX'] ?? 'mipyme-p1-t19';
+export const PG_NAME = `${NAME_PREFIX}-pg`;
+export const LOOP_NAME = `${NAME_PREFIX}-loop`;
+export const LOCK_NAME = `${NAME_PREFIX}-lock`;
+/** One-shot containers of the fault-injection tests (a full disk, a killed check). */
+export const DISK_NAME = `${NAME_PREFIX}-disk`;
+export const PARTIAL_NAME = `${NAME_PREFIX}-partial`;
+export const VERIFY_NAME = `${NAME_PREFIX}-verify`;
+export const DB_PORT = Number(process.env['T19_DB_PORT'] ?? 55433);
 export const DB_USER = 'mipyme';
 export const DB_NAME = 'mipyme';
 export const DB_PASSWORD = 't19-probe-secret';
@@ -204,12 +217,42 @@ export function stopPostgres() {
  * The drizzle journal table is created here because the JS migrator is what
  * creates it in a real install; the scripts only count it.
  */
-export function migrateAndSeed() {
-  for (const file of readdirSync(MIGRATIONS_DIR)
+export function migrationFiles() {
+  return readdirSync(MIGRATIONS_DIR)
     .filter((name) => name.endsWith('.sql'))
-    .sort()) {
+    .sort();
+}
+
+/**
+ * Applies the real migration SQL of `apps/api/drizzle` (so the tests dump and
+ * restore the tables that ship). `upTo` stops after a version prefix, which is
+ * the old schema of an old backup; `after` starts past one, which is what the
+ * next `up` runs over restored data (S49, S50 c).
+ */
+export function applyMigrations({ upTo, after } = {}) {
+  for (const file of migrationFiles()) {
+    const version = file.slice(0, 4);
+    if (upTo !== undefined && version > upTo) {
+      break;
+    }
+    if (after !== undefined && version <= after) {
+      continue;
+    }
     sqlFile(readFileSync(path.join(MIGRATIONS_DIR, file), 'utf8'));
   }
+}
+
+/**
+ * Creates the drizzle journal table the JS migrator creates in a real install
+ * and seeds one business, two users, the main branch and three audit rows.
+ * `migrations` is how many journal rows the applied schema has; `withBranch`
+ * is false for the schema that predates the branch table.
+ */
+export function seed({
+  migrations = migrationFiles().length,
+  withBranch = true,
+  businessName = 'Negocio de prueba',
+} = {}) {
   sql(`
     CREATE SCHEMA drizzle;
     CREATE TABLE drizzle.__drizzle_migrations (
@@ -218,16 +261,20 @@ export function migrateAndSeed() {
       created_at bigint NOT NULL
     );
     INSERT INTO drizzle.__drizzle_migrations (hash, created_at)
-      SELECT md5(g::text), 1767225600000 + g * 1000 FROM generate_series(1, 6) AS g;
-    INSERT INTO business (name) VALUES ('Negocio de prueba');
+      SELECT md5(g::text), 1767225600000 + g * 1000 FROM generate_series(1, ${migrations}) AS g;
+    INSERT INTO business (name) VALUES ('${businessName}');
     INSERT INTO identity_user (business_id, full_name, username, password_hash, role)
       SELECT id, 'Ana Pérez', 'ana', '$argon2id$probe', 'owner' FROM business;
     INSERT INTO identity_user (business_id, full_name, username, password_hash, role)
       SELECT id, 'Beto Ruiz', 'beto', '$argon2id$probe', 'cashier' FROM business;
     INSERT INTO identity_session (business_id, user_id, token_hash)
       SELECT b.id, u.id, 'probe-session-hash' FROM business b, identity_user u WHERE u.username = 'ana';
-    INSERT INTO branch (business_id, name, is_main)
-      SELECT id, 'Principal', true FROM business;
+    ${
+      withBranch
+        ? `INSERT INTO branch (business_id, name, is_main)
+      SELECT id, 'Principal', true FROM business;`
+        : ''
+    }
     INSERT INTO identity_audit_log (business_id, event, username, address, occurred_at)
       SELECT id, 'setup', 'ana', '192.168.1.10', now() FROM business;
     INSERT INTO identity_audit_log (business_id, event, username, address, occurred_at)
@@ -235,6 +282,16 @@ export function migrateAndSeed() {
     INSERT INTO identity_audit_log (business_id, event, username, address, occurred_at)
       SELECT id, 'login_failed', 'beto', '192.168.1.11', now() FROM business;
   `);
+}
+
+/** The schema of a backup taken before migration 0005 (no `branch` table). */
+export function seedLegacy(options = {}) {
+  seed({ migrations: 5, withBranch: false, businessName: 'Negocio antiguo', ...options });
+}
+
+export function migrateAndSeed() {
+  applyMigrations();
+  seed();
 }
 
 function envFile(root, variables) {
@@ -292,7 +349,11 @@ export function runScript(
 }
 
 /** Starts the loop or a lock holder detached, so it can be observed and stopped. */
-export function startContainer(name, script, { root, backups, status, variables = {}, command }) {
+export function startContainer(
+  name,
+  script,
+  { root, backups, status, variables = {}, command, backupsTmpfs, extraVolumes = [] },
+) {
   const environment = envFile(root, {
     PGHOST: '127.0.0.1',
     PGPORT: '5432',
@@ -305,6 +366,16 @@ export function startContainer(name, script, { root, backups, status, variables 
     ...variables,
   });
   removeContainer(name);
+  // `backupsTmpfs` replaces the bind mount of the folder with a tmpfs of that
+  // many bytes inside the container: the fault-injection tests need a folder
+  // that fills exactly, and the files inside it never touch the host disk.
+  const mounts =
+    backupsTmpfs === undefined
+      ? ['-v', `${backups}:/backups`]
+      : ['--tmpfs', `/backups:size=${backupsTmpfs}`];
+  for (const volume of extraVolumes) {
+    mounts.push('-v', volume);
+  }
   dockerOrThrow([
     'run',
     '-d',
@@ -316,14 +387,55 @@ export function startContainer(name, script, { root, backups, status, variables 
     `container:${PG_NAME}`,
     '-v',
     `${SCRIPTS_DIR}:/opt/mipyme-backup:ro`,
-    '-v',
-    `${backups}:/backups`,
+    ...mounts,
     '-v',
     `${status}:/backup-status`,
     '--entrypoint',
     '/bin/sh',
     IMAGE,
     ...(command === undefined ? [`/opt/mipyme-backup/${script}`] : ['-c', command]),
+  ]);
+}
+
+/** Waits for a detached container to exit; stdout is its exit code. */
+export function waitForContainer(name, { timeout = 240_000 } = {}) {
+  return docker(['wait', name], { timeout });
+}
+
+/**
+ * Runs a shell command in a fresh container with the shipped scripts mounted
+ * read-only: the shared helpers of `lib.sh` are exercised as they ship, without
+ * a database or a backup folder.
+ */
+export function runShell(command, { timeout = 120_000 } = {}) {
+  return docker(
+    [
+      'run',
+      '--rm',
+      '--entrypoint',
+      '/bin/sh',
+      '-v',
+      `${SCRIPTS_DIR}:/opt/mipyme-backup:ro`,
+      IMAGE,
+      '-c',
+      command,
+    ],
+    { timeout },
+  );
+}
+
+/** Runs a shell command with `directory` mounted as `/backups`. */
+export function runInBackupVolume(directory, command, { readOnly = false } = {}) {
+  return docker([
+    'run',
+    '--rm',
+    '--entrypoint',
+    '/bin/sh',
+    '-v',
+    `${directory}:/backups${readOnly ? ':ro' : ''}`,
+    IMAGE,
+    '-c',
+    command,
   ]);
 }
 

@@ -18,8 +18,12 @@ SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 # shellcheck source=./lib.sh
 . "$SCRIPT_DIR/lib.sh"
 
-interval_hours=$(require_int BACKUP_INTERVAL_HOURS "${BACKUP_INTERVAL_HOURS:-24}" 24 1)
-check_seconds=$(require_int BACKUP_CHECK_SECONDS "${BACKUP_CHECK_SECONDS:-900}" 900 1)
+interval_hours=$(require_int BACKUP_INTERVAL_HOURS "${BACKUP_INTERVAL_HOURS--}" 24 1 8784)
+check_seconds=$(require_int BACKUP_CHECK_SECONDS "${BACKUP_CHECK_SECONDS--}" 900 1 999999999)
+# Read here too so a typo in `.env` is reported once at start, with one line, and
+# never by every attempt it would otherwise have made unusable (W5). The
+# effective values are what the attempts below receive.
+keep=$(require_int BACKUP_KEEP "${BACKUP_KEEP--}" 14 1 999999999)
 backup_dir=${BACKUP_DIR:-/backups}
 lock_file=${BACKUP_LOCK_FILE:-$backup_dir/.mipyme-backup.lock}
 
@@ -45,20 +49,51 @@ trap stop TERM INT
 
 log "backup service started: interval=${interval_hours}h check=${check_seconds}s dir=$backup_dir"
 
+# One line per change in the set of dump names dated in the future: those files
+# are ignored until the clock is fixed, and the owner has to know why no new
+# backup appears (W1). Repeating the same line every check would bury everything
+# else in the log.
+reported_future=''
+report_future_backups() {
+  future_names=$(list_future_backups "$1")
+  if [ "$future_names" = "$reported_future" ]; then
+    return 0
+  fi
+  reported_future=$future_names
+  if [ -z "$future_names" ]; then
+    return 0
+  fi
+  printf '%s\n' "$future_names" | while IFS= read -r future_file; do
+    log "WARNING backup file dated in the future is ignored: $future_file"
+  done
+}
+
 while :; do
-  if is_backup_due "$backup_dir" "$interval_hours"; then
-    if ! flock -n 9; then
-      log 'another backup attempt is running; skipping this check'
-    else
-      if sh "$SCRIPT_DIR/attempt.sh"; then
+  if ! flock -n 9; then
+    log 'another backup attempt is running; skipping this check'
+  else
+    # Under the lock, and only there: the leftovers of a killed attempt are
+    # removed before deciding, so a power cut never leaves `.part` files for
+    # good and a running attempt is never disturbed (W4).
+    remove_stale_partials "$backup_dir"
+    report_future_backups "$backup_dir"
+    if is_backup_due "$backup_dir" "$interval_hours"; then
+      # The effective values, not the raw ones: a bad value is reported once, by
+      # this loop, and never again by every attempt (W5).
+      if BACKUP_INTERVAL_HOURS="$interval_hours" BACKUP_KEEP="$keep" \
+        sh "$SCRIPT_DIR/attempt.sh"; then
         log 'backup attempt finished'
       else
         log 'backup attempt failed; the last good backup is untouched'
       fi
-      flock -u 9
+    else
+      log 'a recent valid backup exists; nothing to do'
+      # A volume without a status file (a new disk, a restored machine) would
+      # show `unknown` until the next backup (W7).
+      write_status_from_newest "$backup_dir" "$interval_hours" || \
+        log 'ERROR the existing backup could not be recorded in the status file'
     fi
-  else
-    log 'a recent valid backup exists; nothing to do'
+    flock -u 9
   fi
 
   # `sleep` in the background and `wait` so a stop signal is handled at once

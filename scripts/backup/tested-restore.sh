@@ -41,7 +41,21 @@ live_sql() {
   psql -X -q -v ON_ERROR_STOP=1 -A -t -c "$1"
 }
 
-verify_dir=$(mktemp -d "${TMPDIR:-/tmp}/mipyme-verify.XXXXXX")
+# A previous run that was killed (a power cut, `kill -9`) leaves its temporary
+# directory behind, so it is removed here, before a new one is created (W4).
+# Only this script's own leftovers, only by the exact pattern of the name it
+# creates, and only inside its own temporary root: never a process search and
+# never a kill, because the other processes of this image are not ours to stop.
+temp_root=${TMPDIR:-/tmp}
+for leftover in "$temp_root"/mipyme-verify.*; do
+  [ -d "$leftover" ] || continue
+  leftover_name=${leftover##*/}
+  if rm -rf "$leftover"; then
+    log "removed the temporary folder of an interrupted tested restore: $leftover_name"
+  fi
+done
+
+verify_dir=$(mktemp -d "$temp_root/mipyme-verify.XXXXXX")
 chmod 0700 "$verify_dir"
 mkdir -p "$verify_dir/data" "$verify_dir/socket"
 

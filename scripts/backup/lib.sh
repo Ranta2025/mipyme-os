@@ -52,30 +52,82 @@ backup_name_epoch() {
   date -u -D '%Y%m%dT%H%M%SZ' -d "$stamp" +%s 2>/dev/null
 }
 
+# The instant of a backup file name as `status.json` writes instants
+# (`2026-12-02T15:00:00Z`); empty when the name cannot be dated.
+backup_name_iso() {
+  name=${1##*/}
+  stamp=${name#"$BACKUP_FILE_PREFIX"}
+  stamp=${stamp%"$BACKUP_FILE_SUFFIX"}
+  date -u -D '%Y%m%dT%H%M%SZ' -d "$stamp" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null
+}
+
+# How far ahead of now a backup file name may be dated (S45). The API applies
+# the very same ten minutes to the instants of `status.json`
+# (`BACKUP_STATUS_FUTURE_TOLERANCE_MS`), so both sides agree on what "from the
+# future" means; the constant lives here because this side is a shell script.
+FUTURE_TOLERANCE_SECONDS=600
+
+# True when the timestamp of a backup name is dated further ahead than the
+# tolerance: a clock gone wrong would otherwise make that file look fresh
+# forever and silence every later backup (S45).
+is_future_name() {
+  future_epoch=$(backup_name_epoch "$1") || return 1
+  [ -n "$future_epoch" ] || return 1
+  [ "$future_epoch" -gt $(( $(date -u +%s) + FUTURE_TOLERANCE_SECONDS )) ]
+}
+
 # --- Configuration ----------------------------------------------------------
 
-# Whole number from an environment variable, with a default and a minimum.
-# Prints the value; exits 1 with an English log line otherwise, so a typo in
-# `.env` stops the attempt with a readable reason instead of backing up hourly.
+# Effective whole number of one configuration variable (S45).
+#
+# `require_int NAME RAW DEFAULT MIN MAX` prints the value to use and never
+# fails: a value that is empty, not a whole number, below `MIN`, above `MAX` or
+# too large for the shell to compare falls back to the documented default with
+# ONE warning line (Spanish for the owner, the variable name in English). A typo
+# in `.env` must never end the loop in a restart cycle and never make every
+# attempt fail without a status.
+#
+# `RAW` is the literal `-` when the variable is not defined at all: that is the
+# documented default and says nothing. Use `${NAME--}` at the call site, which
+# keeps "unset" and "set to the empty string" apart.
 require_int() {
   int_name=$1
-  int_value=$2
+  int_raw=$2
   int_default=$3
   int_min=$4
-  if [ -z "$int_value" ]; then
-    int_value=$int_default
+  # A caller that passes only four arguments gets the representable maximum, so
+  # the shared helper keeps working for a script that does not need an upper
+  # bound.
+  int_max=${5:-999999999}
+  if [ "$int_raw" = '-' ]; then
+    printf '%s\n' "$int_default"
+    return 0
   fi
-  case $int_value in
-    '' | *[!0-9]*)
-      log "ERROR $int_name must be a whole number, got '$int_value'"
-      return 1
-      ;;
-  esac
-  if [ "$int_value" -lt "$int_min" ]; then
-    log "ERROR $int_name must be at least $int_min, got $int_value"
-    return 1
+  int_reason=''
+  if [ -z "$int_raw" ]; then
+    int_reason='está vacío'
+  else
+    case $int_raw in
+      *[!0-9]*)
+        int_reason='no es un número entero'
+        ;;
+      *)
+        # Guard the length before any arithmetic: a number the shell cannot
+        # represent would either wrap around or make `-gt` fail (W5).
+        if [ "${#int_raw}" -gt 9 ] || [ "$int_raw" -gt "$int_max" ]; then
+          int_reason="está fuera del rango $int_min..$int_max"
+        elif [ "$int_raw" -lt "$int_min" ]; then
+          int_reason="está fuera del rango $int_min..$int_max"
+        fi
+        ;;
+    esac
   fi
-  printf '%s\n' "$int_value"
+  if [ -n "$int_reason" ]; then
+    log "AVISO $int_name='$int_raw' $int_reason; se usa el valor por defecto $int_default"
+    printf '%s\n' "$int_default"
+    return 0
+  fi
+  printf '%s\n' "$int_raw"
 }
 
 # Free kilobytes of the filesystem that holds `dir`, empty when unknown.
@@ -98,16 +150,22 @@ is_backup_name() {
 }
 
 # Valid backups of `dir`, oldest first: a name that matches the pattern *and*
-# has its checksum next to it. A dump is only ever renamed into its final name
-# after the checksum and `pg_restore --list` succeeded (S44), so the pair is the
-# marker of a complete file; an interrupted attempt leaves a `.part` file that
-# no pattern here matches.
+# has a non-empty checksum next to it. A dump is only ever renamed into its
+# final name after the checksum and `pg_restore --list` succeeded and the
+# checksum verifies (S44), so the pair is the marker of a complete file; an
+# interrupted attempt leaves a `.part` file that no pattern here matches, and a
+# folder that filled exactly leaves a 0-byte `.sha256`, which is not a backup
+# either (W2).
+#
+# A name dated further ahead than the future tolerance is not listed at all: it
+# must not count as recent, must not be the newest for retention and must never
+# be deleted by retention (W1). It stays where it is, untouched.
 list_valid_backups() {
   list=$(
     for candidate in "$1"/"$BACKUP_FILE_PREFIX"*"$BACKUP_FILE_SUFFIX"; do
       [ -f "$candidate" ] || continue
       candidate_name=${candidate##*/}
-      if is_backup_name "$candidate_name" && [ -s "$candidate.sha256" ]; then
+      if is_backup_name "$candidate_name" && [ -s "$candidate.sha256" ] && ! is_future_name "$candidate_name"; then
         printf '%s\n' "$candidate_name"
       fi
     done
@@ -116,6 +174,24 @@ list_valid_backups() {
     return 0
   fi
   printf '%s\n' "$list" | sort
+}
+
+# Backup names of `dir` dated further ahead than the future tolerance, so the
+# loop can say so once (W1).
+list_future_backups() {
+  future_list=$(
+    for candidate in "$1"/"$BACKUP_FILE_PREFIX"*"$BACKUP_FILE_SUFFIX"; do
+      [ -f "$candidate" ] || continue
+      future_name=${candidate##*/}
+      if is_backup_name "$future_name" && is_future_name "$future_name"; then
+        printf '%s\n' "$future_name"
+      fi
+    done
+  )
+  if [ -n "$future_list" ]; then
+    printf '%s\n' "$future_list" | sort
+  fi
+  return 0
 }
 
 # Newest valid backup name of `dir`, empty when there is none.
@@ -148,12 +224,47 @@ sha256_of() {
 }
 
 # Writes `<hash>  <name>` for the final file name, so `sha256sum -c` works from
-# the backup folder (the format `sha256sum` itself produces).
+# the backup folder (the format `sha256sum` itself produces). Fails when the
+# file ends up empty: on a folder that filled exactly the shell creates the file
+# and the write is what fails, so the size is the only proof the checksum is
+# really there (W2).
 write_checksum_file() {
   checksum_file=$1
   checksum_target=$2
-  printf '%s  %s\n' "$(sha256_of "$checksum_file")" "${checksum_target##*/}" >"$checksum_file.sha256"
+  if ! printf '%s  %s\n' "$(sha256_of "$checksum_file")" "${checksum_target##*/}" >"$checksum_file.sha256"; then
+    return 1
+  fi
   chmod 0600 "$checksum_file.sha256"
+  [ -s "$checksum_file.sha256" ]
+}
+
+# --- Folders ----------------------------------------------------------------
+
+# Removes the `.part` files a killed attempt left behind (W4): only the two
+# names `attempt.sh` itself creates, and only when they are more than an hour
+# old, so a running attempt is never disturbed and no other file is ever touched.
+remove_stale_partials() {
+  partial_dir=$1
+  [ -d "$partial_dir" ] || return 0
+  for partial in "$partial_dir"/."$BACKUP_FILE_PREFIX"*"$BACKUP_FILE_SUFFIX".part \
+    "$partial_dir"/."$BACKUP_FILE_PREFIX"*"$BACKUP_FILE_SUFFIX".part.sha256; do
+    [ -f "$partial" ] || continue
+    partial_name=${partial##*/}
+    case $partial_name in
+      ."$BACKUP_FILE_PREFIX"[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z"$BACKUP_FILE_SUFFIX".part) ;;
+      ."$BACKUP_FILE_PREFIX"[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z"$BACKUP_FILE_SUFFIX".part.sha256) ;;
+      *) continue ;;
+    esac
+    partial_mtime=$(stat -c %Y "$partial" 2>/dev/null) || continue
+    case $partial_mtime in
+      '' | *[!0-9]*) continue ;;
+    esac
+    if [ $(( $(date -u +%s) - partial_mtime )) -gt 3600 ]; then
+      if rm -f "$partial"; then
+        log "removed stale partial file: $partial_name"
+      fi
+    fi
+  done
 }
 
 # --- Status file (S48) ------------------------------------------------------
@@ -229,4 +340,46 @@ write_status() {
   fi
   chmod 0644 "$write_temp"
   mv -f "$write_temp" "$BACKUP_STATUS_PATH"
+}
+
+# Writes the status of the newest valid backup when there is no status file at
+# all: a new `backup-status` volume or a restored machine would otherwise show
+# `unknown` in the panel until the next backup, up to a whole interval (W7).
+#
+# This is a fact, never an invention: it only happens when a valid backup with
+# a complete checksum really exists, and its instants, size and checksum come
+# from that file. With no valid backup this does nothing and the next attempt
+# records the truth.
+write_status_from_newest() {
+  from_dir=$1
+  from_interval=$2
+  from_status=${BACKUP_STATUS_PATH:-/backup-status/status.json}
+  if [ -f "$from_status" ]; then
+    return 0
+  fi
+  from_name=$(newest_backup "$from_dir")
+  if [ -z "$from_name" ]; then
+    return 0
+  fi
+  from_sha=$(awk 'NR == 1 { print $1 }' "$from_dir/$from_name.sha256" 2>/dev/null) || return 0
+  case $from_sha in
+    '' | *[!0-9a-f]*) return 0 ;;
+  esac
+  if [ "${#from_sha}" -ne 64 ]; then
+    return 0
+  fi
+  from_size=$(stat -c %s "$from_dir/$from_name" 2>/dev/null) || return 0
+  case $from_size in
+    '' | *[!0-9]*) return 0 ;;
+  esac
+  from_at=$(backup_name_iso "$from_name")
+  if [ -z "$from_at" ]; then
+    return 0
+  fi
+  from_success="{\"at\":\"$from_at\",\"fileName\":\"$from_name\",\"sizeBytes\":$from_size,\"sha256\":\"$from_sha\",\"rowCounts\":{}}"
+  if ! write_status ok '-' "$from_interval" "$from_success" "$from_at"; then
+    log 'ERROR the status of the existing backup could not be written'
+    return 1
+  fi
+  log "status written from the existing backup: $from_name"
 }
