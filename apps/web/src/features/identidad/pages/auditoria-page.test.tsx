@@ -306,7 +306,7 @@ describe('AuditoriaPage (S42)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Limpiar filtros' }));
 
     expect(listAudit.mock.calls[2]?.[0]).toEqual({});
-    expect((screen.getByLabelText('Desde') as HTMLInputElement).value).toBe('');
+    expect(screen.getByLabelText<HTMLInputElement>('Desde').value).toBe('');
   });
 
   it('reports an unreachable API instead of an empty trail, and retries', async () => {

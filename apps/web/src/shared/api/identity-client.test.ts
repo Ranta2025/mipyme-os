@@ -511,7 +511,13 @@ describe('audit client (S40, S42)', () => {
       limit: 100,
     });
 
-    const url = new URL(String(fetchImpl.mock.calls[0]?.[0]), 'http://panel.local');
+    // The client asks by URL string; a `Request` or `URL` here would hide the
+    // query this test reads, so it is refused instead of stringified.
+    const target = fetchImpl.mock.calls[0]?.[0];
+    if (typeof target !== 'string') {
+      throw new Error('el cliente pidió la auditoría sin una URL de texto');
+    }
+    const url = new URL(target, 'http://panel.local');
     expect(url.pathname).toBe(IDENTITY_PATHS.audit);
     expect(url.searchParams.get('from')).toBe(from);
     expect(url.searchParams.get('to')).toBe(to);

@@ -40,14 +40,48 @@ import { SelectField, type SelectOption } from '../ui/select-field';
 const DEFAULT_CLIENT = createAuditClient();
 const DEFAULT_USERS_CLIENT = createUserManagementClient();
 
-type TrailState =
-  | { readonly status: 'loading' }
+type TrailAnswer =
   | { readonly status: 'error'; readonly message: string }
   | {
       readonly status: 'ready';
       readonly entries: readonly AuditLogEntry[];
       readonly nextCursor: string | null;
     };
+
+/**
+ * What the list shows: the answer of the request on screen, or the loading
+ * state derived from it during render (S42).
+ */
+type TrailState = { readonly status: 'loading' } | TrailAnswer;
+
+/**
+ * The request the list belongs to: the filters that were applied plus the retry
+ * counter. Comparing it while rendering is what keeps a late answer of another
+ * request out (S31), so starting a read never has to write state.
+ */
+interface TrailRequest {
+  readonly applied: AuditFilterValues;
+  readonly reloadToken: number;
+}
+
+/** The answer of the list, stamped with the request that asked for it. */
+interface StampedTrail extends TrailRequest {
+  readonly answer: TrailAnswer;
+}
+
+type MoreState =
+  | { readonly status: 'loading' }
+  | { readonly status: 'error'; readonly message: string };
+
+/** The state of the last "Cargar más", stamped with the request it belongs to. */
+interface StampedMore extends TrailRequest {
+  readonly state: MoreState;
+}
+
+/** Whether an answer was asked for by the request the screen is showing now. */
+function belongsTo(answer: TrailRequest, request: TrailRequest): boolean {
+  return answer.applied === request.applied && answer.reloadToken === request.reloadToken;
+}
 
 export interface AuditoriaPageProps {
   /** Injectable transport of the read-only trail (`GET /api/v1/audit`). */
@@ -79,11 +113,26 @@ export function AuditoriaPage({
   const [form, setForm] = useState<AuditFilterValues>(EMPTY_AUDIT_FILTERS);
   /** The filters the list on screen belongs to. */
   const [applied, setApplied] = useState<AuditFilterValues>(EMPTY_AUDIT_FILTERS);
-  const [trail, setTrail] = useState<TrailState>({ status: 'loading' });
-  const [loadingMore, setLoadingMore] = useState(false);
-  const [moreError, setMoreError] = useState<string | null>(null);
+  const [trailAnswer, setTrailAnswer] = useState<StampedTrail | null>(null);
+  const [more, setMore] = useState<StampedMore | null>(null);
   const [users, setUsers] = useState<readonly UserSummary[]>([]);
   const [reloadToken, setReloadToken] = useState(0);
+
+  /**
+   * The request the list on screen belongs to. The rows, the loading state and
+   * the "Cargar más" state are all derived from it during render, so a new read
+   * is never announced by writing state from inside an effect.
+   */
+  const request: TrailRequest = { applied, reloadToken };
+  const trail: TrailState =
+    trailAnswer !== null && belongsTo(trailAnswer, request)
+      ? trailAnswer.answer
+      : { status: 'loading' };
+  const loadingMore = more !== null && belongsTo(more, request) && more.state.status === 'loading';
+  const moreError =
+    more !== null && belongsTo(more, request) && more.state.status === 'error'
+      ? more.state.message
+      : null;
 
   /**
    * Id of the newest request of this screen. Every answer is applied only when
@@ -99,9 +148,7 @@ export function AuditoriaPage({
     }
     requestRef.current += 1;
     const token = requestRef.current;
-    setTrail({ status: 'loading' });
-    setLoadingMore(false);
-    setMoreError(null);
+    const asked: TrailRequest = { applied, reloadToken };
     void client.listAudit(auditListQuery(applied)).then((result) => {
       if (token !== requestRef.current) {
         return;
@@ -111,13 +158,19 @@ export function AuditoriaPage({
           expireSession();
           return;
         }
-        setTrail({ status: 'error', message: managementErrorMessage(result.failure) });
+        setTrailAnswer({
+          ...asked,
+          answer: { status: 'error', message: managementErrorMessage(result.failure) },
+        });
         return;
       }
-      setTrail({
-        status: 'ready',
-        entries: result.data.entries,
-        nextCursor: result.data.nextCursor,
+      setTrailAnswer({
+        ...asked,
+        answer: {
+          status: 'ready',
+          entries: result.data.entries,
+          nextCursor: result.data.nextCursor,
+        },
       });
     });
   }, [applied, canView, client, expireSession, reloadToken]);
@@ -150,7 +203,6 @@ export function AuditoriaPage({
   }, [canView, expireSession, usersClient]);
 
   const retry = (): void => {
-    setTrail({ status: 'loading' });
     setReloadToken((current) => current + 1);
   };
 
@@ -180,28 +232,35 @@ export function AuditoriaPage({
     }
     requestRef.current += 1;
     const token = requestRef.current;
+    const asked: TrailRequest = { applied, reloadToken };
     const query: AuditListQuery = { ...auditListQuery(applied), cursor: trail.nextCursor };
-    setLoadingMore(true);
-    setMoreError(null);
+    setMore({ ...asked, state: { status: 'loading' } });
     void client.listAudit(query).then((result) => {
       if (token !== requestRef.current) {
         return;
       }
-      setLoadingMore(false);
       if (!result.ok) {
         if (result.failure.kind === 'http' && result.failure.status === 401) {
+          setMore(null);
           expireSession();
           return;
         }
-        setMoreError(managementErrorMessage(result.failure));
+        setMore({
+          ...asked,
+          state: { status: 'error', message: managementErrorMessage(result.failure) },
+        });
         return;
       }
-      setTrail((current) =>
-        current.status === 'ready'
+      setMore(null);
+      setTrailAnswer((current) =>
+        current !== null && belongsTo(current, asked) && current.answer.status === 'ready'
           ? {
-              status: 'ready',
-              entries: [...current.entries, ...result.data.entries],
-              nextCursor: result.data.nextCursor,
+              ...current,
+              answer: {
+                status: 'ready',
+                entries: [...current.answer.entries, ...result.data.entries],
+                nextCursor: result.data.nextCursor,
+              },
             }
           : current,
       );

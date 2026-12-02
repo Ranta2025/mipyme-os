@@ -153,7 +153,7 @@ describe('SucursalesPage (S39)', () => {
 
   it.each(['cashier', 'warehouse'] as const)(
     'shows the no-permission screen to a %s who types the URL',
-    async (role) => {
+    (role) => {
       const fetchMock = vi.fn(() => Promise.resolve(jsonResponse({ branches: BRANCHES })));
       vi.stubGlobal('fetch', fetchMock);
       renderApp('/ajustes?vista=sucursales', {
@@ -220,7 +220,7 @@ describe('SucursalesPage (S39)', () => {
     await screen.findByText('Centro');
 
     fireEvent.click(within(row('Centro')).getByRole('button', { name: 'Editar' }));
-    expect((screen.getByLabelText('Nombre') as HTMLInputElement).value).toBe('Centro');
+    expect(screen.getByLabelText<HTMLInputElement>('Nombre').value).toBe('Centro');
     fireEvent.change(screen.getByLabelText('Nombre'), { target: { value: 'Centro Histórico' } });
     fireEvent.change(screen.getByLabelText('Dirección'), { target: { value: 'Calle 5' } });
     fireEvent.click(screen.getByRole('button', { name: 'Guardar cambios' }));
@@ -370,7 +370,7 @@ describe('SucursalesPage (S39)', () => {
     // The answer belongs to the edit panel that sent it: the form opened later
     // stays as the person left it, and only the notice changes (S31).
     expect(screen.getByRole('heading', { level: 2, name: 'Nueva sucursal' })).toBeTruthy();
-    expect((screen.getByLabelText('Nombre') as HTMLInputElement).value).toBe('');
+    expect(screen.getByLabelText<HTMLInputElement>('Nombre').value).toBe('');
     expect(screen.getByRole('status').textContent).toBe('Sucursal actualizada.');
   });
 
