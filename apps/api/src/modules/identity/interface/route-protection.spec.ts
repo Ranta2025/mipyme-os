@@ -95,6 +95,12 @@ describe('every registered route declares how it is protected (S12)', () => {
         'UsersController.reactivate',
         'UsersController.resetPassword',
         'SessionController.changePassword',
+        'BranchesController.list',
+        'BranchesController.create',
+        'BranchesController.update',
+        'BranchesController.deactivate',
+        'BranchesController.reactivate',
+        'AuditController.list',
       ]),
     );
   });
@@ -121,22 +127,28 @@ describe('every registered route declares how it is protected (S12)', () => {
     ]);
   });
 
-  it('asks the S11 capability on every user-management and own-password route', () => {
-    const byHandler = new Map(routes.map((route) => [route.handler, route]));
+  it('asks the S11 capability on every private route, branches and audit included', () => {
+    const byRoute = new Map(routes.map((route) => [`${route.controller}.${route.handler}`, route]));
     const expected: Readonly<Record<string, RouteDeclaration>> = {
-      list: { kind: 'permission', permission: 'viewUserList' },
-      create: { kind: 'permission', permission: 'manageBasicUsers' },
-      update: { kind: 'permission', permission: 'manageBasicUsers' },
-      deactivate: { kind: 'permission', permission: 'manageBasicUsers' },
-      reactivate: { kind: 'permission', permission: 'manageBasicUsers' },
-      resetPassword: { kind: 'permission', permission: 'manageBasicUsers' },
-      changePassword: { kind: 'any-signed-in' },
-      logout: { kind: 'any-signed-in' },
-      session: { kind: 'any-signed-in' },
+      'UsersController.list': { kind: 'permission', permission: 'viewUserList' },
+      'UsersController.create': { kind: 'permission', permission: 'manageBasicUsers' },
+      'UsersController.update': { kind: 'permission', permission: 'manageBasicUsers' },
+      'UsersController.deactivate': { kind: 'permission', permission: 'manageBasicUsers' },
+      'UsersController.reactivate': { kind: 'permission', permission: 'manageBasicUsers' },
+      'UsersController.resetPassword': { kind: 'permission', permission: 'manageBasicUsers' },
+      'BranchesController.list': { kind: 'permission', permission: 'viewBranchList' },
+      'BranchesController.create': { kind: 'permission', permission: 'manageBranches' },
+      'BranchesController.update': { kind: 'permission', permission: 'manageBranches' },
+      'BranchesController.deactivate': { kind: 'permission', permission: 'manageBranches' },
+      'BranchesController.reactivate': { kind: 'permission', permission: 'manageBranches' },
+      'AuditController.list': { kind: 'permission', permission: 'viewAudit' },
+      'SessionController.changePassword': { kind: 'any-signed-in' },
+      'SessionController.logout': { kind: 'any-signed-in' },
+      'SessionController.session': { kind: 'any-signed-in' },
     };
 
-    for (const [handler, declaration] of Object.entries(expected)) {
-      expect(byHandler.get(handler)?.declaration, handler).toEqual(declaration);
+    for (const [route, declaration] of Object.entries(expected)) {
+      expect(byRoute.get(route)?.declaration, route).toEqual(declaration);
     }
   });
 
@@ -149,5 +161,20 @@ describe('every registered route declares how it is protected (S12)', () => {
     expect(userPaths).toEqual(
       ['/', '/', ':userId', ':userId/deactivate', ':userId/password', ':userId/reactivate'].sort(),
     );
+  });
+
+  it('names the branch actions and the audit read on the paths of the contract (S37, S40)', () => {
+    const branchPaths = routes
+      .filter((route) => route.controller === 'BranchesController')
+      .map((route) => route.path)
+      .sort();
+    expect(branchPaths).toEqual(
+      ['/', '/', ':branchId', ':branchId/deactivate', ':branchId/reactivate'].sort(),
+    );
+
+    const auditPaths = routes
+      .filter((route) => route.controller === 'AuditController')
+      .map((route) => route.path);
+    expect(auditPaths).toEqual(['/']);
   });
 });
