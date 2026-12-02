@@ -49,7 +49,8 @@ reglas ya existen y exigen desde el primer archivo que aparece en ellas.
 ## Sistema completo con Docker Compose
 
 Requisitos: Docker con Compose v2. No hace falta Node para esto: la API y el panel
-se construyen en imágenes multi-etapa y el stack levanta los tres servicios.
+se construyen en imágenes multi-etapa y el stack levanta la base, la API, el panel y el
+servicio de respaldos.
 
 ```bash
 cp .env.example .env                    # puertos, credenciales y URLs locales
@@ -74,7 +75,7 @@ deja el stack como recién instalado.
 | Comando | Qué hace |
 |---|---|
 | `docker compose up -d --build --wait` | Construye lo que cambió y levanta todo |
-| `docker compose ps` | Estado y salud de los tres servicios |
+| `docker compose ps` | Estado y salud de los servicios levantados |
 | `docker compose logs -f api` | Registros JSON de la API |
 | `docker compose down` | Para y elimina los contenedores; **los datos se conservan** |
 | `docker compose down --volumes` | Además borra el volumen `postgres-data` (empezar de cero) |
@@ -192,6 +193,174 @@ respuesta diez segundos como máximo. El bloque y su porqué están en
 Los datos viven en el volumen nombrado `postgres-data` montado en
 `/var/lib/postgresql` (la ruta versionada de PostgreSQL 18). `docker compose down` los
 conserva; solo `docker compose down --volumes` los borra.
+
+## Respaldos y restauración
+
+No hay nada que instalar ni un cron que configurar: el servicio `backup` es parte del stack
+y `docker compose up -d --wait` lo arranca con el resto. Usa la misma imagen que PostgreSQL
+(`postgres:18-alpine`) para que `pg_dump` sea de la misma versión que el servidor, no publica
+puerto, revisa cada 15 minutos si toca copiar y guarda una copia diaria de toda la base.
+Cada copia se **prueba** restaurándola en un PostgreSQL desechable dentro de su propio
+contenedor: una copia que no se puede restaurar se descarta y el intento queda como fallo,
+así que el panel nunca llama «buena» a una copia que no se haya restaurado una vez. El
+diseño y sus porqué están en
+[decisiones/0012-respaldos-restauracion.md](docs/decisiones/0012-respaldos-restauracion.md).
+
+El panel **no restaura**: muestra el estado y nada más. Restaurar es un procedimiento a mano
+(ver *Restaurar*), porque la base tiene que quedar para ella sola y quien pulsara un botón
+tendría que poder apagar el panel y la API que lo sirven.
+
+### Dónde quedan los respaldos
+
+Los archivos se escriben en la carpeta del equipo anfitrión que diga `BACKUP_DIR`, por
+defecto `./backups` (al lado de `compose.yaml`). Esa carpeta está en `.gitignore`: un
+respaldo no entra al repositorio.
+
+| Variable en `.env` | Por defecto | Qué es |
+|---|---|---|
+| `BACKUP_DIR` | `./backups` | carpeta donde quedan las copias; puede ser una ruta absoluta |
+| `BACKUP_CHECK_SECONDS` | `900` | cada cuántos segundos el servicio revisa si toca copiar |
+| `BACKUP_INTERVAL_HOURS` | `24` | edad máxima de la copia más nueva antes de hacer otra (mínimo 1) |
+| `BACKUP_KEEP` | `14` | cuántas copias válidas se conservan (mínimo 1) |
+
+Cada intento bueno deja `mipyme-<UTC yyyymmddThhmmssZ>.dump` y, al lado, su
+`mipyme-….dump.sha256`. Los dos archivos quedan con permisos de solo lectura para su dueño
+(`0600`). Cuando hay más de `BACKUP_KEEP` copias válidas, las más viejas se borran solas; una
+copia anterior a una restauración (`pre-restore-….dump`) no se borra nunca sola.
+
+**Para ponerlas en un disco externo, una memoria USB o una carpeta sincronizada**, cambia
+`BACKUP_DIR` en `.env` y vuelve a levantar el stack:
+
+```ini
+# .env (ejemplo: un disco conectado; ajusta la ruta real)
+BACKUP_DIR=/media/backup/mipyme
+```
+
+```bash
+docker compose up -d --wait
+```
+
+Si la ruta no se puede escribir —el disco no está conectado, no hay permisos, el disco está
+lleno— el intento falla y lo dice; la última copia buena queda intacta. No hay que mover
+nada a mano: el servicio escribe siempre en la carpeta configurada.
+
+> **Un respaldo no es un archivo cualquiera.** Contiene los hashes de las contraseñas, las
+> direcciones del registro de auditoría y todos los datos del negocio. Los permisos `0600`
+> protegen de otro usuario de la misma máquina, no del robo del equipo ni del disco: si la
+> carpeta está en un disco externo o en una memoria USB, ese medio tiene que estar
+> protegido (cifrado de disco, guardado bajo llave). La aplicación **no** cifra los
+> respaldos ni los sube a internet; si el disco se pierde, se pierden los datos y las
+> contraseñas con él.
+
+### Cómo revisar que se están haciendo
+
+**En el panel:** Ajustes → **Respaldos** (propietario y administrador). La pantalla traduce
+el estado a palabras llanas:
+
+| Estado en pantalla | Qué significa |
+|---|---|
+| «Sin respaldos» | todavía no hay ninguna copia válida |
+| «Tus datos están respaldados» | hay una copia y es reciente |
+| «El respaldo está atrasado» | la última copia buena tiene más de dos intervalos |
+| «El último respaldo falló» | el último intento no terminó bien; la copia anterior sigue ahí |
+| «No se pudo leer el estado de los respaldos» | el panel no pudo leer el archivo de estado; no significa que los datos se hayan perdido |
+
+También muestra cuándo fue la última copia correcta, su tamaño y, cuando algo va mal, qué
+revisar (la carpeta, el disco, el servicio). Un rol sin la capacidad no ve la entrada y la
+URL a mano da «sin permiso».
+
+**En los registros:** `docker compose logs -f backup` muestra una línea por intento
+(`backup written: …`, `backup attempt failed: …`) y nunca la contraseña.
+
+**El archivo de estado:** `status.json` se escribe en el volumen `backup-status`, que la API
+monta en solo lectura, no en la carpeta de respaldos. Se puede leer tal cual:
+`docker compose exec backup cat /backup-status/status.json`. Tiene cinco campos: la versión
+del formato, el intervalo en horas, el último intento (instante y resultado), la última
+copia buena (instante, archivo, tamaño, `sha256` y filas por tabla) y, si falló, un código
+de fallo. Un intento fallido **no** borra los datos de la última copia buena.
+
+**La suma de verificación**, sin restaurar nada: desde la carpeta de respaldos,
+`sha256sum -c mipyme-20261202T030000Z.dump.sha256` responde `OK` o dice que el archivo está
+dañado. Es más débil que la prueba que hace el servicio, pero sirve para comprobar que un
+archivo copiado a otro disco llegó entero.
+
+### Restaurar
+
+Restaurar pisa los datos actuales: es la única operación del sistema que borra información a
+propósito. Se hace con la base para ella sola y con la copia en la mano. El comando está en
+el perfil `tools`, así que `docker compose up` nunca lo arranca.
+
+```bash
+# 1. Detén el panel, la API y el servicio de respaldos: nadie debe estar usando la base.
+docker compose stop web api backup
+
+# 2. Mira el plan. No cambia nada: comprueba la suma, el archivo y los datos que hay.
+docker compose run --rm restore mipyme-20261202T030000Z.dump
+
+# 3. Restaura de verdad.
+docker compose run --rm restore mipyme-20261202T030000Z.dump --yes
+
+# 4. Vuelve a levantar: `migrate` reaplica el rol de la aplicación y las migraciones más
+#    nuevas que la copia.
+docker compose up -d --wait
+```
+
+Lo que hace el paso 3, en orden:
+
+1. comprueba la suma de verificación del archivo y que se pueda leer como respaldo;
+2. **se niega si hay otras sesiones conectadas** a la base, y lo dice en español: si ves ese
+   mensaje, faltó detener algo en el paso 1;
+3. guarda el estado actual en `pre-restore-<UTC>.dump`, dentro de la carpeta de respaldos y
+   con los mismos permisos, antes de tocar nada;
+4. restaura **en una sola transacción**: si algo falla a mitad, la base queda exactamente
+   como estaba y el comando sale con error;
+5. deja la copia previa en la carpeta y pide volver a levantar.
+
+Si falta el archivo `.sha256` al lado de la copia, o la suma no coincide, la restauración no
+empieza. Si mueves una copia a otro equipo, mueve también su `.sha256`. Las copias
+`pre-restore-….dump` no se borran solas: contienen los mismos datos sensibles, así que
+conviene borrarlas a mano cuando ya no hagan falta.
+
+### Los tres caminos de recuperación
+
+**a) Restaurar en la misma instalación.** El caso normal: alguien borró o cambió algo y hay
+que volver a como estaba ayer. Se ejecuta la sección *Restaurar* con la copia elegida. Los
+datos vuelven al instante de esa copia y **el ingreso funciona con los usuarios de la
+copia** (las contraseñas viajan con los datos). Las sesiones también vuelven con sus mismas
+fechas de vencimiento, así que las que ya habían vencido siguen vencidas.
+
+**b) Un equipo nuevo con el volumen vacío.** El equipo se rompió o se reemplazó:
+
+1. instala el mismo código (y el mismo `.env`) en el equipo nuevo;
+2. copia el `.dump` **y** su `.sha256` a la carpeta que diga `BACKUP_DIR`;
+3. levanta solo la base: `docker compose up -d --wait postgres`;
+4. restaura como en la sección anterior: `docker compose run --rm restore mipyme-….dump --yes`;
+5. levanta todo: `docker compose up -d --wait`.
+
+Vuelven la empresa, los usuarios, las sucursales y la auditoría; la sucursal «Principal»
+existe una sola vez, y `migrate` crea el rol de la aplicación, que no viaja en el respaldo.
+Después de esto **no** aparece la configuración inicial: la empresa ya existe en la copia, y
+se entra con el usuario de la copia.
+
+**c) Una copia de un esquema anterior bajo código nuevo.** Se actualizó el sistema y hay que
+volver a una copia hecha antes de la actualización: se restaura como en (a) o en (b) y el
+paso 5 aplica las migraciones más nuevas que la copia. El registro de migraciones de la
+copia dice hasta dónde llegó, así que `migrate` aplica solo lo que falta; la API espera a que
+termine y nunca atiende contra un esquema a medio actualizar.
+
+**Qué está probado y qué no.** La suite `npm run test:backup` corre estos guiones dentro de
+la misma imagen `postgres:18-alpine` y contra un PostgreSQL desechable con las migraciones
+reales del proyecto: guardar una copia con su nombre, su suma y sus permisos; registrar el
+éxito y el fallo en `status.json`; la retención; descartar una copia que no se puede
+restaurar; el candado y la primera comprobación al arrancar; seguir en pie con PostgreSQL
+inalcanzable; la restauración con su plan sin `--yes`, la negativa con sesiones conectadas,
+la copia previa, la transacción única cuando falla a mitad y el rechazo de una suma que no
+coincide; y la conexión de `compose.yaml`. Lo que **no** cubre una prueba automática es el
+recorrido completo en el stack entregado: entrar al panel con los usuarios restaurados,
+`migrate` creando el rol de la aplicación después de restaurar en un volumen vacío y una
+copia de esquema anterior recibiendo las migraciones nuevas. Esas tres cosas se comprueban
+siguiendo esta sección, que es el procedimiento que hay que recorrer al menos una vez antes
+de publicar la demo.
 
 ## Desarrollo local
 
@@ -353,6 +522,10 @@ neutra; cuando llegue la pantalla real, reemplaza ese archivo sin mover la ruta.
   y una tarjeta por fila en el teléfono. Un rol sin la capacidad no ve la entrada y, si
   abre la URL a mano, ve la pantalla de «sin permiso»; la comprobación que vale es la del
   servidor.
+- **Respaldos:** Ajustes suma «Respaldos» para el propietario y el administrador. La página
+  dice en palabras llanas si hay una copia reciente, cuándo fue la última copia correcta y
+  qué revisar cuando está atrasada, falló o no se pudo leer. No tiene botón de restaurar, a
+  propósito: recuperar es el procedimiento a mano de la sección «Respaldos y restauración».
 
 ## API: salud, errores y registros
 
@@ -698,5 +871,10 @@ que la empresa y el propietario, y la migración `0005` repone esa sucursal en l
 instalaciones que ya tienen datos. La auditoría, que ya era append-only, se lee desde el
 panel del más reciente al más antiguo con paginación por cursor, filtros y sin los
 eventos de freno salvo que se pidan, y solo el propietario puede leerla
-([0011](docs/decisiones/0011-sucursales-auditoria.md)). Los respaldos siguen en
-[odd/tasks/identity.md](odd/tasks/identity.md).
+([0011](docs/decisiones/0011-sucursales-auditoria.md)). Bloque 4: respaldos y restauración.
+Un cuarto servicio `backup` copia toda la base cada día en una carpeta del equipo
+(`BACKUP_DIR`), prueba cada copia restaurándola en un PostgreSQL desechable y deja el
+resultado en un archivo de estado que la API lee de un volumen de solo lectura; el panel
+muestra ese estado con la capacidad `viewBackups` y restaurar sigue siendo un procedimiento
+a mano con el panel y la API detenidos
+([0012](docs/decisiones/0012-respaldos-restauracion.md)).
