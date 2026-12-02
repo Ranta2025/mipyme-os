@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import type { UserRole } from '@mipyme-os/contracts';
+import type { Branch } from '../domain/branch';
 import type { Business } from '../domain/business';
 import type { User } from '../domain/user';
 
@@ -19,6 +20,12 @@ import type { PasswordHasher, PasswordHasherOptions } from '../domain/ports/pass
 import type { SessionToken, SessionTokenProvider } from '../domain/ports/session-token.port';
 import type { Session } from '../domain/session';
 import type { AuditRepository } from '../application/ports/audit.repository';
+import type {
+  BranchActiveChange,
+  BranchEdit,
+  BranchRepository,
+  NewBranch,
+} from '../application/ports/branch.repository';
 import type { BusinessRepository, NewBusiness } from '../application/ports/business.repository';
 import type {
   LoginAdmission,
@@ -44,7 +51,11 @@ import type {
   UserNameAndRoleChange,
   UserPasswordHashChange,
 } from '../application/ports/user-management.repository';
-import { UsernameAlreadyTakenError } from '../domain/identity-errors';
+import {
+  BranchNameAlreadyTakenError,
+  MainBranchUndeactivatableError,
+  UsernameAlreadyTakenError,
+} from '../domain/identity-errors';
 import {
   loginThrottleBucketName,
   loginThrottleLockNames,
@@ -55,6 +66,7 @@ import { normalizeUsername } from '../domain/username';
 
 export interface IdentitySnapshot {
   readonly businesses: readonly Business[];
+  readonly branches: readonly Branch[];
   readonly users: readonly User[];
   readonly sessions: readonly Session[];
   readonly audit: readonly AuditEntry[];
@@ -63,6 +75,7 @@ export interface IdentitySnapshot {
 /** Shared state of the fake repositories, with commit/rollback semantics. */
 export class FakeIdentityStore {
   businesses: Business[] = [];
+  branches: Branch[] = [];
   users: User[] = [];
   sessions: Session[] = [];
   audit: AuditEntry[] = [];
@@ -70,6 +83,7 @@ export class FakeIdentityStore {
   snapshot(): IdentitySnapshot {
     return {
       businesses: [...this.businesses],
+      branches: [...this.branches],
       users: [...this.users],
       sessions: [...this.sessions],
       audit: [...this.audit],
@@ -78,6 +92,7 @@ export class FakeIdentityStore {
 
   restore(snapshot: IdentitySnapshot): void {
     this.businesses = [...snapshot.businesses];
+    this.branches = [...snapshot.branches];
     this.users = [...snapshot.users];
     this.sessions = [...snapshot.sessions];
     this.audit = [...snapshot.audit];
@@ -225,7 +240,10 @@ function assertOwnerConstraints(users: readonly User[]): void {
 }
 
 export class FakeUserRepository implements UserRepository, UserManagementRepository {
-  constructor(private readonly store: FakeIdentityStore) {}
+  constructor(
+    private readonly store: FakeIdentityStore,
+    private readonly calls: string[] = [],
+  ) {}
 
   create(input: NewUser): Promise<User> {
     const normalized = normalizeUsername(input.username);
@@ -286,6 +304,7 @@ export class FakeUserRepository implements UserRepository, UserManagementReposit
 
   lockByIds(ids: readonly string[]): Promise<readonly User[]> {
     const wanted = new Set(ids);
+    this.calls.push(`user:lock:${[...wanted].sort().join(',')}`);
     return Promise.resolve(
       this.store.users
         .filter((user) => wanted.has(user.id))
@@ -336,6 +355,126 @@ export class FakeUserRepository implements UserRepository, UserManagementReposit
         : user,
     );
     return Promise.resolve();
+  }
+}
+
+/**
+ * The branch rules the database enforces with two indexes and a check (S35): a
+ * name unique per business ignoring case, one main branch, and a main branch
+ * that stays active. A fake without them would let a use case test pass on a
+ * state the real server refuses.
+ *
+ * The lock order of decision 0007 is observable through `calls`: the use cases
+ * share one log with `FakeUserRepository`, so a test pins "branch row first, then
+ * the actor row".
+ */
+function assertBranchConstraints(branches: readonly Branch[]): void {
+  const names = new Set<string>();
+  const mainByBusiness = new Map<string, number>();
+  for (const branch of branches) {
+    const name = `${branch.businessId}:${branch.name.trim().toLowerCase()}`;
+    if (names.has(name)) {
+      throw new BranchNameAlreadyTakenError();
+    }
+    names.add(name);
+    if (branch.isMain && !branch.isActive) {
+      throw new MainBranchUndeactivatableError();
+    }
+    if (branch.isMain) {
+      const total = (mainByBusiness.get(branch.businessId) ?? 0) + 1;
+      if (total > 1) {
+        throw new Error('branch_single_main_unique: una sola sucursal principal por empresa');
+      }
+      mainByBusiness.set(branch.businessId, total);
+    }
+  }
+}
+
+export class FakeBranchRepository implements BranchRepository {
+  constructor(
+    private readonly store: FakeIdentityStore,
+    private readonly calls: string[] = [],
+  ) {}
+
+  list(businessId: string): Promise<readonly Branch[]> {
+    return Promise.resolve(
+      this.store.branches
+        .filter((branch) => branch.businessId === businessId)
+        .sort((left, right) => {
+          if (left.isMain !== right.isMain) {
+            return left.isMain ? -1 : 1;
+          }
+          return left.name.localeCompare(right.name);
+        }),
+    );
+  }
+
+  create(input: NewBranch): Promise<Branch> {
+    const branch: Branch = {
+      id: randomUUID(),
+      businessId: input.businessId,
+      name: input.name,
+      address: input.address,
+      phone: input.phone,
+      isActive: true,
+      isMain: input.isMain,
+    };
+    try {
+      assertBranchConstraints([...this.store.branches, branch]);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    this.store.branches = [...this.store.branches, branch];
+    return Promise.resolve(branch);
+  }
+
+  findInBusiness(id: string, businessId: string): Promise<Branch | undefined> {
+    return Promise.resolve(
+      this.store.branches.find(
+        (branch) => branch.id === id && branch.businessId === businessId,
+      ),
+    );
+  }
+
+  lockInBusiness(id: string, businessId: string): Promise<Branch | undefined> {
+    this.calls.push(`branch:lock:${id}`);
+    return this.findInBusiness(id, businessId);
+  }
+
+  update(input: BranchEdit): Promise<Branch | undefined> {
+    let updated: Branch | undefined;
+    const next = this.store.branches.map((branch) => {
+      if (branch.id !== input.id || branch.businessId !== input.businessId) {
+        return branch;
+      }
+      updated = { ...branch, name: input.name, address: input.address, phone: input.phone };
+      return updated;
+    });
+    try {
+      assertBranchConstraints(next);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    this.store.branches = next;
+    return Promise.resolve(updated);
+  }
+
+  setActive(input: BranchActiveChange): Promise<Branch | undefined> {
+    let updated: Branch | undefined;
+    const next = this.store.branches.map((branch) => {
+      if (branch.id !== input.id || branch.businessId !== input.businessId) {
+        return branch;
+      }
+      updated = { ...branch, isActive: input.isActive };
+      return updated;
+    });
+    try {
+      assertBranchConstraints(next);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    this.store.branches = next;
+    return Promise.resolve(updated);
   }
 }
 
