@@ -41,8 +41,12 @@ export class BackupStatusService {
     await this.requireReader(identity);
 
     const text = await this.deps.reader.readText();
-    const file = text === undefined ? undefined : parseBackupStatusFile(text);
-    return describeBackupStatus(file, this.deps.clock.now());
+    // One instant for the whole answer: the reader uses it to refuse a file dated
+    // from the future and the state uses it to decide staleness, so a read that
+    // straddles a boundary cannot answer two different things (S45, S51).
+    const now = this.deps.clock.now();
+    const file = text === undefined ? undefined : parseBackupStatusFile(text, now);
+    return describeBackupStatus(file, now);
   }
 
   /** Re-checks the actor and the capability before anything is read (S12). */

@@ -186,6 +186,50 @@ describe('BackupStatusService answer (S51)', () => {
     expect((await service.read(identity())).state).toBe('unknown');
   });
 
+  it('answers unknown for an instant from the future past the shared tolerance (S45, S51)', async () => {
+    const { service, reader } = harness();
+    const fromTheFuture = new Date(NOW.getTime() + 11 * 60_000).toISOString();
+    reader.text = statusText({
+      lastSuccess: {
+        at: fromTheFuture,
+        fileName: 'mipyme-20261203T121100Z.dump',
+        sizeBytes: 2_048,
+        sha256: SHA256,
+        rowCounts: { business: 1 },
+      },
+    });
+
+    // Never a guess and never an error: the panel reports it as unknown.
+    await expect(service.read(identity())).resolves.toEqual({
+      state: 'unknown',
+      lastAttemptAt: null,
+      lastSuccessAt: null,
+      sizeBytes: null,
+      failureCode: null,
+    });
+  });
+
+  it('decides the tolerance with the injected clock, ten minutes either way', async () => {
+    const inside = harness();
+    inside.reader.text = statusText({
+      lastAttempt: { at: new Date(NOW.getTime() + 600_000).toISOString(), result: 'ok' },
+    });
+    expect((await inside.service.read(identity())).state).toBe('ok');
+
+    const past = harness();
+    past.reader.text = statusText({
+      lastAttempt: { at: new Date(NOW.getTime() + 600_001).toISOString(), result: 'ok' },
+    });
+    expect((await past.service.read(identity())).state).toBe('unknown');
+  });
+
+  it('answers unknown for an interval past the bound the writer can produce', async () => {
+    const { service, reader } = harness();
+    reader.text = statusText({ intervalHours: 8785 });
+
+    expect((await service.read(identity())).state).toBe('unknown');
+  });
+
   it('derives stale from the clock, not from the file alone', async () => {
     const { service, reader } = harness();
     // Three days old with a daily interval: two missed runs (S51).

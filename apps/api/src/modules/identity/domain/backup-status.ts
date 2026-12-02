@@ -24,9 +24,36 @@ import {
  * must report in plain Spanish, not a 500 that hides the panel behind an error
  * screen (S51, S52).
  *
+ * Two of the rules below need the current instant, which is why the reader takes
+ * it as a parameter instead of reading the machine clock:
+ *
+ * - **No instant from the future.** The backup loop refuses a dump file dated
+ *   further ahead than the shared tolerance, so the reader refuses a `status.json`
+ *   instant dated that far ahead too. A clock gone wrong in the backup container
+ *   would otherwise write a success that always looks fresh and silence the
+ *   backups (S45, S51).
+ * - **A bounded interval.** `stale` is decided from `intervalHours`, so an
+ *   interval that is absurdly large would keep a year-old backup looking fresh:
+ *   past `MAX_BACKUP_INTERVAL_HOURS` the file is refused.
+ *
  * `stale` wins over `failed` when both apply, because a growing gap between
  * backups is the graver fact of the two (the note in the contract).
  */
+
+/**
+ * How far ahead of now either instant of the file may be. The backup loop applies
+ * the same ten minutes to the dump file names it accepts, so both sides of the
+ * `status.json` contract agree on what "from the future" means; the constant is
+ * declared on each side because the loop is a shell script and this is TypeScript.
+ */
+export const BACKUP_STATUS_FUTURE_TOLERANCE_MS = 10 * 60 * 1_000;
+
+/**
+ * Largest interval the file may carry: a year of days. Above it `stale` could not
+ * mean anything (a backup older than two years would still look fresh), so such a
+ * file is a broken one rather than a configuration.
+ */
+export const MAX_BACKUP_INTERVAL_HOURS = 24 * 366;
 
 /** The whole format: five fields, no extras. */
 const FILE_KEYS = ['schemaVersion', 'intervalHours', 'lastAttempt', 'lastSuccess', 'failureCode'];
@@ -42,8 +69,9 @@ const UTC_INSTANT = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,
 /**
  * Instants outside this range are not plausible for a backup of this install:
  * the format would parse but the value can only be a broken clock or a hand-made
- * file. Keeping the bound fixed (instead of "not in the future") makes the reader
- * deterministic and testable without moving a clock.
+ * file. Keeping the bound fixed (instead of "not in the future") makes the oldest
+ * accepted instant deterministic and testable without moving a clock; the future
+ * direction is decided against the current instant and the shared tolerance.
  */
 const MIN_PLAUSIBLE_YEAR = 2000;
 const MAX_PLAUSIBLE_YEAR = 2100;
@@ -156,20 +184,27 @@ function parseSuccess(value: unknown): BackupStatusSuccess | undefined {
   return { at, fileName, sizeBytes, sha256, rowCounts };
 }
 
+/** True when an instant is further ahead of `now` than the writer's tolerance. */
+function isFromTheFuture(at: string, now: Date): boolean {
+  return Date.parse(at) - now.getTime() > BACKUP_STATUS_FUTURE_TOLERANCE_MS;
+}
+
 function isFailureCode(value: unknown): value is BackupFailureCode {
   return BACKUP_FAILURE_CODES.some((code) => code === value);
 }
 
 /**
- * Parses the text of `status.json` (S48). Returns `undefined` — which the caller
- * answers as `unknown` — for anything the writer did not mean to write.
+ * Parses the text of `status.json` (S48) against the current instant. Returns
+ * `undefined` — which the caller answers as `unknown` — for anything the writer
+ * did not mean to write, including an instant dated further ahead than the
+ * tolerance of the backup loop and an interval past its bound.
  *
  * The three consistency rules are part of the format, not of the state:
  * a successful attempt always has the success it made and no failure code, and a
  * failed one always names its code. A file that contradicts itself is refused
  * whole rather than half-read.
  */
-export function parseBackupStatusFile(text: string): BackupStatusFile | undefined {
+export function parseBackupStatusFile(text: string, now: Date): BackupStatusFile | undefined {
   let value: unknown;
   try {
     value = JSON.parse(text) as unknown;
@@ -183,7 +218,12 @@ export function parseBackupStatusFile(text: string): BackupStatusFile | undefine
     return undefined;
   }
   const intervalHours = value['intervalHours'];
-  if (typeof intervalHours !== 'number' || !Number.isFinite(intervalHours) || intervalHours <= 0) {
+  if (
+    typeof intervalHours !== 'number' ||
+    !Number.isFinite(intervalHours) ||
+    intervalHours <= 0 ||
+    intervalHours > MAX_BACKUP_INTERVAL_HOURS
+  ) {
     return undefined;
   }
   const lastAttempt = parseAttempt(value['lastAttempt']);
@@ -193,6 +233,14 @@ export function parseBackupStatusFile(text: string): BackupStatusFile | undefine
   const rawSuccess = value['lastSuccess'];
   const lastSuccess = rawSuccess === null ? null : parseSuccess(rawSuccess);
   if (lastSuccess === undefined) {
+    return undefined;
+  }
+  // A file from the future is refused whole: with it the last success would look
+  // fresh forever, and half-reading it would invent a backup that does not exist.
+  if (
+    isFromTheFuture(lastAttempt.at, now) ||
+    (lastSuccess !== null && isFromTheFuture(lastSuccess.at, now))
+  ) {
     return undefined;
   }
   const rawFailureCode = value['failureCode'];

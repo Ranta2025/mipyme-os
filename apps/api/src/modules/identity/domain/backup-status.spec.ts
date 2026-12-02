@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import type { BackupStatusFile } from '@mipyme-os/contracts';
-import { describeBackupStatus, parseBackupStatusFile } from './backup-status';
+import {
+  BACKUP_STATUS_FUTURE_TOLERANCE_MS,
+  MAX_BACKUP_INTERVAL_HOURS,
+  describeBackupStatus,
+  parseBackupStatusFile,
+} from './backup-status';
 
 /**
  * The strict reader of `status.json` (S48, S51) and the state it derives.
@@ -70,7 +75,7 @@ function rawFile(overrides: Partial<RawFile> = {}): RawFile {
 }
 
 function parse(overrides: Partial<RawFile> = {}): BackupStatusFile | undefined {
-  return parseBackupStatusFile(JSON.stringify(rawFile(overrides)));
+  return parseBackupStatusFile(JSON.stringify(rawFile(overrides)), NOW);
 }
 
 /** A parsed file with the shape of the contract, for the state tests. */
@@ -153,20 +158,20 @@ describe('parseBackupStatusFile accepts exactly the documented file (S48)', () =
 describe('parseBackupStatusFile answers undefined instead of guessing (S51)', () => {
   it('rejects anything that is not JSON', () => {
     for (const text of ['', '   ', 'no soy json', '{"schemaVersion": 1,', "['1']"]) {
-      expect(parseBackupStatusFile(text), text).toBeUndefined();
+      expect(parseBackupStatusFile(text, NOW), text).toBeUndefined();
     }
   });
 
   it('rejects JSON that is not a plain object', () => {
     for (const text of ['null', '[]', '"status"', '42', 'true']) {
-      expect(parseBackupStatusFile(text), text).toBeUndefined();
+      expect(parseBackupStatusFile(text, NOW), text).toBeUndefined();
     }
   });
 
   it('rejects a missing field, a null attempt and an extra top-level field', () => {
     const missing: Record<string, unknown> = rawFile();
     delete missing['failureCode'];
-    expect(parseBackupStatusFile(JSON.stringify(missing))).toBeUndefined();
+    expect(parseBackupStatusFile(JSON.stringify(missing), NOW)).toBeUndefined();
 
     expect(parse({ lastAttempt: null })).toBeUndefined();
     expect(parse({ schemaVersion: undefined })).toBeUndefined();
@@ -254,6 +259,65 @@ describe('parseBackupStatusFile answers undefined instead of guessing (S51)', ()
     expect(parse({ failureCode: 'dump_failed' })).toBeUndefined();
     // …and never reports an attempt that worked without the success it made.
     expect(parse({ lastSuccess: null })).toBeUndefined();
+  });
+});
+
+describe('parseBackupStatusFile refuses a file from the future and an unbounded interval (S45, S51)', () => {
+  /** The instant the writer's own tolerance ends, computed from the test clock. */
+  function fromNow(offsetMs: number): string {
+    return new Date(NOW.getTime() + offsetMs).toISOString();
+  }
+
+  it('keeps the tolerance of the writer: ten minutes, the same both sides use', () => {
+    // The backup loop refuses a dump file dated further ahead than this, so the
+    // reader refuses a status instant dated further ahead too (shared invariant).
+    expect(BACKUP_STATUS_FUTURE_TOLERANCE_MS).toBe(600_000);
+    expect(MAX_BACKUP_INTERVAL_HOURS).toBe(8784);
+  });
+
+  it('reads an instant exactly at the tolerance and refuses one a millisecond past it', () => {
+    const inside = fromNow(BACKUP_STATUS_FUTURE_TOLERANCE_MS);
+    const past = fromNow(BACKUP_STATUS_FUTURE_TOLERANCE_MS + 1);
+
+    expect(parse({ lastAttempt: attempt({ at: inside }) })?.lastAttempt.at).toBe(inside);
+    expect(parse({ lastSuccess: success({ at: inside }) })?.lastSuccess?.at).toBe(inside);
+    expect(parse({ lastAttempt: attempt({ at: past }) })).toBeUndefined();
+    expect(parse({ lastSuccess: success({ at: past }) })).toBeUndefined();
+  });
+
+  it('answers unknown instead of inventing a success from the future (S51)', () => {
+    const file = parse({ lastSuccess: success({ at: fromNow(11 * 60_000) }) });
+
+    expect(file).toBeUndefined();
+    expect(describeBackupStatus(file, NOW)).toEqual({
+      state: 'unknown',
+      lastAttemptAt: null,
+      lastSuccessAt: null,
+      sizeBytes: null,
+      failureCode: null,
+    });
+  });
+
+  it('refuses a last attempt from the future, also far ahead and into the next century', () => {
+    for (const at of [fromNow(11 * 60_000), '2027-01-01T00:00:00Z', '2100-12-31T23:59:59Z']) {
+      expect(parse({ lastAttempt: attempt({ at }) }), at).toBeUndefined();
+    }
+  });
+
+  it('bounds intervalHours to a year of days so staleness stays decidable', () => {
+    expect(parse({ intervalHours: MAX_BACKUP_INTERVAL_HOURS })?.intervalHours).toBe(8784);
+
+    for (const intervalHours of [MAX_BACKUP_INTERVAL_HOURS + 1, 100_000, Number.MAX_SAFE_INTEGER]) {
+      expect(parse({ intervalHours }), String(intervalHours)).toBeUndefined();
+    }
+  });
+
+  it('keeps an interval at the bound out of stale, so the bound is a plausibility rule', () => {
+    // A year of days is not a sane interval, but it parses, and the state is still
+    // decided by the rule of S51; what the bound refuses is an undecidable one.
+    const file = parse({ intervalHours: MAX_BACKUP_INTERVAL_HOURS });
+
+    expect(describeBackupStatus(file, NOW).state).toBe('ok');
   });
 });
 

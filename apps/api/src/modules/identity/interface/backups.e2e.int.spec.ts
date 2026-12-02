@@ -349,6 +349,55 @@ describe('backup status states (S51)', () => {
     expect(body.sizeBytes).toBe(1_048_576);
   });
 
+  it('answers unknown, never a guess or a 500, for instants dated from the future', async () => {
+    const owner = await setup();
+    // The writer refuses a dump dated more than ten minutes ahead; the reader
+    // refuses a status instant dated that far ahead too, so a clock gone wrong
+    // cannot silence the next backups with a file that always looks fresh.
+    await writeStatus({
+      schemaVersion: 1,
+      intervalHours: 24,
+      lastAttempt: attempt('ok', -11),
+      lastSuccess: success(-11),
+      failureCode: null,
+    });
+
+    const response = await backupStatus(owner);
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      state: 'unknown',
+      lastAttemptAt: null,
+      lastSuccessAt: null,
+      sizeBytes: null,
+      failureCode: null,
+    });
+  });
+
+  it('reads a status file a few minutes ahead and bounds intervalHours to a sane maximum', async () => {
+    const owner = await setup();
+    // Inside the ten minute tolerance: a clock a little ahead is not a broken file.
+    await writeStatus({
+      schemaVersion: 1,
+      intervalHours: 24,
+      lastAttempt: attempt('ok', -5),
+      lastSuccess: success(-5),
+      failureCode: null,
+    });
+    const fresh = await statusOf(owner);
+    expect(fresh.state).toBe('ok');
+    expect(typeof fresh.lastSuccessAt).toBe('string');
+
+    // Past a year of days staleness cannot mean anything: the file is refused.
+    await writeStatus({
+      schemaVersion: 1,
+      intervalHours: 8785,
+      lastAttempt: attempt('ok'),
+      lastSuccess: success(),
+      failureCode: null,
+    });
+    expect((await statusOf(owner)).state).toBe('unknown');
+  });
+
   it('answers unknown for an invalid file instead of guessing or failing', async () => {
     const owner = await setup();
     const invalid: readonly unknown[] = [
