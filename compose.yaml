@@ -111,6 +111,12 @@ services:
       # value empty, so `.env` can say "trust nobody" — with `:-` an empty value
       # would silently fall back to these ranges instead of disabling the header.
       IDENTITY_TRUSTED_PROXY_CIDRS: '${IDENTITY_TRUSTED_PROXY_CIDRS-10.0.0.0/8,172.16.0.0/12,192.168.0.0/16}'
+      # Backups (S51): the API reads only this JSON file from the named volume
+      # the `backup` service writes; the dumps themselves are never mounted here.
+      BACKUP_STATUS_PATH: /backup-status/status.json
+    volumes:
+      # Read-only on purpose: the API reports the state and never changes it.
+      - backup-status:/backup-status:ro
     depends_on:
       postgres:
         condition: service_healthy
@@ -132,6 +138,81 @@ services:
       retries: 5
       start_period: 15s
 
+  # Backup service (S44-S48). Writes a custom-format `pg_dump` of the whole
+  # database into `BACKUP_DIR` (default `./backups`, git-ignored), verifies every
+  # dump with a throwaway restore inside its own container, keeps the newest
+  # `BACKUP_KEEP` files and records the result in `status.json`. It runs the
+  # Postgres server image on purpose: `pg_dump` belongs to the server, so the
+  # dump format and the version always match the server that answers. The loop
+  # lives in the versioned scripts (`scripts/backup/`), mounted read-only, not in
+  # a `command:` line, and the container publishes no port.
+  #
+  # A loop instead of host cron: same behaviour on Linux and on Windows with
+  # Docker Desktop, first check at start (a machine that was off catches up) and
+  # `restart: unless-stopped`. A stopped PostgreSQL is a recorded failure, never
+  # a crash loop that hides the last good backup.
+  #
+  # The bind mount takes only a folder the owner chooses, which is how the dumps
+  # land on an external disk, a USB drive or a synced folder.
+  backup:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    entrypoint: ['/bin/sh', '/opt/mipyme-backup/backup-loop.sh']
+    environment:
+      BACKUP_DIR: /backups
+      # Written atomically and read by the API through the volume below (S48).
+      BACKUP_STATUS_PATH: /backup-status/status.json
+      BACKUP_CHECK_SECONDS: ${BACKUP_CHECK_SECONDS:-900}
+      BACKUP_INTERVAL_HOURS: ${BACKUP_INTERVAL_HOURS:-24}
+      BACKUP_KEEP: ${BACKUP_KEEP:-14}
+      # Owner credentials (assumption of S44): only the owner can dump the whole
+      # database. libpq reads `PGPASSWORD` from the environment, so the password
+      # is never an argument, a log line or part of the status file.
+      PGHOST: postgres
+      PGPORT: 5432
+      PGDATABASE: ${POSTGRES_DB:-mipyme}
+      PGUSER: ${POSTGRES_USER:-mipyme}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-mipyme}
+    volumes:
+      - ${BACKUP_DIR:-./backups}:/backups
+      - backup-status:/backup-status
+      - ./scripts/backup:/opt/mipyme-backup:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+      # The first backup of a fresh install must not dump a database the
+      # migrations have not reached yet: that dump is valid and would silence
+      # the next backup for a whole interval. The tested restore would refuse it
+      # (no application table), but the status would stay `failed` until the
+      # next check; waiting for `migrate` is the honest order.
+      migrate:
+        condition: service_completed_successfully
+
+  # Restore service (S49): `docker compose run --rm restore <file> --yes`.
+  # The `tools` profile keeps it out of `docker compose up`; restoring is a
+  # deliberate offline procedure, never a button in the panel. Without `--yes`
+  # it only prints the plan. It writes `pre-restore-<UTC>.dump` into the backup
+  # folder before touching anything, and restores in a single transaction so a
+  # failure leaves the current data as it was.
+  restore:
+    image: postgres:18-alpine
+    profiles: ['tools']
+    restart: 'no'
+    entrypoint: ['/bin/sh', '/opt/mipyme-backup/restore.sh']
+    environment:
+      BACKUP_DIR: /backups
+      PGHOST: postgres
+      PGPORT: 5432
+      PGDATABASE: ${POSTGRES_DB:-mipyme}
+      PGUSER: ${POSTGRES_USER:-mipyme}
+      PGPASSWORD: ${POSTGRES_PASSWORD:-mipyme}
+    volumes:
+      - ${BACKUP_DIR:-./backups}:/backups
+      - ./scripts/backup:/opt/mipyme-backup:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
   web:
     build:
       context: .
@@ -151,3 +232,6 @@ services:
 
 volumes:
   postgres-data:
+  # Written by `backup`, mounted read-only into `api` (S48, S51): one small JSON
+  # file, never a dump.
+  backup-status:

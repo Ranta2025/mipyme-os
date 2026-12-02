@@ -1,4 +1,7 @@
 node_modules/
+# Backup folder of the `backup` service (S44): dumps hold password hashes, the
+# audit addresses and all business data. `BACKUP_DIR` can point elsewhere.
+backups/
 dist/
 coverage/
 *.tsbuildinfo

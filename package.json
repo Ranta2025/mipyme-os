@@ -21,6 +21,7 @@
     "typecheck": "npm run build:contracts && npm run typecheck --workspaces --if-present",
     "test": "npm run build:contracts && npm run test --workspaces --if-present",
     "test:integration": "npm run build:contracts && npm run test:integration --workspace @mipyme-os/api",
+    "test:backup": "node --test --test-concurrency=1 scripts/backup/tests",
     "check:arch": "depcruise apps packages --config .dependency-cruiser.cjs && npm run test:arch",
     "test:arch": "node scripts/check-arch-fixtures.mjs",
     "format": "prettier --write .",
