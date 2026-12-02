@@ -1,8 +1,10 @@
 import type { SetupRequest } from '@mipyme-os/contracts';
 import { describe, expect, it } from 'vitest';
 import { SetupAlreadyCompletedError } from '../domain/identity-errors';
+import { MAIN_BRANCH_NAME } from '../domain/branch';
 import {
   FakeAuditRepository,
+  FakeBranchRepository,
   FakeBusinessRepository,
   FakeClock,
   FakeIdentityStore,
@@ -29,6 +31,7 @@ function harness() {
   const unitOfWork = new FakeUnitOfWork(store);
   const clock = new FakeClock(NOW);
   const businesses = new FakeBusinessRepository(store);
+  const branches = new FakeBranchRepository(store);
   const users = new FakeUserRepository(store);
   const sessions = new FakeSessionRepository(store);
   const audit = new FakeAuditRepository(store);
@@ -37,6 +40,7 @@ function harness() {
   const service = new SetupService({
     unitOfWork,
     businesses,
+    branches,
     users,
     sessions,
     audit,
@@ -51,6 +55,7 @@ function harness() {
     store,
     unitOfWork,
     businesses,
+    branches,
     users,
     sessions,
     audit,
@@ -115,6 +120,28 @@ describe('SetupService (S2)', () => {
       },
       business: { id: store.businesses[0]?.id, name: 'Bodega La Esquina' },
     });
+  });
+
+
+  it('creates the main branch named Principal in the same unit as the business and the owner (S36)', async () => {
+    const { service, store, unitOfWork } = harness();
+
+    await service.setup(REQUEST);
+
+    // One unit writes the business, its main branch, the owner and the session:
+    // a business never exists without its "Principal".
+    expect(unitOfWork.commits).toBe(2);
+    expect(store.branches).toHaveLength(1);
+    expect(store.branches[0]).toMatchObject({
+      businessId: store.businesses[0]?.id,
+      name: MAIN_BRANCH_NAME,
+      address: null,
+      phone: null,
+      isActive: true,
+      isMain: true,
+    });
+    // The setup record covers the branch, so no second branch event is written (S38).
+    expect(store.audit.map((entry) => entry.event)).toEqual(['setup']);
   });
 
   it('stores only the hash of the session token and returns the token once (S4, S6)', async () => {

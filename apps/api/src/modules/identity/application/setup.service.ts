@@ -1,6 +1,7 @@
 import type { SetupRequest, SetupStatusResponse } from '@mipyme-os/contracts';
 import type { UnitOfWork } from '../../../kernel/unit-of-work';
 import type { AuditRepository } from './ports/audit.repository';
+import type { BranchRepository } from './ports/branch.repository';
 import type { BusinessRepository } from './ports/business.repository';
 import type { SessionRepository } from './ports/session.repository';
 import type { UserRepository } from './ports/user.repository';
@@ -9,6 +10,7 @@ import type { PasswordHasher } from '../domain/ports/password-hasher.port';
 import type { SessionTokenProvider } from '../domain/ports/session-token.port';
 import type { SessionExpiryPolicy } from '../domain/session';
 import type { StartedSession } from './started-session';
+import { MAIN_BRANCH_NAME } from '../domain/branch';
 import { SetupAlreadyCompletedError } from '../domain/identity-errors';
 import { toSessionUser } from '../domain/user';
 
@@ -29,10 +31,16 @@ import { toSessionUser } from '../domain/user';
  * what makes that first read harmless — a concurrent setup can win while this
  * one hashes, and then the unit's own read refuses it. The hash is still
  * computed outside the unit, so no transaction is held open for it.
+ *
+ * The unit also creates the business's main branch, named "Principal" and never
+ * deactivatable, in the same transaction as the business and the owner (S36): a
+ * business never exists without one active branch. The `setup` audit record
+ * covers it, so no second branch event is written (S38).
  */
 export interface SetupServiceDependencies {
   readonly unitOfWork: UnitOfWork;
   readonly businesses: BusinessRepository;
+  readonly branches: BranchRepository;
   readonly users: UserRepository;
   readonly sessions: SessionRepository;
   readonly audit: AuditRepository;
@@ -71,6 +79,13 @@ export class SetupService {
       }
 
       const business = await this.deps.businesses.create({ name: request.businessName });
+      await this.deps.branches.create({
+        businessId: business.id,
+        name: MAIN_BRANCH_NAME,
+        address: null,
+        phone: null,
+        isMain: true,
+      });
       const owner = await this.deps.users.create({
         businessId: business.id,
         fullName: request.ownerFullName,

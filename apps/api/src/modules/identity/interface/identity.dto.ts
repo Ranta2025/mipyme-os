@@ -1,12 +1,14 @@
 import {
   IDENTITY_VALIDATION_MESSAGES,
   type ChangeOwnPasswordRequest,
+  type CreateBranchRequest,
   type CreateUserRequest,
   type FieldError,
   type IdentityField,
   type LoginRequest,
   type ResetUserPasswordRequest,
   type SetupRequest,
+  type UpdateBranchRequest,
   type UpdateUserRequest,
   type UserRole,
 } from '@mipyme-os/contracts';
@@ -17,6 +19,13 @@ import {
   type PasswordValidationMessages,
 } from '../domain/password';
 import { IDENTITY_ROLES, isAssignableRole } from '../domain/permissions';
+import {
+  branchAddressValidationIssues,
+  branchNameValidationIssues,
+  branchPhoneValidationIssues,
+  normalizeBranchName,
+  normalizeOptionalBranchText,
+} from '../domain/branch';
 import { normalizeUsername, usernameValidationIssues } from '../domain/username';
 
 /**
@@ -238,4 +247,36 @@ export function parseChangeOwnPasswordRequest(body: unknown): ChangeOwnPasswordR
   reject(issues);
 
   return { currentPassword, newPassword };
+}
+
+/**
+ * Body of `POST /branches` and `PATCH /branches/:id` (S35, S37): the name is
+ * required and trimmed, and a blank address or phone is stored as `null`, not as
+ * an empty string. The rules and the Spanish messages live in `domain/branch.ts`,
+ * the same ones the database checks enforce.
+ */
+function parseBranchBody(body: unknown): UpdateBranchRequest {
+  const name = field(body, 'name');
+  const address = field(body, 'address');
+  const phone = field(body, 'phone');
+
+  const issues: FieldIssue[] = [];
+  issues.push(...ofField('name', branchNameValidationIssues(name)));
+  issues.push(...ofField('address', branchAddressValidationIssues(address)));
+  issues.push(...ofField('phone', branchPhoneValidationIssues(phone)));
+  reject(issues);
+
+  return {
+    name: normalizeBranchName(name),
+    address: normalizeOptionalBranchText(address),
+    phone: normalizeOptionalBranchText(phone),
+  };
+}
+
+export function parseCreateBranchRequest(body: unknown): CreateBranchRequest {
+  return parseBranchBody(body);
+}
+
+export function parseUpdateBranchRequest(body: unknown): UpdateBranchRequest {
+  return parseBranchBody(body);
 }

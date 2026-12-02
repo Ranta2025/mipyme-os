@@ -10,10 +10,12 @@ import { PASSWORD_MAX_LENGTH, PASSWORD_MIN_LENGTH } from '../domain/password';
 import { USERNAME_MAX_LENGTH, USERNAME_MIN_LENGTH } from '../domain/username';
 import {
   parseChangeOwnPasswordRequest,
+  parseCreateBranchRequest,
   parseCreateUserRequest,
   parseLoginRequest,
   parseResetUserPasswordRequest,
   parseSetupRequest,
+  parseUpdateBranchRequest,
   parseUpdateUserRequest,
 } from './identity.dto';
 
@@ -369,5 +371,39 @@ describe('user management bodies (S10, S11, S15, S21)', () => {
         }),
       ),
     ).toEqual([IDENTITY_VALIDATION_MESSAGES.newPasswordTooLong]);
+  });
+});
+
+describe('branch body (S35, S37)', () => {
+  it('trims the name and stores a blank address and phone as null', () => {
+    expect(
+      parseCreateBranchRequest({ name: ' Centro ', address: '   ', phone: ' +54 11 5555-1234 ' }),
+    ).toEqual({ name: 'Centro', address: null, phone: '+54 11 5555-1234' });
+    expect(parseUpdateBranchRequest({ name: 'Centro', address: null, phone: null })).toEqual({
+      name: 'Centro',
+      address: null,
+      phone: null,
+    });
+  });
+
+  it('answers field errors for the name, the address and the phone', () => {
+    const { details: messages, fieldErrors } = rejected(() =>
+      parseCreateBranchRequest({
+        name: '   ',
+        address: 'a'.repeat(201),
+        phone: 'llamar',
+      }),
+    );
+
+    expect(messages).toEqual([
+      IDENTITY_VALIDATION_MESSAGES.branchNameRequired,
+      IDENTITY_VALIDATION_MESSAGES.branchAddressTooLong,
+      IDENTITY_VALIDATION_MESSAGES.branchPhoneInvalid,
+    ]);
+    expect(fieldErrors).toEqual([
+      { field: 'name', message: IDENTITY_VALIDATION_MESSAGES.branchNameRequired },
+      { field: 'address', message: IDENTITY_VALIDATION_MESSAGES.branchAddressTooLong },
+      { field: 'phone', message: IDENTITY_VALIDATION_MESSAGES.branchPhoneInvalid },
+    ]);
   });
 });

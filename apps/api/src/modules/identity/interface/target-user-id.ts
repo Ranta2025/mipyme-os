@@ -1,3 +1,4 @@
+import { normalizeUuidValue } from '../domain/uuid';
 import { userNotFound } from './identity-http-errors';
 
 /**
@@ -14,12 +15,11 @@ import { userNotFound } from './identity-http-errors';
  * the owner protection and the self-management refusal see the same row for
  * every spelling (S11, S29).
  */
-const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
-
 /** @throws the 404 of `userNotFound` when the value cannot name a user. */
 export function uuidTargetId(value: string): string {
-  if (!UUID_PATTERN.test(value)) {
+  const id = normalizeUuidValue(value);
+  if (id === undefined) {
     throw userNotFound();
   }
-  return value.toLowerCase();
+  return id;
 }

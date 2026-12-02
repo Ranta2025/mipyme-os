@@ -10,7 +10,10 @@ import {
 import { ApiErrorException } from '../../../platform/http/api-error.exception';
 import { VALIDATION_ERROR, describeStatus } from '../../../platform/http/error-envelope';
 import {
+  BranchNameAlreadyTakenError,
+  BranchNotFoundError,
   ForbiddenError,
+  MainBranchUndeactivatableError,
   OwnPasswordViaManagerError,
   OwnerImmutableError,
   RoleNotAssignableError,
@@ -107,6 +110,32 @@ export function usernameTaken(): ApiErrorException {
   );
 }
 
+/** 404: no such branch inside the session's business (S37). */
+export function branchNotFound(): ApiErrorException {
+  return new ApiErrorException(404, {
+    code: IDENTITY_ERROR_CODES.branchNotFound,
+    message: IDENTITY_ERROR_MESSAGES.branchNotFound,
+  });
+}
+
+/** 409 next to the name field: the business already has that name ignoring case (S35). */
+export function branchNameTaken(): ApiErrorException {
+  return fieldError(
+    409,
+    IDENTITY_ERROR_CODES.branchNameTaken,
+    IDENTITY_ERROR_MESSAGES.branchNameTaken,
+    'name',
+  );
+}
+
+/** 409: the main branch can never be deactivated (S35). */
+export function mainBranchCannotBeDeactivated(): ApiErrorException {
+  return new ApiErrorException(409, {
+    code: IDENTITY_ERROR_CODES.mainBranchCannotBeDeactivated,
+    message: IDENTITY_ERROR_MESSAGES.mainBranchCannotBeDeactivated,
+  });
+}
+
 /** 400: the requested role is not assignable (`owner`, S11). */
 export function roleNotAssignable(): ApiErrorException {
   return fieldError(
@@ -172,6 +201,43 @@ export function throwUserManagementError(error: unknown): never {
   }
   if (error instanceof RoleNotAssignableError) {
     throw roleNotAssignable();
+  }
+  if (error instanceof UnauthenticatedError) {
+    throw unauthenticated();
+  }
+  throw error;
+}
+
+/**
+ * Maps the domain failures of the branch use cases to their HTTP answers.
+ *
+ * The two conflicts keep their own message and a field error on `name`, so the
+ * screen can show the duplicate next to the input (S35). Anything else travels
+ * untouched to the 500 envelope.
+ */
+export function throwBranchError(error: unknown): never {
+  if (error instanceof BranchNotFoundError) {
+    throw branchNotFound();
+  }
+  if (error instanceof BranchNameAlreadyTakenError) {
+    throw branchNameTaken();
+  }
+  if (error instanceof MainBranchUndeactivatableError) {
+    throw mainBranchCannotBeDeactivated();
+  }
+  if (error instanceof ForbiddenError) {
+    throw forbidden();
+  }
+  if (error instanceof UnauthenticatedError) {
+    throw unauthenticated();
+  }
+  throw error;
+}
+
+/** Maps the failures of the audit read to their HTTP answers (S40, S41). */
+export function throwAuditError(error: unknown): never {
+  if (error instanceof ForbiddenError) {
+    throw forbidden();
   }
   if (error instanceof UnauthenticatedError) {
     throw unauthenticated();

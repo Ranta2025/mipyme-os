@@ -40,6 +40,7 @@ describe('identity migrations (S9)', () => {
     // `uow_probe` belongs to the harness; the rest is what the migrations create.
     expect(tables.rows.map((row) => row.table_name)).toEqual([
       '__drizzle_migrations',
+      'branch',
       'business',
       'identity_audit_log',
       'identity_session',
