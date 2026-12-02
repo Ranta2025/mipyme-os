@@ -1,8 +1,20 @@
 import {
+  IDENTITY_AUDIT_EVENTS,
   IDENTITY_PATHS,
+  identityBranchPath,
   identityUserPath,
   type ApiErrorEnvelope,
+  type AuditBranchRef,
+  type AuditEvent,
+  type AuditListQuery,
+  type AuditListResponse,
+  type AuditLogEntry,
+  type AuditUserRef,
+  type BranchListResponse,
+  type BranchResponse,
+  type BranchSummary,
   type ChangeOwnPasswordRequest,
+  type CreateBranchRequest,
   type CreateUserRequest,
   type FieldError,
   type LoginRequest,
@@ -14,6 +26,7 @@ import {
   type SetupRequest,
   type SetupResponse,
   type SetupStatusResponse,
+  type UpdateBranchRequest,
   type UpdateUserRequest,
   type UserListResponse,
   type UserResponse,
@@ -69,6 +82,29 @@ export interface IdentityClientOptions {
   readonly timeoutMs?: number;
   /** Absolute API origin; the app resolves `VITE_API_BASE_URL` when omitted. */
   readonly baseUrl?: string;
+}
+
+/**
+ * Transport of the branch endpoints (S37, S39).
+ *
+ * The business never travels in a request (S5): the session decides which
+ * branches these calls see, and a branch of another business answers 404.
+ */
+export interface BranchClient {
+  readonly listBranches: () => Promise<ApiResult<BranchListResponse>>;
+  readonly createBranch: (input: CreateBranchRequest) => Promise<ApiResult<BranchResponse>>;
+  readonly updateBranch: (
+    branchId: string,
+    input: UpdateBranchRequest,
+  ) => Promise<ApiResult<BranchResponse>>;
+  readonly deactivateBranch: (branchId: string) => Promise<ApiResult<BranchResponse>>;
+  readonly reactivateBranch: (branchId: string) => Promise<ApiResult<BranchResponse>>;
+}
+
+/** Transport of the read-only audit trail of S40, shown by the screen of S42. */
+export interface AuditClient {
+  /** One page, newest first; `cursor` comes back unchanged from `nextCursor`. */
+  readonly listAudit: (query?: AuditListQuery) => Promise<ApiResult<AuditListResponse>>;
 }
 
 const DEFAULT_TIMEOUT_MS = 5_000;
@@ -156,6 +192,107 @@ export function isUserResponse(value: unknown): value is UserResponse {
 /** Guards the body of a password change or reset: the new password never comes back (S6). */
 export function isPasswordChangedResponse(value: unknown): value is PasswordChangedResponse {
   return isRecord(value) && value['passwordChanged'] === true;
+}
+
+function isBranchSummary(value: unknown): value is BranchSummary {
+  return (
+    isRecord(value) &&
+    typeof value['id'] === 'string' &&
+    typeof value['name'] === 'string' &&
+    (value['address'] === null || typeof value['address'] === 'string') &&
+    (value['phone'] === null || typeof value['phone'] === 'string') &&
+    typeof value['isActive'] === 'boolean' &&
+    typeof value['isMain'] === 'boolean'
+  );
+}
+
+/** Guards a branch list read: a foreign row never reaches the branches screen (S39). */
+export function isBranchListResponse(value: unknown): value is BranchListResponse {
+  return (
+    isRecord(value) && Array.isArray(value['branches']) && value['branches'].every(isBranchSummary)
+  );
+}
+
+/** Guards the body of a create, edit, deactivate or reactivate call (S37). */
+export function isBranchResponse(value: unknown): value is BranchResponse {
+  return isRecord(value) && isBranchSummary(value['branch']);
+}
+
+const AUDIT_EVENT_SET: ReadonlySet<string> = new Set(IDENTITY_AUDIT_EVENTS);
+
+function isAuditEvent(value: unknown): value is AuditEvent {
+  return typeof value === 'string' && AUDIT_EVENT_SET.has(value);
+}
+
+function isAuditUserRef(value: unknown): value is AuditUserRef {
+  return (
+    isRecord(value) && typeof value['name'] === 'string' && typeof value['username'] === 'string'
+  );
+}
+
+function isAuditBranchRef(value: unknown): value is AuditBranchRef {
+  return isRecord(value) && typeof value['id'] === 'string' && typeof value['name'] === 'string';
+}
+
+/**
+ * Guards one row of the trail (S40): an unknown event or a role outside the
+ * contract never becomes a row the screen would describe in Spanish.
+ */
+export function isAuditLogEntry(value: unknown): value is AuditLogEntry {
+  return (
+    isRecord(value) &&
+    isAuditEvent(value['event']) &&
+    typeof value['occurredAt'] === 'string' &&
+    (value['actor'] === null || isAuditUserRef(value['actor'])) &&
+    (value['targetUser'] === null || isAuditUserRef(value['targetUser'])) &&
+    (value['oldRole'] === null || isUserRole(value['oldRole'])) &&
+    (value['newRole'] === null || isUserRole(value['newRole'])) &&
+    (value['branch'] === null || isAuditBranchRef(value['branch'])) &&
+    (value['attemptedUsername'] === null || typeof value['attemptedUsername'] === 'string') &&
+    (value['address'] === null || typeof value['address'] === 'string')
+  );
+}
+
+/** Guards one page of the trail: entries of the closed set and an opaque cursor or none. */
+export function isAuditListResponse(value: unknown): value is AuditListResponse {
+  return (
+    isRecord(value) &&
+    Array.isArray(value['entries']) &&
+    value['entries'].every(isAuditLogEntry) &&
+    (value['nextCursor'] === null || typeof value['nextCursor'] === 'string')
+  );
+}
+
+/**
+ * Path of one page of the trail, filters included. Only what the caller set is
+ * sent, so an untouched form sends no query at all and the API keeps its
+ * default of hiding `attempt_throttled` (S41).
+ *
+ * Event types travel as one repeated `events` parameter; the screen never
+ * builds a cursor, it only echoes the one it received.
+ */
+export function auditListPath(query: AuditListQuery = {}): string {
+  const params = new URLSearchParams();
+  if (query.from !== undefined) {
+    params.append('from', query.from);
+  }
+  if (query.to !== undefined) {
+    params.append('to', query.to);
+  }
+  for (const event of query.events ?? []) {
+    params.append('events', event);
+  }
+  if (query.userId !== undefined) {
+    params.append('userId', query.userId);
+  }
+  if (query.cursor !== undefined) {
+    params.append('cursor', query.cursor);
+  }
+  if (query.limit !== undefined) {
+    params.append('limit', String(query.limit));
+  }
+  const search = params.toString();
+  return search === '' ? IDENTITY_PATHS.audit : `${IDENTITY_PATHS.audit}?${search}`;
 }
 
 function isApiErrorEnvelope(value: unknown): value is ApiErrorEnvelope {
@@ -293,7 +430,12 @@ export function createUserManagementClient(
 ): UserManagementClient {
   return {
     listUsers: () =>
-      requestJson<UserListResponse>(IDENTITY_PATHS.users, { method: 'GET' }, options, isUserListResponse),
+      requestJson<UserListResponse>(
+        IDENTITY_PATHS.users,
+        { method: 'GET' },
+        options,
+        isUserListResponse,
+      ),
     createUser: (input) =>
       requestJson<UserResponse>(
         IDENTITY_PATHS.users,
@@ -335,6 +477,58 @@ export function createUserManagementClient(
         { method: 'POST', body: JSON.stringify(input) },
         options,
         isPasswordChangedResponse,
+      ),
+  };
+}
+
+export function createBranchClient(options: IdentityClientOptions = {}): BranchClient {
+  return {
+    listBranches: () =>
+      requestJson<BranchListResponse>(
+        IDENTITY_PATHS.branches,
+        { method: 'GET' },
+        options,
+        isBranchListResponse,
+      ),
+    createBranch: (input) =>
+      requestJson<BranchResponse>(
+        IDENTITY_PATHS.branches,
+        { method: 'POST', body: JSON.stringify(input) },
+        options,
+        isBranchResponse,
+      ),
+    updateBranch: (branchId, input) =>
+      requestJson<BranchResponse>(
+        identityBranchPath(branchId),
+        { method: 'PATCH', body: JSON.stringify(input) },
+        options,
+        isBranchResponse,
+      ),
+    deactivateBranch: (branchId) =>
+      requestJson<BranchResponse>(
+        identityBranchPath(branchId, 'deactivate'),
+        { method: 'POST' },
+        options,
+        isBranchResponse,
+      ),
+    reactivateBranch: (branchId) =>
+      requestJson<BranchResponse>(
+        identityBranchPath(branchId, 'reactivate'),
+        { method: 'POST' },
+        options,
+        isBranchResponse,
+      ),
+  };
+}
+
+export function createAuditClient(options: IdentityClientOptions = {}): AuditClient {
+  return {
+    listAudit: (query = {}) =>
+      requestJson<AuditListResponse>(
+        auditListPath(query),
+        { method: 'GET' },
+        options,
+        isAuditListResponse,
       ),
   };
 }

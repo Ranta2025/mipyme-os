@@ -1,6 +1,14 @@
-import type { SessionUser, UserSummary } from '@mipyme-os/contracts';
+import type { BranchSummary, SessionUser, UserSummary } from '@mipyme-os/contracts';
 import { describe, expect, it } from 'vitest';
-import { assignableRoles, canViewUserList, userActionPermissions } from './permissions';
+import {
+  assignableRoles,
+  branchActionPermissions,
+  canManageBranches,
+  canViewAudit,
+  canViewBranchList,
+  canViewUserList,
+  userActionPermissions,
+} from './permissions';
 
 function actor(role: SessionUser['role'], id = 'user-1'): SessionUser {
   return { id, fullName: 'Ana Pérez', username: 'ana', role };
@@ -30,9 +38,9 @@ describe('S11 permissions on the web', () => {
 
     expect(userActionPermissions(actor('owner', 'user-1'), adminTarget).edit).toBe(true);
     expect(userActionPermissions(actor('admin', 'user-2'), adminTarget).edit).toBe(false);
-    expect(userActionPermissions(actor('admin', 'user-2'), { ...adminTarget, id: 'user-9' }).edit).toBe(
-      false,
-    );
+    expect(
+      userActionPermissions(actor('admin', 'user-2'), { ...adminTarget, id: 'user-9' }).edit,
+    ).toBe(false);
   });
 
   it('never gives a manager action over the owner row', () => {
@@ -89,5 +97,59 @@ describe('S11 permissions on the web', () => {
     expect(assignableRoles('admin')).toEqual(['cashier', 'warehouse']);
     expect(assignableRoles('cashier')).toEqual([]);
     expect(assignableRoles('warehouse')).toEqual([]);
+  });
+});
+
+function branch(overrides: Partial<BranchSummary>): BranchSummary {
+  return {
+    id: 'branch-2',
+    name: 'Centro',
+    address: null,
+    phone: null,
+    isActive: true,
+    isMain: false,
+    ...overrides,
+  };
+}
+
+describe('S39 and S42 permissions on the web', () => {
+  it('lets only the owner and the admin see and manage the branches', () => {
+    for (const role of ['owner', 'admin'] as const) {
+      expect(canViewBranchList(role)).toBe(true);
+      expect(canManageBranches(role)).toBe(true);
+    }
+    for (const role of ['cashier', 'warehouse'] as const) {
+      expect(canViewBranchList(role)).toBe(false);
+      expect(canManageBranches(role)).toBe(false);
+    }
+  });
+
+  it('lets only the owner read the audit trail', () => {
+    expect(canViewAudit('owner')).toBe(true);
+    expect(canViewAudit('admin')).toBe(false);
+    expect(canViewAudit('cashier')).toBe(false);
+    expect(canViewAudit('warehouse')).toBe(false);
+  });
+
+  it('never offers to deactivate the main branch', () => {
+    // The main branch can be renamed and edited but never deactivated (S35).
+    expect(branchActionPermissions(branch({ isMain: true }))).toEqual({
+      edit: true,
+      deactivate: false,
+      reactivate: false,
+    });
+  });
+
+  it('toggles deactivate and reactivate from the state of the branch', () => {
+    expect(branchActionPermissions(branch({ isActive: true }))).toEqual({
+      edit: true,
+      deactivate: true,
+      reactivate: false,
+    });
+    expect(branchActionPermissions(branch({ isActive: false }))).toEqual({
+      edit: true,
+      deactivate: false,
+      reactivate: true,
+    });
   });
 });

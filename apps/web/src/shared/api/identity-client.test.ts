@@ -3,16 +3,24 @@ import {
   IDENTITY_ERROR_MESSAGES,
   IDENTITY_PATHS,
   IDENTITY_VALIDATION_MESSAGES,
+  identityBranchPath,
   identityUserPath,
   type ApiErrorEnvelope,
+  type BranchSummary,
   type FieldError,
 } from '@mipyme-os/contracts';
 import { describe, expect, it, vi } from 'vitest';
 import { TEST_SESSION } from '../../test/identity-fixtures';
 import {
+  auditListPath,
+  createAuditClient,
+  createBranchClient,
   createIdentityClient,
   createUserManagementClient,
   identityUrl,
+  isAuditListResponse,
+  isBranchListResponse,
+  isBranchResponse,
   isSessionResponse,
   isUserListResponse,
   isUserResponse,
@@ -399,5 +407,130 @@ describe('identity client', () => {
     expect(isSessionResponse({ status: 'ok' })).toBe(false);
     expect(isSessionResponse({ user: { id: 'user-1' }, business: { id: 'b' } })).toBe(false);
     expect(isSessionResponse(null)).toBe(false);
+  });
+});
+
+const BRANCH: BranchSummary = {
+  id: 'branch-1',
+  name: 'Principal',
+  address: 'Calle 1 #2',
+  phone: '+53 5555 1111',
+  isActive: true,
+  isMain: true,
+};
+
+describe('branches client (S37, S39)', () => {
+  it('reads the branch list from the contract path', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(() =>
+      Promise.resolve(jsonResponse({ branches: [BRANCH] })),
+    );
+
+    const result = await createBranchClient({ fetchImpl }).listBranches();
+
+    expect(fetchImpl).toHaveBeenCalledWith(
+      IDENTITY_PATHS.branches,
+      expect.objectContaining({ method: 'GET', credentials: 'same-origin' }),
+    );
+    expect(result).toEqual({ ok: true, data: { branches: [BRANCH] } });
+  });
+
+  it('sends every branch action to its contract path and body', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(() => Promise.resolve(jsonResponse({ branch: BRANCH })));
+    const client = createBranchClient({ fetchImpl });
+
+    await client.createBranch({ name: 'Centro', address: null, phone: null });
+    await client.updateBranch('branch-1', {
+      name: 'Principal',
+      address: 'Calle 1 #2',
+      phone: null,
+    });
+    await client.deactivateBranch('branch-1');
+    await client.reactivateBranch('branch-1');
+
+    expect(fetchImpl.mock.calls.map((call) => call[0])).toEqual([
+      IDENTITY_PATHS.branches,
+      identityBranchPath('branch-1'),
+      identityBranchPath('branch-1', 'deactivate'),
+      identityBranchPath('branch-1', 'reactivate'),
+    ]);
+    expect(fetchImpl.mock.calls.map((call) => call[1]?.method)).toEqual([
+      'POST',
+      'PATCH',
+      'POST',
+      'POST',
+    ]);
+    expect(fetchImpl.mock.calls[0]?.[1]?.body).toBe(
+      JSON.stringify({ name: 'Centro', address: null, phone: null }),
+    );
+  });
+
+  it('never turns a foreign branch body into a branch or a list', async () => {
+    const foreign = vi.fn<typeof fetch>(() =>
+      Promise.resolve(jsonResponse({ branches: [{ id: 1, isMain: 'yes' }] })),
+    );
+
+    const list = await createBranchClient({ fetchImpl: foreign }).listBranches();
+
+    expect(list).toEqual({ ok: false, failure: { kind: 'unexpected' } });
+    expect(isBranchListResponse({ branches: [] })).toBe(true);
+    expect(isBranchListResponse({ branches: [{ id: 'branch-1' }] })).toBe(false);
+    expect(isBranchResponse({ branch: BRANCH })).toBe(true);
+    expect(isBranchResponse({ branch: null })).toBe(false);
+  });
+});
+
+describe('audit client (S40, S42)', () => {
+  it('reads the trail from the contract path when nothing is filtered', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(() =>
+      Promise.resolve(jsonResponse({ entries: [], nextCursor: null })),
+    );
+
+    const result = await createAuditClient({ fetchImpl }).listAudit();
+
+    expect(auditListPath()).toBe(IDENTITY_PATHS.audit);
+    expect(fetchImpl).toHaveBeenCalledWith(
+      IDENTITY_PATHS.audit,
+      expect.objectContaining({ method: 'GET', credentials: 'same-origin' }),
+    );
+    expect(result).toEqual({ ok: true, data: { entries: [], nextCursor: null } });
+  });
+
+  it('sends the filters, the event types and the opaque cursor of S40', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(() =>
+      Promise.resolve(jsonResponse({ entries: [], nextCursor: null })),
+    );
+    const from = '2026-12-01T04:00:00.000Z';
+    const to = '2026-12-06T03:59:59.999Z';
+
+    await createAuditClient({ fetchImpl }).listAudit({
+      from,
+      to,
+      events: ['login_failed', 'logout'],
+      userId: 'user-2',
+      cursor: 'cursor-1',
+      limit: 100,
+    });
+
+    const url = new URL(String(fetchImpl.mock.calls[0]?.[0]), 'http://panel.local');
+    expect(url.pathname).toBe(IDENTITY_PATHS.audit);
+    expect(url.searchParams.get('from')).toBe(from);
+    expect(url.searchParams.get('to')).toBe(to);
+    expect(url.searchParams.getAll('events')).toEqual(['login_failed', 'logout']);
+    expect(url.searchParams.get('userId')).toBe('user-2');
+    expect(url.searchParams.get('cursor')).toBe('cursor-1');
+    expect(url.searchParams.get('limit')).toBe('100');
+  });
+
+  it('never turns a foreign trail body into rows', async () => {
+    const foreign = vi.fn<typeof fetch>(() =>
+      Promise.resolve(jsonResponse({ entries: [{ event: 'root_deleted' }], nextCursor: 3 })),
+    );
+
+    const result = await createAuditClient({ fetchImpl: foreign }).listAudit();
+
+    expect(result).toEqual({ ok: false, failure: { kind: 'unexpected' } });
+    expect(isAuditListResponse({ entries: [], nextCursor: null })).toBe(true);
+    expect(isAuditListResponse({ entries: [], nextCursor: 3 })).toBe(false);
+    expect(isAuditListResponse({ entries: [{ event: 'nope' }], nextCursor: null })).toBe(false);
   });
 });

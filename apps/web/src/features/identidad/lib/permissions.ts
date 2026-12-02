@@ -3,6 +3,7 @@ import {
   IDENTITY_MANAGED_ROLES,
   canManageUser,
   type AssignableUserRole,
+  type BranchSummary,
   type SessionUser,
   type UserRole,
   type UserSummary,
@@ -89,4 +90,40 @@ export function assignableRoles(actorRole: UserRole): readonly AssignableUserRol
 /** Whether the actor may create any user at all. */
 export function canCreateUser(actorRole: UserRole): boolean {
   return assignableRoles(actorRole).length > 0;
+}
+
+/** Whether this role reaches the branches screen at all (S39; owner and admin). */
+export function canViewBranchList(role: UserRole): boolean {
+  return IDENTITY_ROLE_PERMISSIONS[role].viewBranchList;
+}
+
+/** Whether this role creates, edits, deactivates and reactivates branches (S39). */
+export function canManageBranches(role: UserRole): boolean {
+  return IDENTITY_ROLE_PERMISSIONS[role].manageBranches;
+}
+
+/** Whether this role reads the audit trail: only the owner (S41, S42). */
+export function canViewAudit(role: UserRole): boolean {
+  return IDENTITY_ROLE_PERMISSIONS[role].viewAudit;
+}
+
+/** The actions offered on one row of the branch list (S39). */
+export interface BranchActionPermissions {
+  /** Edit name, address and phone; the state changes through the two below. */
+  readonly edit: boolean;
+  readonly deactivate: boolean;
+  readonly reactivate: boolean;
+}
+
+/**
+ * What the screen offers on one branch: the main branch can be renamed and
+ * edited but never deactivated, so a business always keeps one active branch
+ * (S35), and a deactivated branch is reactivated instead of deactivated.
+ */
+export function branchActionPermissions(branch: BranchSummary): BranchActionPermissions {
+  return {
+    edit: true,
+    deactivate: branch.isActive && !branch.isMain,
+    reactivate: !branch.isActive,
+  };
 }

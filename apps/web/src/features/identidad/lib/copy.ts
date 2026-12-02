@@ -1,4 +1,4 @@
-import type { UserRole } from '@mipyme-os/contracts';
+import type { AuditEvent, UserRole } from '@mipyme-os/contracts';
 
 /**
  * Spanish copy of the identity screens that the contracts do not define.
@@ -78,3 +78,90 @@ export const USERS_EMPTY_MESSAGE = 'Todavía no hay otros usuarios en esta empre
 export const USER_ACTIVE_LABEL = 'Activo';
 
 export const USER_INACTIVE_LABEL = 'Inactivo';
+
+/** Branch screen of S39. */
+export const BRANCHES_LOADING_MESSAGE = 'Cargando sucursales…';
+
+export const BRANCHES_EMPTY_MESSAGE = 'Todavía no hay sucursales en esta empresa.';
+
+/** Active state of one branch row. */
+export const BRANCH_ACTIVE_LABEL = 'Activa';
+
+export const BRANCH_INACTIVE_LABEL = 'Inactiva';
+
+/**
+ * Marks the one branch of the business that can never be deactivated (S35),
+ * next to its state so the missing deactivate action explains itself.
+ */
+export const BRANCH_MAIN_LABEL = 'Principal';
+
+export const BRANCH_MAIN_NOTE = 'La sucursal principal no se puede desactivar.';
+
+export const BRANCH_NO_ADDRESS_LABEL = 'Sin dirección';
+
+export const BRANCH_NO_PHONE_LABEL = 'Sin teléfono';
+
+/**
+ * A branch change that got no readable answer (S32): the request may have
+ * arrived, so the screen never says it failed and tells the person how to check
+ * before sending it again. Branch names are unique, so a second create with the
+ * same name is refused by the contract message instead of duplicating anything.
+ */
+export const BRANCH_CHANGE_UNKNOWN_MESSAGE =
+  'No se pudo confirmar el cambio: puede que ya se haya guardado. Recarga la página y revisa la lista antes de intentarlo de nuevo.';
+
+/** Audit screen of S42. */
+export const AUDIT_LOADING_MESSAGE = 'Cargando auditoría…';
+
+export const AUDIT_EMPTY_MESSAGE = 'No hay registros de auditoría con estos filtros.';
+
+export const AUDIT_EMPTY_NO_FILTERS_MESSAGE = 'Todavía no hay registros de auditoría.';
+
+export const AUDIT_LOAD_MORE_LABEL = 'Cargar más';
+
+/**
+ * Why the default list has no throttled attempts: a burst writes thousands and
+ * would hide everything else (S41).
+ */
+export const AUDIT_HIDDEN_EVENTS_NOTE =
+  'La lista no muestra los intentos rechazados por el freno. Marca ese evento para verlos.';
+
+/** Labels of the row fields the audit screen shows (S42). */
+export const AUDIT_FIELD_LABELS = {
+  actor: 'Quién',
+  about: 'Sobre',
+  occurredAt: 'Cuándo',
+  address: 'Dirección',
+} as const;
+
+/** Filter form of S40. */
+export const AUDIT_FILTER_LABELS = {
+  from: 'Desde',
+  to: 'Hasta',
+  events: 'Eventos',
+  user: 'Usuario',
+  anyUser: 'Todos los usuarios',
+  apply: 'Aplicar filtros',
+  clear: 'Limpiar filtros',
+} as const;
+
+/** Every event of the trail, in Spanish; the values are the closed set of S40. */
+export const AUDIT_EVENT_LABELS: Readonly<Record<AuditEvent, string>> = {
+  setup: 'Empresa configurada',
+  login_succeeded: 'Ingreso correcto',
+  login_failed: 'Ingreso fallido',
+  logout: 'Cierre de sesión',
+  user_created: 'Usuario creado',
+  user_name_changed: 'Nombre completo cambiado',
+  user_role_changed: 'Rol cambiado',
+  user_deactivated: 'Usuario desactivado',
+  user_reactivated: 'Usuario reactivado',
+  user_password_reset: 'Contraseña restablecida',
+  own_password_changed: 'Contraseña propia cambiada',
+  password_change_failed: 'Cambio de contraseña fallido',
+  attempt_throttled: 'Intento rechazado por el freno',
+  branch_created: 'Sucursal creada',
+  branch_updated: 'Sucursal editada',
+  branch_deactivated: 'Sucursal desactivada',
+  branch_reactivated: 'Sucursal reactivada',
+};

@@ -105,7 +105,9 @@ function roleError(value: string, roles: readonly AssignableUserRole[]): string 
   if (value.trim() === '') {
     return IDENTITY_VALIDATION_MESSAGES.roleRequired;
   }
-  return isAssignableRole(value, roles) ? undefined : IDENTITY_VALIDATION_MESSAGES.roleNotAssignable;
+  return isAssignableRole(value, roles)
+    ? undefined
+    : IDENTITY_VALIDATION_MESSAGES.roleNotAssignable;
 }
 
 export function validateCreateUser(
@@ -143,10 +145,7 @@ export function validateEditUser(
   if (isBlank(values.fullName)) {
     errors.fullName = IDENTITY_VALIDATION_MESSAGES.fullNameRequired;
   }
-  const role =
-    values.role === currentRole
-      ? undefined
-      : roleError(values.role, roles);
+  const role = values.role === currentRole ? undefined : roleError(values.role, roles);
   if (role !== undefined) {
     errors.role = role;
   }
@@ -166,4 +165,33 @@ export function validateOwnPassword(values: OwnPasswordValues): FieldErrors<OwnP
 
 export function validateResetPassword(password: string): string | undefined {
   return isBlank(password) ? IDENTITY_VALIDATION_MESSAGES.passwordRequired : undefined;
+}
+
+/** The branch form of S39: the three editable fields, all sent as strings. */
+export interface BranchValues {
+  readonly name: string;
+  readonly address: string;
+  readonly phone: string;
+}
+
+/**
+ * Only what the panel can decide on its own: a branch needs a name (S35). The
+ * length and shape rules belong to the API, whose message lands next to the
+ * same input.
+ */
+export function validateBranch(values: BranchValues): FieldErrors<BranchValues> {
+  const errors: FieldErrors<BranchValues> = {};
+  if (isBlank(values.name)) {
+    errors.name = IDENTITY_VALIDATION_MESSAGES.branchNameRequired;
+  }
+  return errors;
+}
+
+/**
+ * An optional branch field: the contract stores a blank address or phone as
+ * `null`, never as an empty string (S35).
+ */
+export function optionalText(value: string): string | null {
+  const trimmed = value.trim();
+  return trimmed === '' ? null : trimmed;
 }

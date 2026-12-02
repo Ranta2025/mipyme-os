@@ -5,7 +5,7 @@ export interface FormFieldProps {
   readonly id: string;
   readonly label: string;
   readonly value: string;
-  readonly type?: 'text' | 'password';
+  readonly type?: 'text' | 'password' | 'date';
   /** Browser autofill hint, for example `username` or `new-password`. */
   readonly autoComplete?: string;
   /** Error of this field, rendered right below it and linked by `aria-describedby`. */

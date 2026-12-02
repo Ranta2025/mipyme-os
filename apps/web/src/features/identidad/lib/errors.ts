@@ -138,13 +138,20 @@ export function managementErrorMessage(failure: ApiFailure): string {
 }
 
 /**
- * `true` when a password change got no readable answer (S32): the connection
- * was lost, the request timed out, or the body could not be read. The API may
- * already have applied the change, so the screen must not call it a failure and
- * invite a retry that would consume the new password again.
+ * `true` when a change got no readable answer (S32): the connection was lost,
+ * the request timed out, or the body could not be read. The API may already
+ * have applied it, so the screen must not call it a failure.
+ */
+export function isUnknownChangeOutcome(failure: ApiFailure): boolean {
+  return failure.kind === 'unreachable' || failure.kind === 'unexpected';
+}
+
+/**
+ * The same case for a password change: a retry would consume the new password
+ * again, so the screen says the change may already be applied and how to check.
  */
 export function isUnknownPasswordChangeOutcome(failure: ApiFailure): boolean {
-  return failure.kind === 'unreachable' || failure.kind === 'unexpected';
+  return isUnknownChangeOutcome(failure);
 }
 
 /**
@@ -168,7 +175,30 @@ export function managementFieldErrors(failure: ApiFailure): ServerFieldErrors {
   const split = splitServerFieldErrors(failure);
   if (failure.kind === 'http' && failure.code === IDENTITY_ERROR_CODES.usernameTaken) {
     return {
-      fields: { ...split.fields, username: split.fields.username ?? IDENTITY_ERROR_MESSAGES.usernameTaken },
+      fields: {
+        ...split.fields,
+        username: split.fields.username ?? IDENTITY_ERROR_MESSAGES.usernameTaken,
+      },
+      others: split.others,
+    };
+  }
+  return split;
+}
+
+/**
+ * Field errors of a branch call (S35). A duplicate branch name is a 409 and
+ * belongs next to the name input, exactly like a taken username; the rest of
+ * the messages arrive named by the server or by
+ * `IDENTITY_VALIDATION_FIELD_BY_MESSAGE`.
+ */
+export function branchFieldErrors(failure: ApiFailure): ServerFieldErrors {
+  const split = splitServerFieldErrors(failure);
+  if (failure.kind === 'http' && failure.code === IDENTITY_ERROR_CODES.branchNameTaken) {
+    return {
+      fields: {
+        ...split.fields,
+        name: split.fields.name ?? IDENTITY_ERROR_MESSAGES.branchNameTaken,
+      },
       others: split.others,
     };
   }
