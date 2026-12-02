@@ -35,6 +35,7 @@ const ALL_TABLE_PRIVILEGES = [
 /** What the application is allowed to do, table by table (S24). */
 const EXPECTED_PRIVILEGES: Readonly<Record<string, readonly string[]>> = {
   business: ['SELECT', 'INSERT'],
+  branch: ['SELECT', 'INSERT', 'UPDATE'],
   identity_user: ['SELECT', 'INSERT', 'UPDATE'],
   identity_session: ['SELECT', 'INSERT', 'UPDATE'],
   identity_audit_log: ['SELECT', 'INSERT'],

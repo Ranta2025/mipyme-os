@@ -21,6 +21,7 @@ export class PostgresAuditRepository implements AuditRepository {
       event: entry.event,
       actorUserId: entry.actorUserId,
       targetUserId: entry.targetUserId ?? null,
+      targetBranchId: entry.targetBranchId ?? null,
       oldRole: entry.oldRole ?? null,
       newRole: entry.newRole ?? null,
       username: entry.username,

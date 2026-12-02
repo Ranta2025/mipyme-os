@@ -48,6 +48,21 @@ export type AuditEvent =
   | 'branch_deactivated'
   | 'branch_reactivated';
 
+/**
+ * The events whose `username` and `address` columns name an **attempt** (S3, S22):
+ * the login or own-password input that produced the row, which is how a failed
+ * sign-in against a username that does not exist is read (S40). Every other
+ * event names its users in `actorUserId`/`targetUserId`, so the audit screen
+ * shows `attemptedUsername` only for these and leaves it `null` elsewhere.
+ */
+export const AUDIT_ATTEMPT_EVENTS: readonly AuditEvent[] = [
+  'login_succeeded',
+  'login_failed',
+  'own_password_changed',
+  'password_change_failed',
+  'attempt_throttled',
+];
+
 export interface AuditEntry {
   readonly businessId: string | null;
   readonly event: AuditEvent;

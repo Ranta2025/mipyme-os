@@ -5,6 +5,14 @@ import { APP_CONFIG, type AppConfig } from '../../platform/config/app.config';
 import { PostgresUnitOfWork } from '../../platform/database/postgres-unit-of-work';
 import { AuditRepository, AUDIT_REPOSITORY } from './application/ports/audit.repository';
 import {
+  AUDIT_QUERY_REPOSITORY,
+  type AuditQueryRepository,
+} from './application/ports/audit-query.repository';
+import {
+  BRANCH_REPOSITORY,
+  type BranchRepository,
+} from './application/ports/branch.repository';
+import {
   BUSINESS_REPOSITORY,
   type BusinessRepository,
 } from './application/ports/business.repository';
@@ -22,6 +30,8 @@ import {
   type UserManagementRepository,
 } from './application/ports/user-management.repository';
 import { USER_REPOSITORY, type UserRepository } from './application/ports/user.repository';
+import { AUDIT_SERVICE, AuditService } from './application/audit.service';
+import { BRANCH_SERVICE, BranchService } from './application/branch.service';
 import { LOGIN_SERVICE, LoginService } from './application/login.service';
 import { LOGOUT_SERVICE, LogoutService } from './application/logout.service';
 import { OWN_PASSWORD_SERVICE, OwnPasswordService } from './application/own-password.service';
@@ -42,12 +52,16 @@ import { BoundedPasswordHasher } from './infrastructure/bounded-password-hasher'
 import { CryptoSessionTokenProvider } from './infrastructure/crypto-session-token';
 import { InMemoryLoginAdmission } from './infrastructure/in-memory-login-admission';
 import { NodeArgon2PasswordHasher } from './infrastructure/node-argon2-password-hasher';
+import { PostgresAuditQueryRepository } from './infrastructure/postgres-audit-query.repository';
 import { PostgresAuditRepository } from './infrastructure/postgres-audit.repository';
+import { PostgresBranchRepository } from './infrastructure/postgres-branch.repository';
 import { PostgresBusinessRepository } from './infrastructure/postgres-business.repository';
 import { PostgresLoginThrottleRepository } from './infrastructure/postgres-login-throttle.repository';
 import { PostgresSessionRepository } from './infrastructure/postgres-session.repository';
 import { PostgresUserRepository } from './infrastructure/postgres-user.repository';
 import { SystemClock } from './infrastructure/system-clock';
+import { AuditController } from './interface/audit.controller';
+import { BranchesController } from './interface/branches.controller';
 import { CLIENT_ADDRESS_POLICY, clientAddressPolicyFrom } from './interface/client-address';
 import { SessionController } from './interface/session.controller';
 import { SessionGuard } from './interface/session.guard';
@@ -81,7 +95,7 @@ import { SetupController } from './interface/setup.controller';
  * middleware runs before the guard can answer 401 without a handler header (S25).
  */
 @Module({
-  controllers: [SetupController, SessionController, UsersController],
+  controllers: [SetupController, SessionController, UsersController, BranchesController, AuditController],
   providers: [
     {
       provide: SESSION_COOKIE_SETTINGS,
@@ -134,6 +148,18 @@ import { SetupController } from './interface/setup.controller';
       inject: [PostgresUnitOfWork],
     },
     {
+      provide: AUDIT_QUERY_REPOSITORY,
+      useFactory: (unitOfWork: PostgresUnitOfWork): AuditQueryRepository =>
+        new PostgresAuditQueryRepository(unitOfWork),
+      inject: [PostgresUnitOfWork],
+    },
+    {
+      provide: BRANCH_REPOSITORY,
+      useFactory: (unitOfWork: PostgresUnitOfWork): BranchRepository =>
+        new PostgresBranchRepository(unitOfWork),
+      inject: [PostgresUnitOfWork],
+    },
+    {
       provide: LOGIN_THROTTLE_REPOSITORY,
       useFactory: (unitOfWork: PostgresUnitOfWork): LoginThrottleRepository =>
         new PostgresLoginThrottleRepository(unitOfWork),
@@ -149,6 +175,7 @@ import { SetupController } from './interface/setup.controller';
       useFactory: (
         unitOfWork: PostgresUnitOfWork,
         businesses: BusinessRepository,
+        branches: BranchRepository,
         users: UserRepository,
         sessions: SessionRepository,
         audit: AuditRepository,
@@ -160,6 +187,7 @@ import { SetupController } from './interface/setup.controller';
         new SetupService({
           unitOfWork,
           businesses,
+          branches,
           users,
           sessions,
           audit,
@@ -171,6 +199,7 @@ import { SetupController } from './interface/setup.controller';
       inject: [
         PostgresUnitOfWork,
         BUSINESS_REPOSITORY,
+        BRANCH_REPOSITORY,
         USER_REPOSITORY,
         SESSION_REPOSITORY,
         AUDIT_REPOSITORY,
@@ -337,6 +366,33 @@ import { SetupController } from './interface/setup.controller';
         APP_CONFIG,
       ],
     },
+    {
+      provide: BRANCH_SERVICE,
+      useFactory: (
+        unitOfWork: PostgresUnitOfWork,
+        branches: BranchRepository,
+        users: UserManagementRepository,
+        audit: AuditRepository,
+        clock: Clock,
+      ): BranchService =>
+        new BranchService({ unitOfWork, branches, users, audit, clock }),
+      inject: [
+        PostgresUnitOfWork,
+        BRANCH_REPOSITORY,
+        USER_MANAGEMENT_REPOSITORY,
+        AUDIT_REPOSITORY,
+        CLOCK,
+      ],
+    },
+    {
+      provide: AUDIT_SERVICE,
+      useFactory: (
+        unitOfWork: PostgresUnitOfWork,
+        users: UserManagementRepository,
+        audit: AuditQueryRepository,
+      ): AuditService => new AuditService({ unitOfWork, users, audit }),
+      inject: [PostgresUnitOfWork, USER_MANAGEMENT_REPOSITORY, AUDIT_QUERY_REPOSITORY],
+    },
     { provide: APP_GUARD, useClass: SessionGuard },
   ],
 })
@@ -344,6 +400,6 @@ export class IdentityModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {
     // The path is relative to the global prefix, so this covers the versioned
     // route the panel calls (S25).
-    consumer.apply(SessionReadNoStoreMiddleware).forRoutes('auth/session');
+    consumer.apply(SessionReadNoStoreMiddleware).forRoutes('auth/session', 'audit');
   }
 }
