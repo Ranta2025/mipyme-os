@@ -40,6 +40,7 @@ describe('permission matrix (S11)', () => {
         viewBranchList: true,
         manageBranches: true,
         viewAudit: true,
+        viewBackups: true,
       },
       admin: {
         viewUserList: true,
@@ -50,6 +51,7 @@ describe('permission matrix (S11)', () => {
         viewBranchList: true,
         manageBranches: true,
         viewAudit: false,
+        viewBackups: true,
       },
       cashier: {
         viewUserList: false,
@@ -60,6 +62,7 @@ describe('permission matrix (S11)', () => {
         viewBranchList: false,
         manageBranches: false,
         viewAudit: false,
+        viewBackups: false,
       },
       warehouse: {
         viewUserList: false,
@@ -70,6 +73,7 @@ describe('permission matrix (S11)', () => {
         viewBranchList: false,
         manageBranches: false,
         viewAudit: false,
+        viewBackups: false,
       },
     });
   });
@@ -85,6 +89,17 @@ describe('permission matrix (S11)', () => {
     expect(IDENTITY_ROLE_PERMISSIONS.admin.viewAudit).toBe(false);
     expect(IDENTITY_ROLE_PERMISSIONS.cashier.viewAudit).toBe(false);
     expect(IDENTITY_ROLE_PERMISSIONS.warehouse.viewAudit).toBe(false);
+  });
+
+  it('reserves the backup status for owner and admin (S51)', () => {
+    for (const role of ROLES) {
+      const expected = role === 'owner' || role === 'admin';
+      expect(IDENTITY_ROLE_PERMISSIONS[role].viewBackups, role).toBe(expected);
+    }
+    // The status holds nothing sensitive, so the admin may act on it; nobody
+    // else does (S51).
+    expect(IDENTITY_ROLE_PERMISSIONS.cashier.viewBackups).toBe(false);
+    expect(IDENTITY_ROLE_PERMISSIONS.warehouse.viewBackups).toBe(false);
   });
 
   it('never assigns the owner role (S11: it is created only by setup)', () => {

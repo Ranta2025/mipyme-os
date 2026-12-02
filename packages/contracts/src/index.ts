@@ -72,5 +72,6 @@ export interface ApiErrorEnvelope {
 
 // Focused endpoint contracts, re-exported from the package root.
 export * from './audit.js';
+export * from './backups.js';
 export * from './error-codes.js';
 export * from './identity.js';

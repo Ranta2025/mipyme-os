@@ -117,6 +117,11 @@ export interface RolePermissions {
   readonly manageBranches: boolean;
   /** The audit trail of S40: only the owner, because it names every address (S41). */
   readonly viewAudit: boolean;
+  /**
+   * The backup status of S51: `owner` and `admin`, and nobody else. The status
+   * holds nothing sensitive; the admin may need it to act on a failed backup.
+   */
+  readonly viewBackups: boolean;
 }
 
 /**
@@ -135,6 +140,7 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     viewBranchList: true,
     manageBranches: true,
     viewAudit: true,
+    viewBackups: true,
   },
   admin: {
     viewUserList: true,
@@ -145,6 +151,7 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     viewBranchList: true,
     manageBranches: true,
     viewAudit: false,
+    viewBackups: true,
   },
   cashier: {
     viewUserList: false,
@@ -155,6 +162,7 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     viewBranchList: false,
     manageBranches: false,
     viewAudit: false,
+    viewBackups: false,
   },
   warehouse: {
     viewUserList: false,
@@ -165,6 +173,7 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     viewBranchList: false,
     manageBranches: false,
     viewAudit: false,
+    viewBackups: false,
   },
 };
 
