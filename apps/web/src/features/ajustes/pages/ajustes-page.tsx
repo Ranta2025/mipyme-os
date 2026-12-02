@@ -3,9 +3,15 @@ import { Link, useSearchParams } from 'react-router';
 import { MODULES } from '../../../shared/lib/modules';
 import { useSession } from '../../../shared/session/session-provider';
 import { Button } from '../../../shared/ui/button';
-import { canViewAudit, canViewBranchList, canViewUserList } from '../../identidad/lib/permissions';
+import {
+  canViewAudit,
+  canViewBackups,
+  canViewBranchList,
+  canViewUserList,
+} from '../../identidad/lib/permissions';
 import { AuditoriaPage } from '../../identidad/pages/auditoria-page';
 import { CambiarContrasenaPage } from '../../identidad/pages/cambiar-contrasena-page';
+import { RespaldosPage } from '../../identidad/pages/respaldos-page';
 import { SucursalesPage } from '../../identidad/pages/sucursales-page';
 import { UsuariosPage } from '../../identidad/pages/usuarios-page';
 
@@ -16,6 +22,7 @@ import { UsuariosPage } from '../../identidad/pages/usuarios-page';
  * - `?vista=usuarios` (S17): the user list and the actions S11 allows.
  * - `?vista=sucursales` (S39): the branches and the actions of S35.
  * - `?vista=auditoria` (S42): the audit trail, only for the owner.
+ * - `?vista=respaldos` (S52): the backup status, for the owner and the admin.
  * - `?vista=contrasena` (S17): the own password of every role.
  *
  * A role that cannot see one of them still reaches the URL and gets the
@@ -28,6 +35,7 @@ export function AjustesPage(): JSX.Element {
   const showsUsers = session !== null && canViewUserList(session.user.role);
   const showsBranches = session !== null && canViewBranchList(session.user.role);
   const showsAudit = session !== null && canViewAudit(session.user.role);
+  const showsBackups = session !== null && canViewBackups(session.user.role);
   const view = params.get('vista');
 
   if (view === 'usuarios') {
@@ -38,6 +46,9 @@ export function AjustesPage(): JSX.Element {
   }
   if (view === 'auditoria') {
     return <AuditoriaPage />;
+  }
+  if (view === 'respaldos') {
+    return <RespaldosPage />;
   }
   if (view === 'contrasena') {
     return <CambiarContrasenaPage />;
@@ -92,6 +103,19 @@ export function AjustesPage(): JSX.Element {
             </Button>
           </li>
         ) : null}
+        {showsBackups ? (
+          <li className="flex flex-wrap items-center justify-between gap-3 rounded-panel border border-border bg-card p-4">
+            <div>
+              <p className="text-sm font-semibold">Respaldos</p>
+              <p className="text-xs text-muted-foreground">
+                Si las copias de tus datos están al día y qué revisar si algo falla.
+              </p>
+            </div>
+            <Button asChild variant="outline">
+              <Link to="/ajustes?vista=respaldos">Abrir respaldos</Link>
+            </Button>
+          </li>
+        ) : null}
         <li className="flex flex-wrap items-center justify-between gap-3 rounded-panel border border-border bg-card p-4">
           <div>
             <p className="text-sm font-semibold">Cambiar contraseña</p>
@@ -108,7 +132,7 @@ export function AjustesPage(): JSX.Element {
           Próximamente
         </p>
         <p className="mt-3 text-sm text-muted-foreground">
-          Faltan los ajustes de la empresa y los respaldos, que llegan en las próximas fases.
+          Faltan los ajustes de la empresa, que llegan en las próximas fases.
         </p>
       </div>
     </section>

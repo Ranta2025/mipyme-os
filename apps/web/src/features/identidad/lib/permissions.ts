@@ -107,6 +107,11 @@ export function canViewAudit(role: UserRole): boolean {
   return IDENTITY_ROLE_PERMISSIONS[role].viewAudit;
 }
 
+/** Whether this role reads the backup status (S51, S52: owner and admin). */
+export function canViewBackups(role: UserRole): boolean {
+  return IDENTITY_ROLE_PERMISSIONS[role].viewBackups;
+}
+
 /** The actions offered on one row of the branch list (S39). */
 export interface BranchActionPermissions {
   /** Edit name, address and phone; the state changes through the two below. */

@@ -36,8 +36,8 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('Ajustes offers the branches and audit screens (S39, S42)', () => {
-  it('offers both entries to the owner', () => {
+describe('Ajustes offers the branches, audit and backups screens (S39, S42, S52)', () => {
+  it('offers the three entries to the owner', () => {
     open('/ajustes', 'owner');
 
     expect(screen.getByRole('link', { name: 'Abrir sucursales' }).getAttribute('href')).toBe(
@@ -46,20 +46,25 @@ describe('Ajustes offers the branches and audit screens (S39, S42)', () => {
     expect(screen.getByRole('link', { name: 'Abrir auditoría' }).getAttribute('href')).toBe(
       '/ajustes?vista=auditoria',
     );
+    expect(screen.getByRole('link', { name: 'Abrir respaldos' }).getAttribute('href')).toBe(
+      '/ajustes?vista=respaldos',
+    );
   });
 
-  it('offers the branches entry to the admin, but never the audit one', () => {
+  it('offers the branches and backups entries to the admin, but never the audit one', () => {
     open('/ajustes', 'admin');
 
     expect(screen.getByRole('link', { name: 'Abrir sucursales' })).toBeTruthy();
+    expect(screen.getByRole('link', { name: 'Abrir respaldos' })).toBeTruthy();
     expect(screen.queryByRole('link', { name: 'Abrir auditoría' })).toBeNull();
   });
 
-  it.each(['cashier', 'warehouse'] as const)('offers neither entry to a %s', (role) => {
+  it.each(['cashier', 'warehouse'] as const)('offers none of the entries to a %s', (role) => {
     open('/ajustes', role);
 
     expect(screen.queryByRole('link', { name: 'Abrir sucursales' })).toBeNull();
     expect(screen.queryByRole('link', { name: 'Abrir auditoría' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Abrir respaldos' })).toBeNull();
   });
 });
 

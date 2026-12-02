@@ -1,4 +1,7 @@
 import {
+  BACKUP_FAILURE_CODES,
+  BACKUP_STATES,
+  BACKUP_STATUS_API_PATH,
   IDENTITY_AUDIT_EVENTS,
   IDENTITY_PATHS,
   identityBranchPath,
@@ -10,6 +13,9 @@ import {
   type AuditListResponse,
   type AuditLogEntry,
   type AuditUserRef,
+  type BackupFailureCode,
+  type BackupState,
+  type BackupStatusResponse,
   type BranchListResponse,
   type BranchResponse,
   type BranchSummary,
@@ -105,6 +111,16 @@ export interface BranchClient {
 export interface AuditClient {
   /** One page, newest first; `cursor` comes back unchanged from `nextCursor`. */
   readonly listAudit: (query?: AuditListQuery) => Promise<ApiResult<AuditListResponse>>;
+}
+
+/**
+ * Transport of `GET /api/v1/backups/status` (S51), shown by the screen of S52.
+ *
+ * One read of the status file: there is no trigger, no dump and no restore on
+ * this client. The panel only renders the state the API answered.
+ */
+export interface BackupClient {
+  readonly getBackupStatus: () => Promise<ApiResult<BackupStatusResponse>>;
 }
 
 const DEFAULT_TIMEOUT_MS = 5_000;
@@ -260,6 +276,39 @@ export function isAuditListResponse(value: unknown): value is AuditListResponse 
     Array.isArray(value['entries']) &&
     value['entries'].every(isAuditLogEntry) &&
     (value['nextCursor'] === null || typeof value['nextCursor'] === 'string')
+  );
+}
+
+const BACKUP_STATE_SET: ReadonlySet<string> = new Set(BACKUP_STATES);
+const BACKUP_FAILURE_CODE_SET: ReadonlySet<string> = new Set(BACKUP_FAILURE_CODES);
+
+function isBackupState(value: unknown): value is BackupState {
+  return typeof value === 'string' && BACKUP_STATE_SET.has(value);
+}
+
+function isBackupFailureCode(value: unknown): value is BackupFailureCode {
+  return typeof value === 'string' && BACKUP_FAILURE_CODE_SET.has(value);
+}
+
+/**
+ * Guards the body of S51: one state of the closed set, instants or `null`, a
+ * non-negative size or `null`, and a failure code of the fixed set or `null`.
+ * A body outside the contract never becomes a state the screen would describe.
+ */
+export function isBackupStatusResponse(value: unknown): value is BackupStatusResponse {
+  if (!isRecord(value) || !isBackupState(value['state'])) {
+    return false;
+  }
+  const lastAttemptAt = value['lastAttemptAt'];
+  const lastSuccessAt = value['lastSuccessAt'];
+  const sizeBytes = value['sizeBytes'];
+  const failureCode = value['failureCode'];
+  return (
+    (lastAttemptAt === null || typeof lastAttemptAt === 'string') &&
+    (lastSuccessAt === null || typeof lastSuccessAt === 'string') &&
+    (sizeBytes === null ||
+      (typeof sizeBytes === 'number' && Number.isFinite(sizeBytes) && sizeBytes >= 0)) &&
+    (failureCode === null || isBackupFailureCode(failureCode))
   );
 }
 
@@ -529,6 +578,18 @@ export function createAuditClient(options: IdentityClientOptions = {}): AuditCli
         { method: 'GET' },
         options,
         isAuditListResponse,
+      ),
+  };
+}
+
+export function createBackupClient(options: IdentityClientOptions = {}): BackupClient {
+  return {
+    getBackupStatus: () =>
+      requestJson<BackupStatusResponse>(
+        BACKUP_STATUS_API_PATH,
+        { method: 'GET' },
+        options,
+        isBackupStatusResponse,
       ),
   };
 }

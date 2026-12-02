@@ -5,6 +5,7 @@ import {
   branchActionPermissions,
   canManageBranches,
   canViewAudit,
+  canViewBackups,
   canViewBranchList,
   canViewUserList,
   userActionPermissions,
@@ -129,6 +130,13 @@ describe('S39 and S42 permissions on the web', () => {
     expect(canViewAudit('admin')).toBe(false);
     expect(canViewAudit('cashier')).toBe(false);
     expect(canViewAudit('warehouse')).toBe(false);
+  });
+
+  it('lets only the owner and the admin read the backup status (S51, S52)', () => {
+    expect(canViewBackups('owner')).toBe(true);
+    expect(canViewBackups('admin')).toBe(true);
+    expect(canViewBackups('cashier')).toBe(false);
+    expect(canViewBackups('warehouse')).toBe(false);
   });
 
   it('never offers to deactivate the main branch', () => {

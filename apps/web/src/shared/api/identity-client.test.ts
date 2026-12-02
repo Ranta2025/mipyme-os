@@ -1,4 +1,5 @@
 import {
+  BACKUP_STATUS_API_PATH,
   IDENTITY_ERROR_CODES,
   IDENTITY_ERROR_MESSAGES,
   IDENTITY_PATHS,
@@ -6,6 +7,7 @@ import {
   identityBranchPath,
   identityUserPath,
   type ApiErrorEnvelope,
+  type BackupStatusResponse,
   type BranchSummary,
   type FieldError,
 } from '@mipyme-os/contracts';
@@ -14,11 +16,13 @@ import { TEST_SESSION } from '../../test/identity-fixtures';
 import {
   auditListPath,
   createAuditClient,
+  createBackupClient,
   createBranchClient,
   createIdentityClient,
   createUserManagementClient,
   identityUrl,
   isAuditListResponse,
+  isBackupStatusResponse,
   isBranchListResponse,
   isBranchResponse,
   isSessionResponse,
@@ -476,6 +480,57 @@ describe('branches client (S37, S39)', () => {
     expect(isBranchListResponse({ branches: [{ id: 'branch-1' }] })).toBe(false);
     expect(isBranchResponse({ branch: BRANCH })).toBe(true);
     expect(isBranchResponse({ branch: null })).toBe(false);
+  });
+});
+
+describe('backups client (S51, S52)', () => {
+  const STATUS: BackupStatusResponse = {
+    state: 'ok',
+    lastAttemptAt: '2026-12-03T03:00:00.000Z',
+    lastSuccessAt: '2026-12-03T03:00:00.000Z',
+    sizeBytes: 1_048_576,
+    failureCode: null,
+  };
+
+  it('reads the status from the contract path without a body', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(() => Promise.resolve(jsonResponse(STATUS)));
+
+    const result = await createBackupClient({ fetchImpl }).getBackupStatus();
+
+    expect(fetchImpl).toHaveBeenCalledWith(
+      BACKUP_STATUS_API_PATH,
+      expect.objectContaining({ method: 'GET', credentials: 'same-origin' }),
+    );
+    expect(result).toEqual({ ok: true, data: STATUS });
+  });
+
+  it('reports a 2xx answer that is not JSON as unexpected, never unreachable (S26)', async () => {
+    const fetchImpl = vi.fn<typeof fetch>(() =>
+      Promise.resolve(
+        new Response('el respaldo esta bien', {
+          status: 200,
+          headers: { 'content-type': 'text/plain' },
+        }),
+      ),
+    );
+
+    const result = await createBackupClient({ fetchImpl }).getBackupStatus();
+
+    expect(result).toEqual({ ok: false, failure: { kind: 'unexpected' } });
+  });
+
+  it('never turns a foreign status body into a state', async () => {
+    const foreign = vi.fn<typeof fetch>(() =>
+      Promise.resolve(jsonResponse({ state: 'pending', sizeBytes: 'big' })),
+    );
+
+    const result = await createBackupClient({ fetchImpl: foreign }).getBackupStatus();
+
+    expect(result).toEqual({ ok: false, failure: { kind: 'unexpected' } });
+    expect(isBackupStatusResponse(STATUS)).toBe(true);
+    expect(isBackupStatusResponse({ ...STATUS, state: 'pending' })).toBe(false);
+    expect(isBackupStatusResponse({ ...STATUS, sizeBytes: 'big' })).toBe(false);
+    expect(isBackupStatusResponse({ ...STATUS, failureCode: 'driver_error' })).toBe(false);
   });
 });
 

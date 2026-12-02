@@ -1,4 +1,4 @@
-import type { AuditEvent, UserRole } from '@mipyme-os/contracts';
+import type { AuditEvent, BackupFailureCode, BackupState, UserRole } from '@mipyme-os/contracts';
 
 /**
  * Spanish copy of the identity screens that the contracts do not define.
@@ -164,4 +164,91 @@ export const AUDIT_EVENT_LABELS: Readonly<Record<AuditEvent, string>> = {
   branch_updated: 'Sucursal editada',
   branch_deactivated: 'Sucursal desactivada',
   branch_reactivated: 'Sucursal reactivada',
+};
+
+/** Backups screen of S52. */
+export const BACKUPS_LOADING_MESSAGE = 'Cargando el estado de los respaldos…';
+
+export const BACKUPS_LAST_SUCCESS_LABEL = 'Último respaldo correcto';
+
+export const BACKUPS_LAST_ATTEMPT_LABEL = 'Último intento';
+
+export const BACKUPS_SIZE_LABEL = 'Tamaño';
+
+/** Shown instead of a date before the first successful backup (S51: `never`). */
+export const BACKUPS_NEVER_LAST_SUCCESS = 'Todavía no hay ninguna copia guardada.';
+
+/**
+ * Shown when the status could not be read at all (S51: `unknown`). It never says
+ * there is no copy, because the panel simply does not know.
+ */
+export const BACKUPS_UNKNOWN_LAST_SUCCESS = 'No se pudo leer si hay una copia guardada.';
+
+export const BACKUPS_WHAT_TO_CHECK_LABEL = 'Qué revisar';
+
+/**
+ * Restoring is a deliberate offline procedure (S49), not a button: the screen
+ * only points at it, so nobody expects the panel to overwrite the data.
+ */
+export const BACKUPS_RESTORE_TITLE = 'Para recuperar los datos';
+
+export const BACKUPS_RESTORE_NOTE =
+  'Restaurar un respaldo se hace a mano, con el procedimiento que está en el README del proyecto; el panel no restaura nada. Pide ayuda si no estás seguro.';
+
+/** Short label of each state of the contract, next to the title. */
+export const BACKUP_STATE_LABELS: Readonly<Record<BackupState, string>> = {
+  never: 'Sin respaldos',
+  ok: 'Al día',
+  stale: 'Atrasado',
+  failed: 'Falló el último intento',
+  unknown: 'Sin información',
+};
+
+/** What the screen says first about each state, in plain Spanish. */
+export const BACKUP_STATE_TITLES: Readonly<Record<BackupState, string>> = {
+  never: 'Todavía no hay ningún respaldo',
+  ok: 'Tus datos están respaldados',
+  stale: 'El respaldo está atrasado',
+  failed: 'El último respaldo falló',
+  unknown: 'No se pudo leer el estado de los respaldos',
+};
+
+/** What the state means for the data, without jargon. */
+export const BACKUP_STATE_BODIES: Readonly<Record<BackupState, string>> = {
+  never:
+    'El servicio de respaldos todavía no ha guardado una copia de los datos. Mientras no haya una, no se puede recuperar la información si algo se pierde.',
+  ok: 'La copia más reciente de los datos se guardó correctamente y se puede restaurar.',
+  stale:
+    'Hace más tiempo del previsto que no se guarda un respaldo. La última copia que existe todavía se puede usar, pero conviene revisar por qué no se están haciendo nuevas.',
+  failed:
+    'El último intento de respaldo no terminó bien. La última copia correcta sigue guardada y se puede usar.',
+  unknown:
+    'El panel no pudo leer el estado de los respaldos, así que no sabe si hay una copia reciente. No significa que los datos se hayan perdido.',
+};
+
+/**
+ * What the owner can look at for every state that needs action (S52): the
+ * folder, the disk and the service that takes the backups, in the words of a
+ * person and not of an operator.
+ */
+export const BACKUP_WHAT_TO_CHECK: Readonly<Record<Exclude<BackupState, 'ok'>, string>> = {
+  never:
+    'Revisa que la carpeta de respaldos exista y acepte archivos, que el disco tenga espacio y que el servicio de respaldos esté encendido.',
+  stale:
+    'Revisa que el servicio de respaldos siga encendido, que la carpeta de respaldos exista y acepte archivos y que el disco no esté lleno.',
+  failed:
+    'Revisa que la carpeta de respaldos exista, que el disco no esté lleno y que el servicio de respaldos esté encendido.',
+  unknown:
+    'Revisa que el servicio de respaldos esté encendido y que la carpeta de respaldos exista. Si la carpeta está en otro disco, revisa que ese disco esté conectado.',
+};
+
+/** Why the last attempt failed, one plain sentence per code of S48. */
+export const BACKUP_FAILURE_REASONS: Readonly<Record<BackupFailureCode, string>> = {
+  dir_not_writable: 'La carpeta donde se guardan los respaldos no se pudo escribir.',
+  database_unreachable: 'No se pudo leer la base de datos porque no estaba disponible.',
+  dump_failed: 'No se pudo preparar la copia de los datos.',
+  verify_failed:
+    'La copia se hizo, pero no se pudo comprobar que se pueda restaurar, así que no se guardó.',
+  disk_full: 'El disco donde se guardan los respaldos está lleno.',
+  unexpected: 'Ocurrió un problema inesperado mientras se hacía el respaldo.',
 };
