@@ -345,6 +345,14 @@ neutra; cuando llegue la pantalla real, reemplaza ese archivo sin mover la ruta.
   configuración inicial dicen «No se pudo conectar con el servidor…» y, si el fallo
   ocurre al comprobar la sesión, la pantalla entera lo explica y ofrece «Reintentar».
   Nunca se culpa a las credenciales por un servidor apagado.
+- **Sucursales y auditoría:** Ajustes suma dos entradas que dependen del rol.
+  «Sucursales» (propietario y administrador) lista nombre, dirección, teléfono, estado y
+  la marca de principal, y permite crear, editar, desactivar y reactivar, con los errores
+  de campo junto al campo. «Auditoría» (solo el propietario) muestra lo ocurrido del más
+  reciente al más antiguo, con filtros por fecha, tipo de evento y persona, «Cargar más»
+  y una tarjeta por fila en el teléfono. Un rol sin la capacidad no ve la entrada y, si
+  abre la URL a mano, ve la pantalla de «sin permiso»; la comprobación que vale es la del
+  servidor.
 
 ## API: salud, errores y registros
 
@@ -490,6 +498,12 @@ primer ingreso. Nadie cambia su propio rol ni se desactiva, las cuentas no se bo
 nombre de usuario no se edita. Las capacidades, la regla del propietario único y los
 endpoints cerrados por defecto están en
 [decisiones/0007-permisos.md](docs/decisiones/0007-permisos.md).
+
+Las sucursales y la auditoría sumaron tres capacidades a esa misma tabla
+(`packages/contracts/src/identity.ts`): `viewBranchList` y `manageBranches` son del
+propietario y del administrador, y `viewAudit` es solo del propietario, porque la
+auditoría nombra la dirección de los intentos de todo el equipo y de él mismo
+([decisiones/0011-sucursales-auditoria.md](docs/decisiones/0011-sucursales-auditoria.md)).
 
 ## Persistencia: puerto `UnitOfWork` y Drizzle
 
@@ -677,5 +691,12 @@ argon2 y el hash tiene un tope por proceso ([0009](docs/decisiones/0009-ingreso-
 la API entra con un rol de base limitado que reconcilia `migrate`
 ([0008](docs/decisiones/0008-base-datos-dos-roles.md)) y ni una base caída ni un `api`
 reemplazado dejan el panel sin servicio ([0010](docs/decisiones/0010-nginx-upstream-recreado.md)).
-Las sucursales con la auditoría en pantalla y los respaldos siguen en
+Bloque 3: sucursales y auditoría en pantalla. La empresa tiene sucursales con nombre
+único (ignorando mayúsculas), dirección y teléfono opcionales, una principal que nunca se
+desactiva y ninguna que se borre; el arranque crea «Principal» en la misma transacción
+que la empresa y el propietario, y la migración `0005` repone esa sucursal en las
+instalaciones que ya tienen datos. La auditoría, que ya era append-only, se lee desde el
+panel del más reciente al más antiguo con paginación por cursor, filtros y sin los
+eventos de freno salvo que se pidan, y solo el propietario puede leerla
+([0011](docs/decisiones/0011-sucursales-auditoria.md)). Los respaldos siguen en
 [odd/tasks/identity.md](odd/tasks/identity.md).

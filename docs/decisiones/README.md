@@ -15,6 +15,7 @@ alternativa descartada y la consecuencia conocida.
 - [0008 — Base de datos: el propietario migra y la API entra con un rol limitado](0008-base-datos-dos-roles.md)
 - [0009 — Ingreso: reservar, verificar fuera de toda unidad y acotar el hash](0009-ingreso-reserva-y-hash-acotado.md)
 - [0010 — nginx: resolver propio y upstream en variable para seguir al `api` recreado](0010-nginx-upstream-recreado.md)
+- [0011 — Sucursales y auditoría en pantalla: dos capacidades nuevas y reglas que decide la base](0011-sucursales-auditoria.md)
 
 ## 0002 — Vitest como único ejecutor de pruebas
 
