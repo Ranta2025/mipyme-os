@@ -101,6 +101,7 @@ describe('every registered route declares how it is protected (S12)', () => {
         'BranchesController.deactivate',
         'BranchesController.reactivate',
         'AuditController.list',
+        'BackupsController.read',
       ]),
     );
   });
@@ -142,6 +143,7 @@ describe('every registered route declares how it is protected (S12)', () => {
       'BranchesController.deactivate': { kind: 'permission', permission: 'manageBranches' },
       'BranchesController.reactivate': { kind: 'permission', permission: 'manageBranches' },
       'AuditController.list': { kind: 'permission', permission: 'viewAudit' },
+      'BackupsController.read': { kind: 'permission', permission: 'viewBackups' },
       'SessionController.changePassword': { kind: 'any-signed-in' },
       'SessionController.logout': { kind: 'any-signed-in' },
       'SessionController.session': { kind: 'any-signed-in' },
@@ -176,5 +178,12 @@ describe('every registered route declares how it is protected (S12)', () => {
       .filter((route) => route.controller === 'AuditController')
       .map((route) => route.path);
     expect(auditPaths).toEqual(['/']);
+  });
+
+  it('names the backup status read on the path of the contract (S51)', () => {
+    const backupPaths = routes
+      .filter((route) => route.controller === 'BackupsController')
+      .map((route) => route.path);
+    expect(backupPaths).toEqual(['status']);
   });
 });

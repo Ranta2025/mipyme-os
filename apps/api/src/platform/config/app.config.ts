@@ -10,6 +10,7 @@
  */
 
 import { type CidrRange, parseCidr } from '../net/cidr';
+import { BACKUP_STATUS_DEFAULT_FILE_PATH, BACKUP_STATUS_FILE_ENV } from '@mipyme-os/contracts';
 
 export type NodeEnvironment = 'development' | 'test' | 'production';
 
@@ -40,6 +41,13 @@ export interface AppConfig {
    * and a client cannot pick its own throttle bucket with a header.
    */
   readonly trustedProxyCidrs: readonly CidrRange[];
+  /**
+   * Path of the backup status file the API reads (S51): `BACKUP_STATUS_PATH`, the
+   * read-only mount of the `backup-status` volume. Optional so a harness that
+   * boots the API without backups falls back to the documented default instead of
+   * inventing a path; `loadAppConfig` always resolves it.
+   */
+  readonly backupStatusPath?: string;
 }
 
 /** Nest provider token for the validated configuration. */
@@ -286,6 +294,10 @@ export function loadAppConfig(env: NodeJS.ProcessEnv): AppConfig {
     DEFAULT_LOGIN_THROTTLE_WINDOW_SECONDS,
   );
   const trustedProxyCidrs = readTrustedProxies(issues, env);
+  // The status file of S51: the read-only mount of the `backup-status` volume,
+  // so the API never sees the dumps. A blank value (what `${VAR-default}` passes
+  // when nobody set one) is the default, not the file system root.
+  const backupStatusPath = read(env, BACKUP_STATUS_FILE_ENV) ?? BACKUP_STATUS_DEFAULT_FILE_PATH;
 
   if (issues.length > 0) {
     throw new EnvironmentValidationError(issues);
@@ -304,5 +316,6 @@ export function loadAppConfig(env: NodeJS.ProcessEnv): AppConfig {
     loginMaxFailures,
     loginThrottleWindowSeconds,
     trustedProxyCidrs,
+    backupStatusPath,
   };
 }

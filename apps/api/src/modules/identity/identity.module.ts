@@ -1,6 +1,7 @@
 import { Module } from '@nestjs/common';
 import type { MiddlewareConsumer, NestModule } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
+import { BACKUP_STATUS_DEFAULT_FILE_PATH } from '@mipyme-os/contracts';
 import { APP_CONFIG, type AppConfig } from '../../platform/config/app.config';
 import { PostgresUnitOfWork } from '../../platform/database/postgres-unit-of-work';
 import { AuditRepository, AUDIT_REPOSITORY } from './application/ports/audit.repository';
@@ -8,6 +9,10 @@ import {
   AUDIT_QUERY_REPOSITORY,
   type AuditQueryRepository,
 } from './application/ports/audit-query.repository';
+import {
+  BACKUP_STATUS_READER,
+  type BackupStatusReader,
+} from './application/ports/backup-status-reader.port';
 import {
   BRANCH_REPOSITORY,
   type BranchRepository,
@@ -31,6 +36,7 @@ import {
 } from './application/ports/user-management.repository';
 import { USER_REPOSITORY, type UserRepository } from './application/ports/user.repository';
 import { AUDIT_SERVICE, AuditService } from './application/audit.service';
+import { BACKUP_STATUS_SERVICE, BackupStatusService } from './application/backup-status.service';
 import { BRANCH_SERVICE, BranchService } from './application/branch.service';
 import { LOGIN_SERVICE, LoginService } from './application/login.service';
 import { LOGOUT_SERVICE, LogoutService } from './application/logout.service';
@@ -51,6 +57,7 @@ import {
 import { BoundedPasswordHasher } from './infrastructure/bounded-password-hasher';
 import { CryptoSessionTokenProvider } from './infrastructure/crypto-session-token';
 import { InMemoryLoginAdmission } from './infrastructure/in-memory-login-admission';
+import { FileBackupStatusReader } from './infrastructure/file-backup-status.reader';
 import { NodeArgon2PasswordHasher } from './infrastructure/node-argon2-password-hasher';
 import { PostgresAuditQueryRepository } from './infrastructure/postgres-audit-query.repository';
 import { PostgresAuditRepository } from './infrastructure/postgres-audit.repository';
@@ -61,6 +68,7 @@ import { PostgresSessionRepository } from './infrastructure/postgres-session.rep
 import { PostgresUserRepository } from './infrastructure/postgres-user.repository';
 import { SystemClock } from './infrastructure/system-clock';
 import { AuditController } from './interface/audit.controller';
+import { BackupsController } from './interface/backups.controller';
 import { BranchesController } from './interface/branches.controller';
 import { CLIENT_ADDRESS_POLICY, clientAddressPolicyFrom } from './interface/client-address';
 import { SessionController } from './interface/session.controller';
@@ -95,7 +103,14 @@ import { SetupController } from './interface/setup.controller';
  * middleware runs before the guard can answer 401 without a handler header (S25).
  */
 @Module({
-  controllers: [SetupController, SessionController, UsersController, BranchesController, AuditController],
+  controllers: [
+    SetupController,
+    SessionController,
+    UsersController,
+    BranchesController,
+    AuditController,
+    BackupsController,
+  ],
   providers: [
     {
       provide: SESSION_COOKIE_SETTINGS,
@@ -385,6 +400,13 @@ import { SetupController } from './interface/setup.controller';
       ],
     },
     {
+      provide: BACKUP_STATUS_READER,
+      // S51: one file of the read-only `backup-status` volume; never the dumps.
+      useFactory: (config: AppConfig): BackupStatusReader =>
+        new FileBackupStatusReader(config.backupStatusPath ?? BACKUP_STATUS_DEFAULT_FILE_PATH),
+      inject: [APP_CONFIG],
+    },
+    {
       provide: AUDIT_SERVICE,
       useFactory: (
         unitOfWork: PostgresUnitOfWork,
@@ -393,13 +415,25 @@ import { SetupController } from './interface/setup.controller';
       ): AuditService => new AuditService({ unitOfWork, users, audit }),
       inject: [PostgresUnitOfWork, USER_MANAGEMENT_REPOSITORY, AUDIT_QUERY_REPOSITORY],
     },
+    {
+      provide: BACKUP_STATUS_SERVICE,
+      useFactory: (
+        unitOfWork: PostgresUnitOfWork,
+        users: UserManagementRepository,
+        reader: BackupStatusReader,
+        clock: Clock,
+      ): BackupStatusService => new BackupStatusService({ unitOfWork, users, reader, clock }),
+      inject: [PostgresUnitOfWork, USER_MANAGEMENT_REPOSITORY, BACKUP_STATUS_READER, CLOCK],
+    },
     { provide: APP_GUARD, useClass: SessionGuard },
   ],
 })
 export class IdentityModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {
     // The path is relative to the global prefix, so this covers the versioned
-    // route the panel calls (S25).
-    consumer.apply(SessionReadNoStoreMiddleware).forRoutes('auth/session', 'audit');
+    // routes the panel calls (S25, S51).
+    consumer
+      .apply(SessionReadNoStoreMiddleware)
+      .forRoutes('auth/session', 'audit', 'backups/status');
   }
 }

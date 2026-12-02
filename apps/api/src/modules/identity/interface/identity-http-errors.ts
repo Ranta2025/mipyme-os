@@ -244,3 +244,20 @@ export function throwAuditError(error: unknown): never {
   }
   throw error;
 }
+
+/**
+ * Maps the failures of the backup status read to their HTTP answers (S51).
+ *
+ * A missing or invalid status file is not one of them: the use case answers a
+ * state for it, so the only failures reachable here are "no session" and "no
+ * capability" — exactly the two the guard already answers for every route.
+ */
+export function throwBackupStatusError(error: unknown): never {
+  if (error instanceof ForbiddenError) {
+    throw forbidden();
+  }
+  if (error instanceof UnauthenticatedError) {
+    throw unauthenticated();
+  }
+  throw error;
+}

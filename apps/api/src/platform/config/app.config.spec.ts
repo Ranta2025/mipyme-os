@@ -32,6 +32,8 @@ describe('loadAppConfig', () => {
       logLevel: 'info',
       databaseProbeTimeoutMs: 1000,
       ...IDENTITY_DEFAULTS,
+      // S51: the read-only mount of the `backup-status` volume in `api`.
+      backupStatusPath: '/backup-status/status.json',
     });
   });
 
@@ -49,6 +51,7 @@ describe('loadAppConfig', () => {
       IDENTITY_LOGIN_MAX_FAILURES: '3',
       IDENTITY_LOGIN_THROTTLE_WINDOW_SECONDS: '120',
       IDENTITY_TRUSTED_PROXY_CIDRS: '10.0.0.0/8, 172.16.0.0/12 ,192.168.0.0/16',
+      BACKUP_STATUS_PATH: '/datos/backup-status/status.json',
     });
 
     expect(config).toEqual({
@@ -68,7 +71,16 @@ describe('loadAppConfig', () => {
         { network: '172.16.0.0', prefix: 12, family: 4 },
         { network: '192.168.0.0', prefix: 16, family: 4 },
       ],
+      backupStatusPath: '/datos/backup-status/status.json',
     });
+  });
+
+  it('treats a blank backup status path as absent and keeps the documented default (S51)', () => {
+    // `compose.yaml` passes an empty variable with `${VAR-default}` when nobody
+    // set one; the API must still read the mounted path, not the file system root.
+    expect(loadAppConfig({ ...validEnv(), BACKUP_STATUS_PATH: '  ' }).backupStatusPath).toBe(
+      '/backup-status/status.json',
+    );
   });
 
   it('trusts no proxy by default and refuses a value that is not a CIDR list (S3)', () => {
