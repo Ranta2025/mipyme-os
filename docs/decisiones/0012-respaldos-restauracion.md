@@ -140,7 +140,12 @@ mayor de 8784 horas (366 días) o un instante más de diez minutos en el futuro;
 tolerancia de diez minutos aplica el servicio de respaldos a los nombres de archivo. Y si el
 volumen de estado se pierde pero la carpeta tiene una copia reciente y completa, el
 siguiente chequeo escribe el estado a partir de esa copia —instante, tamaño y suma salen del
-archivo— en lugar de quedarse en `unknown` hasta el próximo respaldo.
+archivo— en lugar de quedarse en `unknown` hasta el próximo respaldo. «Completa» se
+comprueba, no se supone: cada candidata se verifica contra su `.sha256` (el nombre que la
+suma registra tiene que ser el de esa copia) y con `pg_restore --list`, gana la más nueva que
+pasa las dos comprobaciones, una cuya suma no coincide se salta con una línea de aviso y
+nunca se registra como buena, y si ninguna pasa ese chequeo hace un respaldo de verdad en vez
+de inventar un éxito.
 
 La API lee ese archivo desde `BACKUP_STATUS_PATH` (por defecto
 `/backup-status/status.json`), el volumen `backup-status` montado **en solo lectura** en el
@@ -190,9 +195,10 @@ El servicio `restore` usa la misma imagen y los mismos guiones, tiene el perfil 
 2. **se niega si hay otras sesiones conectadas a la base** (cuenta las conexiones de
    cliente que no son la suya) y lo dice en español, con el comando para detener el panel y
    la API (y el servicio de respaldos, si está copiando en ese momento);
-3. escribe `pre-restore-<UTC>.dump` del estado actual y lo verifica con `pg_restore --list`
-   (si esa copia no se puede escribir o queda dañada, borra el archivo a medias y no
-   restaura nada);
+3. escribe `pre-restore-<UTC>.dump` del estado actual, le escribe al lado su
+   `pre-restore-<UTC>.dump.sha256` y lo verifica con `pg_restore --list` y `sha256sum -c`
+   (si esa copia no se puede escribir, o el volcado o su suma quedan dañados, borra los
+   archivos a medias y no restaura nada);
 4. abre **una sola transacción** con `psql`, borra dentro de ella los esquemas de la
    aplicación con `CASCADE`, vuelve a crear `public` y carga el volcado (`--clean
    --if-exists --no-owner --no-privileges`) por esa misma conexión;
@@ -219,8 +225,19 @@ distingue una de varias en español: «hay 1 sesión conectada» y «hay N sesio
   cual sea lo que la migración nueva agregó.
 - **La copia previa** existe porque restaurar el archivo equivocado es la única forma de
   perder el trabajo del día: primero se guarda lo que hay, después se pisa. Esa copia tiene
-  también modo `0600` y retención no la borra nunca (`pre-restore-*` no coincide con el
-  patrón de nombres), así que se acumula hasta que alguien la borre a mano.
+  también modo `0600` y **su propio `.sha256` al lado**, en el mismo formato que el de los
+  respaldos: sin él el servicio rechaza el archivo, así que la restauración se lo escribe
+  para que la copia de seguridad sea restaurable tal cual, sin que nadie componga una suma a
+  mano. Volver atrás es `docker compose run --rm restore pre-restore-<UTC>.dump --yes`.
+  Retención no la borra nunca (`pre-restore-*` no coincide con el patrón de nombres), así que
+  se acumula hasta que alguien la borre a mano.
+- **La restauración no valida el contenido, solo la forma.** Un volcado válido de otra base
+  —otro negocio, una prueba— o de una base vacía pasa la suma y `pg_restore --list`, se carga
+  igual y el comando termina en 0: los datos actuales quedan reemplazados por los del archivo
+  y el éxito significa «se reemplazó», no «es lo que había que restaurar». No hay ningún dato
+  dentro del volcado que permita distinguir el negocio correcto, y comprobarlo a mano sería
+  una promesa que el comando no puede cumplir; la red de seguridad es la copia previa, que se
+  escribe antes de tocar nada y es la forma de volver.
 - **Nada de `--yes` por defecto:** el comando sin la opción es la forma de mirar antes de
   romper.
 - **Después de restaurar hay que volver a levantar**: el siguiente `docker compose up` corre
@@ -310,8 +327,8 @@ simuladas de la API, no contra el servicio real.
   los nombres como texto es ordenarlos por fecha; es lo que usan la retención y la decisión
   de si toca copiar.
 - **Suma de verificación al lado:** `<hash>  <nombre>`, el mismo formato que produce
-  `sha256sum`, así que `sha256sum -c mipyme-….dump.sha256` funciona desde la carpeta. Un
-  archivo con su `.sha256` es la marca de «completo»: un intento interrumpido deja un
+  `sha256sum`, así que `sudo sha256sum -c mipyme-….dump.sha256` funciona desde la carpeta.
+  Un archivo con su `.sha256` es la marca de «completo»: un intento interrumpido deja un
   `.part` que ningún patrón reconoce.
 - **Modo `0600`** (`umask 077`) para el volcado y su suma: contienen los hashes de las
   contraseñas y todas las direcciones de la auditoría. `status.json` es `0644` a propósito:
@@ -333,8 +350,10 @@ simuladas de la API, no contra el servicio real.
   se pudo terminar se borra a sí misma antes de abortar.
 - **Dueño de los archivos.** El contenedor de respaldos corre como `root`, así que en Linux
   los volcados quedan a nombre de `root` con `0600`: copiarlos a un disco externo desde una
-  cuenta normal necesita `sudo`, o el servicio `restore`, que lee cualquier archivo que se
-  ponga en `BACKUP_DIR` (acepta el nombre dentro de esa carpeta o una ruta completa).
+  cuenta normal necesita `sudo` (`sudo cp …`), y leerlos para comprobar la suma también
+  (`sudo sha256sum -c …`, sin `sudo` responde «Permission denied»), o el servicio `restore`,
+  que lee cualquier archivo que se ponga en `BACKUP_DIR` (acepta el nombre dentro de esa
+  carpeta o una ruta completa).
 
 ## Variables de entorno
 
@@ -347,12 +366,16 @@ simuladas de la API, no contra el servicio real.
 
 `BACKUP_STATUS_PATH` no se escribe en `.env`: `compose.yaml` lo fija en
 `/backup-status/status.json` para `backup` y para `api`, y el valor por defecto de la API
-sin Compose es el mismo camino. Un valor que no sirve —vacío, `0`, texto o un número fuera
-del rango— **no** detiene el bucle: el servicio usa el valor documentado (900 s, 24 h o 14)
-con **una** línea `AVISO …` en `docker compose logs backup` que nombra la variable, y sigue
-copiando. `BACKUP_INTERVAL_HOURS` se limita a 8784 horas (366 días), el mismo tope que acepta
-el lector de `status.json`, así que el servicio nunca escribe un archivo que la API tenga
-que descartar. Un `BACKUP_KEEP` mal escrito cae al valor por defecto y nunca borra copias.
+sin Compose es el mismo camino. Los tres números se leen como enteros decimales: un cero a
+la izquierda es solo presentación y se quita antes de cualquier cuenta (en `sh` un cero a la
+izquierda se lee como octal), así que `08` son 8 y `010` son 10, y lo que llega a
+`status.json` es siempre un número JSON válido. Un valor que no sirve —vacío, `0`, texto, un
+signo o un número fuera del rango— **no** detiene el bucle: el servicio usa el valor
+documentado (900 s, 24 h o 14) con **una** línea `AVISO …` en `docker compose logs backup`
+que nombra la variable, y sigue copiando. `BACKUP_INTERVAL_HOURS` se limita a 8784 horas
+(366 días), el mismo tope que acepta el lector de `status.json`, así que el servicio nunca
+escribe un archivo que la API tenga que descartar. Un `BACKUP_KEEP` mal escrito cae al valor
+por defecto y nunca borra copias.
 
 ## Asunciones (no pedidas por el usuario, cambiables)
 

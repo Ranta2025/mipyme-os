@@ -223,10 +223,12 @@ respaldo no entra al repositorio.
 | `BACKUP_INTERVAL_HOURS` | `24` | edad máxima de la copia más nueva antes de hacer otra (de 1 a 8784 horas) |
 | `BACKUP_KEEP` | `14` | cuántas copias válidas se conservan (mínimo 1) |
 
-El servicio lee estas variables al arrancar. Un valor que no sirve —vacío, `0`, texto o un
-número fuera del rango— **no detiene nada**: escribe una línea `AVISO …` en el registro con
-el valor por defecto que usa en su lugar (el de la tabla) y sigue copiando; un `BACKUP_KEEP`
-mal escrito nunca borra copias.
+El servicio lee estas variables al arrancar. Los tres números se leen como enteros
+decimales: un cero a la izquierda no cambia el valor, `08` son 8 y `010` son 10. Un valor
+que no sirve —vacío, `0`, texto, un signo o un número fuera del rango— **no detiene nada**:
+escribe una sola línea `AVISO …` en el registro con el valor por defecto que usa en su
+lugar (900 s, 24 h o 14, los de la tabla) y sigue copiando; un `BACKUP_KEEP` mal escrito
+nunca borra copias.
 
 Cada intento bueno deja `mipyme-<UTC yyyymmddThhmmssZ>.dump` y, al lado, su
 `mipyme-….dump.sha256`. Los dos archivos quedan con permisos de solo lectura para su dueño
@@ -236,7 +238,9 @@ copia anterior a una restauración (`pre-restore-….dump`) no se borra nunca so
 Los escribe el contenedor de respaldos, que corre como `root`, así que en Linux quedan a
 nombre de `root` con `0600`: para copiarlos a una memoria USB o a otro disco desde una
 cuenta normal hace falta `sudo` (por ejemplo `sudo cp mipyme-*.dump* /media/backup/`), o
-pasar por el servicio `restore`, que lee cualquier archivo que esté en `BACKUP_DIR`. Para
+pasar por el servicio `restore`, que lee cualquier archivo que esté en `BACKUP_DIR`. Ese
+mismo `sudo` hace falta para leerlos con `sha256sum -c` (ver *Cómo revisar que se están
+haciendo*): sin él, una cuenta normal recibe «Permission denied» en lugar de `OK`. Para
 mirar una copia recién copiada, `docker compose run --rm restore <archivo>` imprime el plan
 sin cambiar nada.
 
@@ -299,12 +303,16 @@ que lleva nunca pasa de 8784 horas (366 días) y un archivo con instantes o un i
 imposibles se descarta entero: la pantalla muestra «Sin información» en lugar de una fecha
 inventada. Si el volumen de estado se pierde pero hay una copia reciente y completa en la
 carpeta, el siguiente chequeo escribe el estado a partir de esa copia, así que la pantalla
-deja de decir «Sin información» sin esperar al próximo respaldo.
+deja de decir «Sin información» sin esperar al próximo respaldo. «Completa» se comprueba,
+no se supone: cada copia se verifica contra su `.sha256` y con `pg_restore --list` antes de
+registrar su suma, gana la más nueva que pasa las dos comprobaciones, una copia cuya suma
+no coincide se salta con una línea de aviso y nunca se registra como buena, y si ninguna
+pasa, ese chequeo hace un respaldo de verdad en lugar de inventar un éxito.
 
 **La suma de verificación**, sin restaurar nada: desde la carpeta de respaldos,
-`sha256sum -c mipyme-20261202T030000Z.dump.sha256` responde `OK` o dice que el archivo está
-dañado. Es más débil que la prueba que hace el servicio, pero sirve para comprobar que un
-archivo copiado a otro disco llegó entero.
+`sudo sha256sum -c mipyme-20261202T030000Z.dump.sha256` responde `OK` o dice que el archivo
+está dañado. Es más débil que la prueba que hace el servicio, pero sirve para comprobar que
+un archivo copiado a otro disco llegó entero.
 
 ### Restaurar
 
@@ -334,17 +342,36 @@ Lo que hace el paso 3, en orden:
 1. comprueba la suma de verificación del archivo y que se pueda leer como respaldo;
 2. **se niega si hay otras sesiones conectadas** a la base, y lo dice en español: si ves ese
    mensaje, faltó detener algo en el paso 1;
-3. guarda el estado actual en `pre-restore-<UTC>.dump`, dentro de la carpeta de respaldos y
-   con los mismos permisos, antes de tocar nada;
+3. guarda el estado actual en `pre-restore-<UTC>.dump`, dentro de la carpeta de respaldos,
+   con los mismos permisos y con su `pre-restore-<UTC>.dump.sha256` al lado, antes de tocar
+   nada;
 4. reemplaza los esquemas de la aplicación (`public` y `drizzle`) por los del respaldo y
    carga el volcado **en una sola transacción**: si algo falla a mitad, la base queda
    exactamente como estaba y el comando sale con error;
-5. deja la copia previa en la carpeta y pide volver a levantar.
+5. deja la copia previa y su suma en la carpeta, imprime el comando para volver atrás y pide
+   volver a levantar.
 
 Si falta el archivo `.sha256` al lado de la copia, o la suma no coincide, la restauración no
-empieza. Si mueves una copia a otro equipo, mueve también su `.sha256`. Las copias
-`pre-restore-….dump` no se borran solas: contienen los mismos datos sensibles, así que
-conviene borrarlas a mano cuando ya no hagan falta.
+empieza. Si mueves una copia a otro equipo, mueve también su `.sha256`.
+
+> **La restauración no revisa qué contiene el archivo.** Un archivo que sea un respaldo
+> válido pero de otra base —de otro negocio, de una prueba— o de una base vacía pasa las
+> comprobaciones y se carga tal cual: los datos actuales quedan reemplazados por los de ese
+> archivo y el comando termina bien, con código 0. Salir sin error significa «se reemplazó»,
+> no «el contenido es el correcto». La forma de volver es la copia `pre-restore-<UTC>.dump`
+> que el paso 3 guardó antes de tocar nada.
+
+**Cómo volver atrás después de una restauración.** El paso 3 le escribe a la copia previa su
+`.sha256` al lado, en el mismo formato que el de los respaldos, así que el servicio la acepta
+directamente y se restaura con el mismo comando, sin escribir ninguna suma a mano:
+
+```bash
+docker compose run --rm restore pre-restore-20261202T031000Z.dump --yes
+```
+
+Las copias `pre-restore-….dump` no se borran solas —la retención solo mira los
+`mipyme-….dump`—: contienen los mismos datos sensibles que un respaldo, así que se acumulan
+hasta que se borran a mano cuando ya no hacen falta.
 
 ### Los tres caminos de recuperación
 
