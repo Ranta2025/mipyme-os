@@ -59,6 +59,13 @@ Por qué un contenedor con bucle y no `cron` del anfitrión:
   respaldos (`.mipyme-backup.lock`) serializa los intentos, también entre dos contenedores
   sobre la misma carpeta; el candado muere con su proceso, así que un intento interrumpido
   no bloquea el siguiente.
+- **Una carpeta que no acepta escritura no se convierte en un bucle de reinicios.** El
+  candado se abre dentro de la carpeta de respaldos, así que un disco externo desconectado
+  o remontado en solo lectura falla justo ahí. Ese fallo se registra como
+  `dir_not_writable` en `status.json` —el volumen de estado es aparte y no depende de esa
+  carpeta—, deja su constancia en el registro y el bucle espera el `BACKUP_CHECK_SECONDS`
+  normal y vuelve a intentar; cuando la carpeta acepta escritura, el chequeo siguiente
+  decide otra vez si toca copiar. El contenedor no sale ni se reinicia.
 
 Descartado: `cron` del anfitrión (arriba), un temporizador dentro de PostgreSQL (mezcla los
 papeles: la base tendría que copiarse a sí misma y no podría verificar la copia como un
@@ -74,10 +81,13 @@ Un intento, en este orden, en `scripts/backup/attempt.sh`:
 2. PostgreSQL responde (`database_unreachable`);
 3. `pg_dump --format=custom --no-owner --no-privileges` escribe bajo un **nombre
    temporal** (`.mipyme-<UTC>.dump.part`): nadie ve una copia a medias con el nombre
-   final;
+   final; si se queda sin espacio a mitad es `disk_full` —el espacio libre y el mensaje de
+   `pg_dump` se miden **antes** de borrar el archivo a medias, que si no devolvería el
+   espacio que acaba de liberar—, y cualquier otra falla del volcado es `dump_failed`;
 4. la suma de verificación se escribe y **no queda vacía** —con la carpeta exactamente
    llena el archivo se crea y lo que falla es la escritura— y `pg_restore --list` acepta el
-   volcado (`dump_failed`, o `disk_full` cuando el disco no tiene espacio);
+   volcado; un volcado escrito entero que falla aquí, o al verificar su suma con el nombre
+   final, es `dump_failed`, nunca `disk_full`;
 5. `tested-restore.sh` restaura la copia en un clúster desechable (`verify_failed`);
 6. **solo entonces** el archivo se renombra a `mipyme-<UTC yyyymmddThhmmssZ>.dump`, se
    escribe su `.sha256` y, ya con el nombre final, `sha256sum -c` desde la carpeta lo
@@ -87,9 +97,17 @@ Un intento, en este orden, en `scripts/backup/attempt.sh`:
 
 Una copia cuenta solo si tiene su `.sha256` no vacío y ese control pasa **después** de la
 escritura, además de `pg_restore --list` y la restauración probada. Con el disco lleno el
-intento termina en `disk_full` y el estado conserva la última copia buena: nunca queda un
-archivo a medias con nombre de copia válida, y la restauración se niega a usar un archivo
-así.
+intento termina en `disk_full` —no en `dump_failed`— y el estado conserva la última copia
+buena: nunca queda un archivo a medias con nombre de copia válida, y la restauración se
+niega a usar un archivo así.
+
+Un intento fallido no borra ninguna copia que ya estuviera: la retención solo corre
+después de una copia nueva válida (S46), así que con el disco lleno **no se libera espacio
+solo**. El propietario hace espacio o mueve a otro medio las parejas `mipyme-*.dump` y
+`.sha256` más viejas; el bucle reintenta en cada chequeo y la retención normal vuelve a
+aplicarse después del siguiente intento bueno. Borrar copias válidas por cuenta propia en
+un disco lleno sería el peor cambio posible, y tampoco ayuda cuando lo que llena el disco
+es una sola copia.
 
 `--no-owner --no-privileges` está en los dos guiones a propósito: una copia tiene que
 poder restaurarse en un equipo nuevo cuyos roles se llamen distinto, y `migrate` vuelve a
@@ -290,12 +308,16 @@ migraciones reales del proyecto:
   vivo, y un `BACKUP_KEEP` mal escrito no borra copias;
 - los restos de un intento interrumpido (`.part` viejos y las carpetas temporales de la
   restauración probada) se borran sin tocar nada más;
-- con el disco lleno el intento falla como `disk_full` sin dejar archivo a medias, y un
-  nombre con fecha en el futuro no cuenta para la decisión ni para la retención;
+- con el disco lleno el intento falla como `disk_full` —también cuando el espacio se
+  acaba a mitad del volcado—, sin dejar archivo a medias y sin borrar ninguna copia
+  anterior; un nombre con fecha en el futuro no cuenta para la decisión ni para la
+  retención;
 - faltando `status.json` pero con una copia válida reciente, el estado se escribe desde esa
   copia, y nunca se inventa un éxito cuando no hay ninguna;
 - un fallo se registra con su código y conserva la última copia buena; una carpeta que no
-  se puede escribir sale como `dir_not_writable` y no como una caída;
+  se puede escribir —también cuando lo que no se puede abrir es el candado dentro de
+  ella— sale como `dir_not_writable`, el bucle sigue vivo y reintenta, y no como una
+  caída;
 - la retención se aplica solo después de una copia válida y nunca toca archivos ajenos ni
   `pre-restore-*`;
 - una copia que no pasa la restauración probada se borra;
@@ -415,8 +437,10 @@ por defecto y nunca borra copias.
 ## Consecuencias
 
 - `docker compose up` levanta ahora un cuarto servicio que escribe archivos. Si `BACKUP_DIR`
-  no se puede escribir o el disco está lleno, el intento falla con su código y el panel lo
-  muestra; la copia anterior no se toca.
+  no se puede escribir o el disco está lleno, el intento falla con su código
+  (`dir_not_writable` o `disk_full`), el panel lo muestra, la copia anterior no se toca y
+  el servicio reintenta en cada chequeo; hacer espacio o mover copias viejas es trabajo
+  del propietario, porque un intento fallido no borra nada.
 - **Variables nuevas para `.env.example`**, reportadas y no escritas por quien implementó la
   documentación: `BACKUP_DIR=./backups`, `BACKUP_CHECK_SECONDS=900`,
   `BACKUP_INTERVAL_HOURS=24`, `BACKUP_KEEP=14`.

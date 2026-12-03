@@ -256,9 +256,23 @@ BACKUP_DIR=/media/backup/mipyme
 docker compose up -d --wait
 ```
 
-Si la ruta no se puede escribir —el disco no está conectado, no hay permisos, el disco está
-lleno— el intento falla y lo dice; la última copia buena queda intacta. No hay que mover
-nada a mano: el servicio escribe siempre en la carpeta configurada.
+Si la carpeta no acepta escritura —el disco no está conectado, no hay permisos, un disco
+externo quedó montado en solo lectura— **no se cae nada**: el intento queda como fallo
+`dir_not_writable` en el estado (que vive en un volumen aparte y no depende de esa carpeta),
+deja su constancia en el registro, el servicio espera el intervalo normal de revisión
+(`BACKUP_CHECK_SECONDS`) y vuelve a intentar. En cuanto la carpeta acepta escritura, el
+siguiente chequeo decide otra vez si toca copiar y, cuando toca, hace la copia. El
+contenedor no se reinicia por esto.
+
+Si lo que se llena es el disco, el intento falla como `disk_full` y **no se borra ninguna
+copia que ya estuviera**: el archivo a medias de ese intento se descarta (nunca queda un
+`.dump` con nombre de copia válida) y ninguna copia anterior se toca. La retención solo
+actúa después de una copia nueva válida, así que no libera espacio por su cuenta. Hay que
+hacer espacio —liberar el disco, o mover a otro medio las parejas `mipyme-….dump` y
+`.sha256` más viejas—; mientras tanto el servicio reintenta en cada revisión y, en cuanto
+una copia sale bien, la retención normal vuelve a aplicarse. Un volcado que se escribió
+entero y solo falló al comprobarse no se declara disco lleno: el problema está en el
+archivo, no en el espacio.
 
 > **Un respaldo no es un archivo cualquiera.** Contiene los hashes de las contraseñas, las
 > direcciones del registro de auditoría y todos los datos del negocio. Los permisos `0600`
