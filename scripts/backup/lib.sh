@@ -380,6 +380,26 @@ write_status() {
   mv -f "$write_temp" "$BACKUP_STATUS_PATH"
 }
 
+# Records a failed attempt (S48) and logs it: the five fields, the code of the
+# fixed set, never a driver message, path or password, and the last-success
+# fields exactly as the previous status file had them. Shared by `attempt.sh`
+# and by the loop, which has to record a backup folder that cannot be written
+# before an attempt can even start (R4-001). Prints one line and never exits:
+# the caller decides what happens next.
+record_failure() {
+  record_code=$1
+  record_interval=$2
+  record_attempt_at=${3:-$(now_iso)}
+  record_path=${BACKUP_STATUS_PATH:-/backup-status/status.json}
+  record_previous=$(read_previous_success "$record_path")
+  if ! write_status failed "$record_code" "$record_interval" "$record_previous" "$record_attempt_at"; then
+    log 'ERROR the failure could not be recorded in the status file'
+    return 1
+  fi
+  log "backup attempt failed: $record_code"
+  return 0
+}
+
 # Writes the status of the newest valid backup when there is no status file at
 # all: a new `backup-status` volume or a restored machine would otherwise show
 # `unknown` in the panel until the next backup, up to a whole interval (W7).

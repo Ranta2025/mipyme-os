@@ -10,7 +10,7 @@
  * the `after` hook.
  */
 import assert from 'node:assert/strict';
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, rmdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { after, before, it } from 'node:test';
 
@@ -1005,3 +1005,114 @@ it('takes a real backup when no existing dump verifies, and invents no success (
   );
   stopLoop();
 });
+
+// --- Correction round 3 (R4-001): an unwritable folder never ends the loop. ---
+
+it('keeps the loop alive and records dir_not_writable when the backup folder is read-only (S45, S48)', () => {
+  // The status file has its own writable volume, so a folder mounted read-only
+  // (an external disk remounted that way, `restart: unless-stopped` behind it)
+  // must record the failure and keep the last good backup, never exit the loop:
+  // a redirection error on `exec` used to end the shell and the container
+  // restarted forever while the API kept reading the old `ok` (R4-001).
+  const backups = freshDirectory('r4-readonly-backups');
+  const statusDir = freshDirectory('r4-readonly-status');
+  const stored = h.runScript('attempt.sh', { root: scratch.root, backups, status: statusDir });
+  assert.equal(stored.status, 0, stored.stderr);
+  const before = h.readJson(join(statusDir, 'status.json'));
+  assert.equal(before.lastAttempt.result, 'ok');
+
+  h.startContainer(h.LOOP_NAME, 'backup-loop.sh', {
+    root: scratch.root,
+    backups,
+    status: statusDir,
+    backupsReadOnly: true,
+    variables: { BACKUP_CHECK_SECONDS: '1', BACKUP_INTERVAL_HOURS: '24' },
+  });
+
+  h.sleep(5000);
+  const log = h.logs(h.LOOP_NAME);
+  assert.equal(h.isRunning(h.LOOP_NAME), true, `a read-only folder must never end the loop: ${log}`);
+  const written = h.readJson(join(statusDir, 'status.json'));
+  assert.equal(written.lastAttempt.result, 'failed', log);
+  assert.equal(written.failureCode, 'dir_not_writable', log);
+  assert.deepEqual(written.lastSuccess, before.lastSuccess, 'the last success is kept (S48)');
+  assert.match(log, /not writable/u, log);
+  // One clear line per check and a new try on the next one, instead of an exit.
+  assert.ok(
+    (log.match(/not writable/gu)?.length ?? 0) >= 2,
+    `the loop has to retry after the failure: ${log}`,
+  );
+  stopLoop();
+});
+
+it('keeps the loop alive and records dir_not_writable when the lock file is read-only (S45, S48)', () => {
+  // The folder accepts files, but the lock file itself cannot be opened for
+  // appending: the same `exec 9>>...` a read-only disk breaks (R4-001).
+  const backups = freshDirectory('r4-lock-backups');
+  const statusDir = freshDirectory('r4-lock-status');
+  const lockFile = join(scratch.root, 'r4-lock-file');
+  writeFileSync(lockFile, '', { mode: 0o600 });
+
+  h.startContainer(h.LOOP_NAME, 'backup-loop.sh', {
+    root: scratch.root,
+    backups,
+    status: statusDir,
+    extraVolumes: [`${lockFile}:/backups/.mipyme-backup.lock:ro`],
+    variables: { BACKUP_CHECK_SECONDS: '1', BACKUP_INTERVAL_HOURS: '24' },
+  });
+
+  h.sleep(5000);
+  const log = h.logs(h.LOOP_NAME);
+  assert.equal(
+    h.isRunning(h.LOOP_NAME),
+    true,
+    `a read-only lock file must never end the loop: ${log}`,
+  );
+  const written = h.readJson(join(statusDir, 'status.json'));
+  assert.equal(written.lastAttempt.result, 'failed', log);
+  assert.equal(written.failureCode, 'dir_not_writable', log);
+  // No backup was taken, so no success may be invented.
+  assert.equal(written.lastSuccess, null, log);
+  assert.match(log, /not writable/u, log);
+  stopLoop();
+});
+
+it('takes the backup once the lock path accepts writes again, without a restart (S45)', () => {
+  // The folder comes back (a disk plugged in again, a full folder freed): the
+  // loop is still there, so the very next check takes the backup. A directory
+  // where the lock file belongs refuses the append even for root, and the host
+  // clears it again — the same thing the loop sees when the disk is writable.
+  const backups = freshDirectory('r4-recover-backups');
+  const statusDir = freshDirectory('r4-recover-status');
+  const blockedLock = join(backups, '.mipyme-backup.lock');
+  mkdirSync(blockedLock);
+
+  h.startContainer(h.LOOP_NAME, 'backup-loop.sh', {
+    root: scratch.root,
+    backups,
+    status: statusDir,
+    variables: { BACKUP_CHECK_SECONDS: '1', BACKUP_INTERVAL_HOURS: '24' },
+  });
+
+  h.sleep(4000);
+  const blockedLog = h.logs(h.LOOP_NAME);
+  assert.equal(h.isRunning(h.LOOP_NAME), true, blockedLog);
+  const failed = h.readJson(join(statusDir, 'status.json'));
+  assert.equal(failed.failureCode, 'dir_not_writable', blockedLog);
+  assert.equal(failed.lastSuccess, null, blockedLog);
+
+  rmdirSync(blockedLock);
+  h.sleep(14000);
+  const log = h.logs(h.LOOP_NAME);
+  assert.equal(h.isRunning(h.LOOP_NAME), true, `the loop survives the whole outage: ${log}`);
+  const written = h.readJson(join(statusDir, 'status.json'));
+  assert.equal(written.lastAttempt.result, 'ok', log);
+  assert.ok(written.lastSuccess?.fileName, log);
+  assert.deepEqual(
+    h.listBackups(backups).filter((name) => DUMP_NAME.test(name)),
+    [written.lastSuccess.fileName],
+    `the backup was taken after the folder came back: ${log}`,
+  );
+  stopLoop();
+});
+

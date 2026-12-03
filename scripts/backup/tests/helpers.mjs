@@ -352,7 +352,16 @@ export function runScript(
 export function startContainer(
   name,
   script,
-  { root, backups, status, variables = {}, command, backupsTmpfs, extraVolumes = [] },
+  {
+    root,
+    backups,
+    status,
+    variables = {},
+    command,
+    backupsTmpfs,
+    backupsReadOnly = false,
+    extraVolumes = [],
+  },
 ) {
   const environment = envFile(root, {
     PGHOST: '127.0.0.1',
@@ -371,7 +380,7 @@ export function startContainer(
   // that fills exactly, and the files inside it never touch the host disk.
   const mounts =
     backupsTmpfs === undefined
-      ? ['-v', `${backups}:/backups`]
+      ? ['-v', `${backups}:/backups${backupsReadOnly ? ':ro' : ''}`]
       : ['--tmpfs', `/backups:size=${backupsTmpfs}`];
   for (const volume of extraVolumes) {
     mounts.push('-v', volume);
