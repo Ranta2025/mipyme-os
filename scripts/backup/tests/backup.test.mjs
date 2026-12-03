@@ -699,10 +699,10 @@ it('reports a full folder as a failure and keeps no partial file (S44, S48)', ()
 
   const written = status();
   assert.equal(written.lastAttempt.result, 'failed');
-  assert.ok(
-    written.failureCode === 'disk_full' || written.failureCode === 'dump_failed',
-    String(written.failureCode),
-  );
+  // The dump itself was written completely and only its checksum did not fit:
+  // that is not a write that ran out of space, so the code stays `dump_failed`
+  // (R4-002 keeps this behaviour while the mid-dump case below is `disk_full`).
+  assert.equal(written.failureCode, 'dump_failed', log);
   assert.deepEqual(written.lastSuccess, previous.lastSuccess, 'lastSuccess is kept');
   assert.ok(validDumps().includes(newest), 'the last good backup is untouched');
 });
@@ -1006,7 +1006,10 @@ it('takes a real backup when no existing dump verifies, and invents no success (
   stopLoop();
 });
 
-// --- Correction round 3 (R4-001): an unwritable folder never ends the loop. ---
+// --- Correction round 3: an unwritable folder never ends the loop, and a -----
+// --- dump that ran out of space is `disk_full`, not `dump_failed` ------------
+// Two findings of the native review of the scripts slice (R4-001, R4-002). They
+// exercise the shipped loop and attempt, not a mock.
 
 it('keeps the loop alive and records dir_not_writable when the backup folder is read-only (S45, S48)', () => {
   // The status file has its own writable volume, so a folder mounted read-only
@@ -1116,3 +1119,76 @@ it('takes the backup once the lock path accepts writes again, without a restart 
   stopLoop();
 });
 
+it('records disk_full when the dump hits a full folder in the middle of the write (S48)', () => {
+  // Free space is measured BEFORE the partial file is removed: deleting it frees
+  // the folder again, so the old order recorded `dump_failed` for exactly this
+  // case and sent the owner to PostgreSQL instead of to the disk (R4-002).
+  const backups = freshDirectory('r4-mid-dump-backups');
+  const statusDir = freshDirectory('r4-mid-dump-status');
+  const stored = h.runScript('attempt.sh', { root: scratch.root, backups, status: statusDir });
+  assert.equal(stored.status, 0, stored.stderr);
+  const before = h.readJson(join(statusDir, 'status.json'));
+  const size = Number(before.lastSuccess.sizeBytes);
+  assert.ok(size > 4096, `the fixture dump has to be bigger than a page: ${size}`);
+
+  // Half a dump: `pg_dump` itself fails with `No space left on device` while the
+  // partial file still fills the folder.
+  const capacity = Math.max(4096, Math.floor(size / 2 / 4096) * 4096);
+  h.startContainer(h.DISK_NAME, null, {
+    root: scratch.root,
+    backups,
+    status: statusDir,
+    backupsTmpfs: capacity,
+    command: [
+      '/bin/sh /opt/mipyme-backup/attempt.sh',
+      'attempt_status=$?',
+      'printf "EXIT=%s\\n" "$attempt_status"',
+      'ls -A /backups > /backup-status/r4-mid-dump-listing.txt',
+      'exit $attempt_status',
+    ].join('; '),
+  });
+  const waited = h.waitForContainer(h.DISK_NAME);
+  const log = h.logs(h.DISK_NAME);
+  h.removeContainer(h.DISK_NAME);
+
+  assert.notEqual(waited.stdout.trim(), '0', log);
+  assert.match(log, /No space left on device/u, log);
+  const written = h.readJson(join(statusDir, 'status.json'));
+  assert.equal(written.lastAttempt.result, 'failed', log);
+  assert.equal(written.failureCode, 'disk_full', log);
+  assert.deepEqual(written.lastSuccess, before.lastSuccess, 'lastSuccess is kept (S48)');
+  // The failed attempt leaves nothing behind, so the folder goes back to what it
+  // was and the owner only has to free space (S44).
+  assert.deepEqual(
+    h
+      .readText(join(statusDir, 'r4-mid-dump-listing.txt'))
+      .split('\n')
+      .filter((line) => line !== ''),
+    [],
+    log,
+  );
+});
+
+it('never reports disk_full for a failure that is not the disk (S48)', () => {
+  const backups = freshDirectory('r4-pg-backups');
+  const statusDir = freshDirectory('r4-pg-status');
+
+  // The database is reachable but does not exist here, so `pg_dump` fails for its
+  // own reason while the folder is empty: the owner must not be told to free
+  // space (R4-002).
+  const result = h.runScript('attempt.sh', {
+    root: scratch.root,
+    backups,
+    status: statusDir,
+    variables: { PGDATABASE: 'no_existe' },
+  });
+
+  assert.notEqual(result.status, 0);
+  const written = h.readJson(join(statusDir, 'status.json'));
+  assert.equal(written.lastAttempt.result, 'failed', result.stderr);
+  assert.ok(
+    written.failureCode === 'database_unreachable' || written.failureCode === 'dump_failed',
+    String(written.failureCode),
+  );
+  assert.equal(written.lastSuccess, null);
+});

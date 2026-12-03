@@ -32,22 +32,20 @@ umask 077
 interval_hours=$(require_int BACKUP_INTERVAL_HOURS "${BACKUP_INTERVAL_HOURS--}" 24 1 8784)
 keep=$(require_int BACKUP_KEEP "${BACKUP_KEEP--}" 14 1 999999999)
 backup_dir=${BACKUP_DIR:-/backups}
-status_path=${BACKUP_STATUS_PATH:-/backup-status/status.json}
+# The status file lives in its own writable volume (Compose), so a failed attempt
+# records its reason even when the backup folder itself cannot be written (S48);
+# `record_failure` and `write_status` read `BACKUP_STATUS_PATH` themselves.
 attempt_at=$(now_iso)
 
-# S48: a failed attempt keeps the last-success fields of the previous status.
-previous_success=$(read_previous_success "$status_path")
-
+# S48: a failed attempt keeps the last-success fields of the previous status
+# (`record_failure` reads them verbatim, so the two writers of this file agree).
 fail() {
   failure=$1
   case $failure in
     dir_not_writable | database_unreachable | dump_failed | verify_failed | disk_full | unexpected) ;;
     *) failure=unexpected ;;
   esac
-  if ! write_status failed "$failure" "$interval_hours" "$previous_success" "$attempt_at"; then
-    log 'ERROR the failure could not be recorded in the status file'
-  fi
-  log "backup attempt failed: $failure"
+  record_failure "$failure" "$interval_hours" "$attempt_at" || true
   exit 1
 }
 
@@ -57,15 +55,40 @@ cleanup_partial() {
   rm -f "$temp_dump" "$temp_dump.sha256" "$backup_dir/$final_name" "$backup_dir/$final_name.sha256"
 }
 
-# A failed dump is `disk_full` when the folder has no room left and
-# `dump_failed` otherwise; the difference is what tells the owner to free space
-# or to look at PostgreSQL.
+# `pg_dump` failed, so it may be either a full folder or PostgreSQL itself; the
+# difference is what tells the owner to free space or to look at the database.
+#
+# Free space is measured BEFORE the partial file is removed (R4-002): a dump
+# that filled the disk gives it back the moment the partial goes, so measuring
+# afterwards read the space the dump itself had just released and recorded
+# `dump_failed` for every full disk. The message is used too, because a folder
+# that filled exactly while a backup was being written can leave a few blocks
+# free and still be the reason the write stopped.
+#
+# pg_dump's own message stays in the log (English, one line per event) and never
+# reaches the status file, which carries only the code (S48).
 fail_dump() {
-  cleanup_partial
+  dump_message=${1:-}
   room=$(free_kb "$backup_dir")
+  if [ -n "$dump_message" ]; then
+    printf '%s\n' "$dump_message" >&2
+  fi
+  cleanup_partial
+  case $dump_message in
+    *'No space left on device'*) fail disk_full ;;
+  esac
   if [ -n "$room" ] && [ "$room" -eq 0 ]; then
     fail disk_full
   fi
+  fail dump_failed
+}
+
+# The dump itself was written completely and only a file that comes after it did
+# not fit or verify: the folder had room for the dump, so `disk_full` would send
+# the owner to the wrong place and the code stays `dump_failed` (the W2 case: a
+# folder with room for the dump but not for its `.sha256`).
+fail_artifact() {
+  cleanup_partial
   fail dump_failed
 }
 
@@ -94,8 +117,12 @@ temp_dump="$backup_dir/.$final_name.part"
 # The dump is portable on purpose: `--no-owner --no-privileges` means a backup
 # restores into a new machine whose role names differ (recovery path b of S50);
 # `migrate` reapplies the application role and its grants afterwards (S24, S49).
-if ! pg_dump --format=custom --no-owner --no-privileges --file="$temp_dump"; then
-  fail_dump
+#
+# Its stderr is captured only to tell a full folder from a database error; it is
+# printed again by `fail_dump`, so the log keeps saying what happened.
+dump_message=''
+if ! dump_message=$(pg_dump --format=custom --no-owner --no-privileges --file="$temp_dump" 2>&1); then
+  fail_dump "$dump_message"
 fi
 chmod 0600 "$temp_dump"
 
@@ -103,11 +130,11 @@ chmod 0600 "$temp_dump"
 # backup folder once both are renamed. A complete checksum is part of what makes
 # the file a backup: an empty one is a broken backup, never a success (W2).
 if ! write_checksum_file "$temp_dump" "$final_name"; then
-  fail_dump
+  fail_artifact
 fi
 
 if ! pg_restore --list "$temp_dump" >/dev/null 2>&1; then
-  fail_dump
+  fail_artifact
 fi
 
 row_counts=$(
@@ -131,7 +158,7 @@ fi
 # and never reaches a listing or the status file (W2).
 if ! (cd "$backup_dir" && sha256sum -c "$final_name.sha256" >/dev/null 2>&1); then
   log 'ERROR the checksum of the new backup does not verify'
-  fail_dump
+  fail_artifact
 fi
 
 size_bytes=$(stat -c %s "$backup_dir/$final_name")
