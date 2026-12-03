@@ -72,6 +72,40 @@ describe('application role privileges (S24)', () => {
     ]);
   });
 
+  it('gives the catalog tables what the use cases need, and no DELETE (S12, S13)', () => {
+    // Created, listed, edited, deactivated and reactivated. `UPDATE` is also the
+    // grant `SELECT … FOR UPDATE` needs, and that is the lock an edit and a
+    // deactivation take, exactly like `branch` (S37).
+    for (const table of [
+      'catalog_category',
+      'catalog_unit',
+      'catalog_unit_conversion',
+      'catalog_product',
+      'catalog_barcode',
+    ]) {
+      expect([...(APPLICATION_ROLE_PRIVILEGES[table] ?? [])].sort(), table).toEqual([
+        'INSERT',
+        'SELECT',
+        'UPDATE',
+      ]);
+    }
+    // A conversion can only change while no stock uses it (S9); that is an
+    // `UPDATE`, and the domain refuses it once inventory arrives.
+  });
+
+  it('keeps the catalog trail append-only for the application (S12)', () => {
+    expect([...(APPLICATION_ROLE_PRIVILEGES['catalog_audit_log'] ?? [])].sort()).toEqual([
+      'INSERT',
+      'SELECT',
+    ]);
+  });
+
+  it('grants no TRUNCATE anywhere, so the append-only guards cannot be bypassed by a grant', () => {
+    for (const [table, privileges] of Object.entries(APPLICATION_ROLE_PRIVILEGES)) {
+      expect(privileges, table).not.toContain('TRUNCATE');
+    }
+  });
+
   it('names a role that is an identifier, never a fragment of SQL', () => {
     expect(DEFAULT_APPLICATION_ROLE).toBe('mipyme_app');
     expect(() => assertApplicationRole('mipyme_app')).not.toThrow();

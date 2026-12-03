@@ -13,7 +13,13 @@
  */
 export default {
   dialect: 'postgresql',
-  schema: './src/modules/identity/infrastructure/identity.schema.ts',
+  // One entry per module: the catalog block lives in its own file (decision
+  // 0013), and `drizzle-kit` reads them together so a foreign key between two
+  // features would still be generated if there ever were one.
+  schema: [
+    './src/modules/identity/infrastructure/identity.schema.ts',
+    './src/modules/catalog/infrastructure/catalog.schema.ts',
+  ],
   out: './drizzle',
   dbCredentials: { url: process.env['DATABASE_URL'] ?? '' },
   strict: true,

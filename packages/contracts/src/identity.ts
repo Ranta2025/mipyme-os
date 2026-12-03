@@ -122,6 +122,15 @@ export interface RolePermissions {
    * holds nothing sensitive; the admin may need it to act on a failed backup.
    */
   readonly viewBackups: boolean;
+  /**
+   * The catalog screens (S12 of the catalog): products, categories, units and
+   * barcodes. `viewCatalog` is for every role — a cashier looks a product and a
+   * barcode up to sell it — and `manageCatalog` for `owner` and `admin`, the same
+   * pair that manages branches (decision 0011). Prices are a separate capability
+   * of block C3.
+   */
+  readonly viewCatalog: boolean;
+  readonly manageCatalog: boolean;
 }
 
 /**
@@ -141,6 +150,8 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     manageBranches: true,
     viewAudit: true,
     viewBackups: true,
+    viewCatalog: true,
+    manageCatalog: true,
   },
   admin: {
     viewUserList: true,
@@ -152,6 +163,8 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     manageBranches: true,
     viewAudit: false,
     viewBackups: true,
+    viewCatalog: true,
+    manageCatalog: true,
   },
   cashier: {
     viewUserList: false,
@@ -163,6 +176,8 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     manageBranches: false,
     viewAudit: false,
     viewBackups: false,
+    viewCatalog: true,
+    manageCatalog: false,
   },
   warehouse: {
     viewUserList: false,
@@ -174,6 +189,8 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     manageBranches: false,
     viewAudit: false,
     viewBackups: false,
+    viewCatalog: true,
+    manageCatalog: false,
   },
 };
 

@@ -75,7 +75,7 @@ export const LARGE_OBJECT_CREATION_FUNCTIONS = [
 ] as const;
 
 /**
- * What the application does with each table of the identity schema.
+ * What the application does with each table of the schema.
  *
  * Written as the minimum, table by table, and proven by `application-role.int.spec.ts`:
  *
@@ -94,6 +94,13 @@ export const LARGE_OBJECT_CREATION_FUNCTIONS = [
  *   lock an edit and a deactivation take (S37). Branches are never deleted — a
  *   deactivated branch stays in the list and can be reactivated (S35) — so there is
  *   no `DELETE` here either.
+ * - the six catalog tables (S12, S13): `catalog_category`, `catalog_unit`,
+ *   `catalog_unit_conversion`, `catalog_product` and `catalog_barcode` are
+ *   listed, created and updated (rename, move, deactivate, reactivate, or the
+ *   factor of a conversion no stock uses yet), and `SELECT ... FOR UPDATE` needs
+ *   `UPDATE` as well. `catalog_audit_log` is append-only in both directions:
+ *   `SELECT` and `INSERT`, the same pair as the identity trail. A product, a
+ *   category, a unit and a barcode are deactivated, never deleted.
  *
  * No `DELETE` anywhere: nothing the application does deletes a row.
  */
@@ -103,6 +110,12 @@ export const APPLICATION_ROLE_PRIVILEGES: ApplicationPrivilegeMap = {
   identity_user: ['SELECT', 'INSERT', 'UPDATE'],
   identity_session: ['SELECT', 'INSERT', 'UPDATE'],
   identity_audit_log: ['SELECT', 'INSERT'],
+  catalog_category: ['SELECT', 'INSERT', 'UPDATE'],
+  catalog_unit: ['SELECT', 'INSERT', 'UPDATE'],
+  catalog_unit_conversion: ['SELECT', 'INSERT', 'UPDATE'],
+  catalog_product: ['SELECT', 'INSERT', 'UPDATE'],
+  catalog_barcode: ['SELECT', 'INSERT', 'UPDATE'],
+  catalog_audit_log: ['SELECT', 'INSERT'],
 };
 
 /** A GRANT applied to one existing table of the schema. */

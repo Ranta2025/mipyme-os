@@ -32,13 +32,19 @@ const ALL_TABLE_PRIVILEGES = [
   'TRIGGER',
 ] as const;
 
-/** What the application is allowed to do, table by table (S24). */
+/** What the application is allowed to do, table by table (S24, S12 of the catalog). */
 const EXPECTED_PRIVILEGES: Readonly<Record<string, readonly string[]>> = {
   business: ['SELECT', 'INSERT'],
   branch: ['SELECT', 'INSERT', 'UPDATE'],
   identity_user: ['SELECT', 'INSERT', 'UPDATE'],
   identity_session: ['SELECT', 'INSERT', 'UPDATE'],
   identity_audit_log: ['SELECT', 'INSERT'],
+  catalog_category: ['SELECT', 'INSERT', 'UPDATE'],
+  catalog_unit: ['SELECT', 'INSERT', 'UPDATE'],
+  catalog_unit_conversion: ['SELECT', 'INSERT', 'UPDATE'],
+  catalog_product: ['SELECT', 'INSERT', 'UPDATE'],
+  catalog_barcode: ['SELECT', 'INSERT', 'UPDATE'],
+  catalog_audit_log: ['SELECT', 'INSERT'],
 };
 
 let database: IntegrationDatabase | undefined;
@@ -230,6 +236,77 @@ describe('application database role (S24)', () => {
     });
 
     expect(code).toEqual(['42501', '42501']);
+  });
+
+  it('on the catalog trail it can append and read, and nothing else (S12)', async () => {
+    const schema = db().schema;
+    const business = await db().query<{ id: string }>(
+      `insert into "${schema}".business (name) values ('Bodega La Esquina') returning id`,
+    );
+    const businessId = business.rows[0]?.id;
+    const user = await db().query<{ id: string }>(
+      `insert into "${schema}".identity_user (business_id, full_name, username, password_hash, role)
+       values ($1, 'Ana', 'ana', 'hash', 'owner') returning id`,
+      [businessId],
+    );
+    const actorUserId = user.rows[0]?.id;
+
+    const code = await withClient(db().databaseUrl, async (client) => {
+      await client.query(
+        `insert into "${schema}".catalog_audit_log
+           (business_id, event, actor_user_id, target_kind, target_id, new_values)
+         values ($1, 'product_created', $2, 'product', gen_random_uuid(), '{"sku":"REF-001"}')`,
+        [businessId, actorUserId],
+      );
+      const rows = await client.query(
+        `select count(*)::int as total from "${schema}".catalog_audit_log`,
+      );
+      expect((rows.rows[0] as { total: number }).total).toBeGreaterThan(0);
+
+      // No grant, so the failure is the privilege check, not the trigger.
+      const update = await failureCode(
+        client.query(`update "${schema}".catalog_audit_log set event = 'product_updated'`),
+      );
+      const removal = await failureCode(
+        client.query(`delete from "${schema}".catalog_audit_log`),
+      );
+      return [update, removal];
+    });
+
+    expect(code).toEqual(['42501', '42501']);
+  });
+
+  it('refuses to rewrite the catalog trail even for the owner: the trigger is the second guard', async () => {
+    const schema = db().schema;
+    const business = await db().query<{ id: string }>(
+      `insert into "${schema}".business (name) values ('Bodega La Esquina') returning id`,
+    );
+    const user = await db().query<{ id: string }>(
+      `insert into "${schema}".identity_user (business_id, full_name, username, password_hash, role)
+       values ($1, 'Ana', 'ana', 'hash', 'owner') returning id`,
+      [business.rows[0]?.id],
+    );
+    await db().query(
+      `insert into "${schema}".catalog_audit_log
+         (business_id, event, actor_user_id, target_kind, target_id, new_values)
+       values ($1, 'category_created', $2, 'category', gen_random_uuid(), '{"name":"Bebidas"}')`,
+      [business.rows[0]?.id, user.rows[0]?.id],
+    );
+
+    await expect(
+      db().query(`update "${schema}".catalog_audit_log set event = 'category_renamed'`),
+    ).rejects.toThrow(/append-only/i);
+    await expect(db().query(`delete from "${schema}".catalog_audit_log`)).rejects.toThrow(
+      /append-only/i,
+    );
+    await expect(db().query(`truncate table "${schema}".catalog_audit_log`)).rejects.toThrow(
+      /TRUNCATE is not allowed/i,
+    );
+
+    const remaining = await db().query<{ total: number }>(
+      `select count(*)::int as total from "${schema}".catalog_audit_log`,
+    );
+    expect(remaining.rows[0]?.total).toBe(1);
   });
 
   it('keeps the role and its grants after a second run over existing data (idempotent)', async () => {

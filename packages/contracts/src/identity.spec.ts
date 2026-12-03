@@ -41,6 +41,8 @@ describe('permission matrix (S11)', () => {
         manageBranches: true,
         viewAudit: true,
         viewBackups: true,
+        viewCatalog: true,
+        manageCatalog: true,
       },
       admin: {
         viewUserList: true,
@@ -52,6 +54,8 @@ describe('permission matrix (S11)', () => {
         manageBranches: true,
         viewAudit: false,
         viewBackups: true,
+        viewCatalog: true,
+        manageCatalog: true,
       },
       cashier: {
         viewUserList: false,
@@ -63,6 +67,8 @@ describe('permission matrix (S11)', () => {
         manageBranches: false,
         viewAudit: false,
         viewBackups: false,
+        viewCatalog: true,
+        manageCatalog: false,
       },
       warehouse: {
         viewUserList: false,
@@ -74,6 +80,8 @@ describe('permission matrix (S11)', () => {
         manageBranches: false,
         viewAudit: false,
         viewBackups: false,
+        viewCatalog: true,
+        manageCatalog: false,
       },
     });
   });
@@ -100,6 +108,19 @@ describe('permission matrix (S11)', () => {
     // else does (S51).
     expect(IDENTITY_ROLE_PERMISSIONS.cashier.viewBackups).toBe(false);
     expect(IDENTITY_ROLE_PERMISSIONS.warehouse.viewBackups).toBe(false);
+  });
+
+  it('opens the catalog to every role and its management to owner and admin (S12 of the catalog)', () => {
+    // S12: `viewCatalog` for the four roles — a cashier needs to look a product
+    // and a barcode up to sell it — and `manageCatalog` for the owner and the
+    // administrator, the same pair that manages branches (decision 0011).
+    for (const role of ROLES) {
+      expect(IDENTITY_ROLE_PERMISSIONS[role].viewCatalog, role).toBe(true);
+      const manages = role === 'owner' || role === 'admin';
+      expect(IDENTITY_ROLE_PERMISSIONS[role].manageCatalog, role).toBe(manages);
+    }
+    expect(IDENTITY_ROLE_PERMISSIONS.cashier.manageCatalog).toBe(false);
+    expect(IDENTITY_ROLE_PERMISSIONS.warehouse.manageCatalog).toBe(false);
   });
 
   it('never assigns the owner role (S11: it is created only by setup)', () => {
