@@ -81,11 +81,19 @@ is_future_name() {
 # Effective whole number of one configuration variable (S45).
 #
 # `require_int NAME RAW DEFAULT MIN MAX` prints the value to use and never
-# fails: a value that is empty, not a whole number, below `MIN`, above `MAX` or
-# too large for the shell to compare falls back to the documented default with
-# ONE warning line (Spanish for the owner, the variable name in English). A typo
-# in `.env` must never end the loop in a restart cycle and never make every
-# attempt fail without a status.
+# fails: a value that is empty, not a plain decimal integer, below `MIN`, above
+# `MAX` or too large for the shell to compare falls back to the documented
+# default with ONE warning line (Spanish for the owner, the variable name in
+# English). A typo in `.env` must never end the loop in a restart cycle and never
+# make every attempt fail without a status.
+#
+# A leading zero is presentation, not value: `08` is eight and `010` is ten. It
+# is stripped *before* any arithmetic, because POSIX `sh` reads a leading zero as
+# octal — `08` is not even a number there, so `$((08 * 3600))` ended the loop with
+# an arithmetic error, and `010` silently became eight hours and reached
+# `status.json` as `010`, which is not JSON at all (W5). What this helper prints
+# is a plain decimal integer, and it is what the scripts write into the status
+# file and into arithmetic.
 #
 # `RAW` is the literal `-` when the variable is not defined at all: that is the
 # documented default and says nothing. Use `${NAME--}` at the call site, which
@@ -103,20 +111,31 @@ require_int() {
     printf '%s\n' "$int_default"
     return 0
   fi
+  int_value=''
   int_reason=''
   if [ -z "$int_raw" ]; then
     int_reason='está vacío'
   else
     case $int_raw in
       *[!0-9]*)
+        # Digits only: a sign, a space, a decimal point or any other text is not
+        # the plain decimal integer these variables document.
         int_reason='no es un número entero'
         ;;
       *)
+        # Strip the leading zeros first: they carry no value and `sh` would read
+        # them as an octal prefix.
+        int_value=$int_raw
+        while :; do
+          case $int_value in
+            0?*) int_value=${int_value#0} ;;
+            *) break ;;
+          esac
+        done
         # Guard the length before any arithmetic: a number the shell cannot
         # represent would either wrap around or make `-gt` fail (W5).
-        if [ "${#int_raw}" -gt 9 ] || [ "$int_raw" -gt "$int_max" ]; then
-          int_reason="está fuera del rango $int_min..$int_max"
-        elif [ "$int_raw" -lt "$int_min" ]; then
+        if [ "${#int_value}" -gt 9 ] || [ "$int_value" -gt "$int_max" ] ||
+          [ "$int_value" -lt "$int_min" ]; then
           int_reason="está fuera del rango $int_min..$int_max"
         fi
         ;;
@@ -127,7 +146,7 @@ require_int() {
     printf '%s\n' "$int_default"
     return 0
   fi
-  printf '%s\n' "$int_raw"
+  printf '%s\n' "$int_value"
 }
 
 # Free kilobytes of the filesystem that holds `dir`, empty when unknown.
@@ -238,6 +257,25 @@ write_checksum_file() {
   [ -s "$checksum_file.sha256" ]
 }
 
+# True when a dump of `dir` really is the backup its `.sha256` claims (S48):
+# the checksum verifies from the backup folder, with the command the owner runs
+# by hand, and PostgreSQL can read the file as a dump. A name and a non-empty
+# `.sha256` only say a file looks complete — a truncated dump, a checksum copied
+# from another file or a file that was never a dump all pass that — so the two
+# checks are what makes it a fact this side can record (W7).
+verify_existing_backup() {
+  verify_dir=$1
+  verify_name=$2
+  [ -f "$verify_dir/$verify_name" ] || return 1
+  [ -s "$verify_dir/$verify_name.sha256" ] || return 1
+  # The recorded line has to name this dump: a checksum of another file verifies
+  # that other file and would otherwise pass for this one.
+  verify_recorded=$(awk 'NR == 1 { print $2 }' "$verify_dir/$verify_name.sha256" 2>/dev/null) || return 1
+  [ "${verify_recorded##*/}" = "$verify_name" ] || return 1
+  ( cd "$verify_dir" && sha256sum -c "$verify_name.sha256" >/dev/null 2>&1 ) || return 1
+  pg_restore --list "$verify_dir/$verify_name" >/dev/null 2>&1
+}
+
 # --- Folders ----------------------------------------------------------------
 
 # Removes the `.part` files a killed attempt left behind (W4): only the two
@@ -346,10 +384,12 @@ write_status() {
 # all: a new `backup-status` volume or a restored machine would otherwise show
 # `unknown` in the panel until the next backup, up to a whole interval (W7).
 #
-# This is a fact, never an invention: it only happens when a valid backup with
-# a complete checksum really exists, and its instants, size and checksum come
-# from that file. With no valid backup this does nothing and the next attempt
-# records the truth.
+# This is a fact, never an invention: every candidate is really verified before
+# its hash is recorded (S48 — the dump must match its `.sha256` and be readable
+# by `pg_restore --list`), and an unreadable one is skipped for the next newest.
+# Exit 0 when a status file exists or was written, 2 when dumps look complete but
+# none of them verifies (the caller then takes a real backup), 1 when the status
+# could not be written.
 write_status_from_newest() {
   from_dir=$1
   from_interval=$2
@@ -357,29 +397,35 @@ write_status_from_newest() {
   if [ -f "$from_status" ]; then
     return 0
   fi
-  from_name=$(newest_backup "$from_dir")
-  if [ -z "$from_name" ]; then
+  from_candidates=$(list_valid_backups "$from_dir")
+  if [ -z "$from_candidates" ]; then
     return 0
   fi
-  from_sha=$(awk 'NR == 1 { print $1 }' "$from_dir/$from_name.sha256" 2>/dev/null) || return 0
-  case $from_sha in
-    '' | *[!0-9a-f]*) return 0 ;;
-  esac
-  if [ "${#from_sha}" -ne 64 ]; then
+  # Newest first, so the newest backup that really verifies is the one recorded.
+  # A backup name is a fixed pattern of digits and one `T`/`Z`, so no name can
+  # carry a space or a character the shell would split or glob on.
+  for from_name in $(printf '%s\n' "$from_candidates" | sort -r); do
+    if ! verify_existing_backup "$from_dir" "$from_name"; then
+      log "WARNING existing backup does not verify and is ignored: $from_name"
+      continue
+    fi
+    from_sha=$(awk 'NR == 1 { print $1 }' "$from_dir/$from_name.sha256" 2>/dev/null) || continue
+    from_size=$(stat -c %s "$from_dir/$from_name" 2>/dev/null) || continue
+    case $from_size in
+      '' | *[!0-9]*) continue ;;
+    esac
+    from_at=$(backup_name_iso "$from_name")
+    if [ -z "$from_at" ]; then
+      continue
+    fi
+    from_success="{\"at\":\"$from_at\",\"fileName\":\"$from_name\",\"sizeBytes\":$from_size,\"sha256\":\"$from_sha\",\"rowCounts\":{}}"
+    if ! write_status ok '-' "$from_interval" "$from_success" "$from_at"; then
+      log 'ERROR the status of the existing backup could not be written'
+      return 1
+    fi
+    log "status written from the existing backup: $from_name"
     return 0
-  fi
-  from_size=$(stat -c %s "$from_dir/$from_name" 2>/dev/null) || return 0
-  case $from_size in
-    '' | *[!0-9]*) return 0 ;;
-  esac
-  from_at=$(backup_name_iso "$from_name")
-  if [ -z "$from_at" ]; then
-    return 0
-  fi
-  from_success="{\"at\":\"$from_at\",\"fileName\":\"$from_name\",\"sizeBytes\":$from_size,\"sha256\":\"$from_sha\",\"rowCounts\":{}}"
-  if ! write_status ok '-' "$from_interval" "$from_success" "$from_at"; then
-    log 'ERROR the status of the existing backup could not be written'
-    return 1
-  fi
-  log "status written from the existing backup: $from_name"
+  done
+  log 'no existing backup verifies'
+  return 2
 }

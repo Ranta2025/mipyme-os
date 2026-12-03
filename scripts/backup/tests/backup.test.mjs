@@ -742,3 +742,266 @@ it('ignores a backup named in the future for due, newest and retention (S45)', (
   assert.match(log, /future/u);
   stopLoop();
 });
+
+// --- Correction round 2: decimal integers and a verified existing dump -----
+// Two findings of the second verify stayed open after round 1: a leading-zero
+// value (`08`, `010`) went through octal arithmetic and into `status.json`, and
+// an existing dump was recorded from its `.sha256` without ever comparing it
+// with the file. Both are exercised on the shipped scripts.
+
+const NUMERIC_VARIABLES = [
+  { name: 'BACKUP_INTERVAL_HOURS', fallback: '24', max: '8784' },
+  { name: 'BACKUP_CHECK_SECONDS', fallback: '900', max: '999999999' },
+  { name: 'BACKUP_KEEP', fallback: '14', max: '999999999' },
+];
+
+// A leading zero is presentation, not value (S45, S48): `08` is eight and `010`
+// is ten, never an octal number.
+const DECIMAL_WITH_ZEROS = [
+  ['08', '8'],
+  ['09', '9'],
+  ['010', '10'],
+  ['007', '7'],
+];
+
+// A plain decimal integer has digits only: a sign, a space or a decimal point is
+// something else, and falls back to the documented default with one line.
+const NOT_A_DECIMAL_INTEGER = [' 5', '5 ', '+5', '5.0'];
+
+it('reads every numeric variable as a plain decimal integer, never as octal (S45, S48)', () => {
+  for (const { name, fallback, max } of NUMERIC_VARIABLES) {
+    for (const [raw, expected] of DECIMAL_WITH_ZEROS) {
+      const result = h.runShell(
+        `. /opt/mipyme-backup/lib.sh; require_int ${name} '${raw}' ${fallback} 1 ${max}`,
+      );
+
+      assert.equal(result.status, 0, `${name}='${raw}' must not stop the script: ${result.stderr}`);
+      assert.equal(result.stdout.trim(), expected, `${name}='${raw}'`);
+      assert.equal(result.stderr.trim(), '', `${name}='${raw}' is a valid value`);
+    }
+
+    for (const raw of NOT_A_DECIMAL_INTEGER) {
+      const result = h.runShell(
+        `. /opt/mipyme-backup/lib.sh; require_int ${name} '${raw}' ${fallback} 1 ${max}`,
+      );
+
+      assert.equal(result.status, 0, `${name}='${raw}' must not stop the script: ${result.stderr}`);
+      assert.equal(result.stdout.trim(), fallback, `${name}='${raw}'`);
+      const lines = result.stderr
+        .trim()
+        .split('\n')
+        .filter((line) => line !== '');
+      assert.equal(lines.length, 1, `${name}='${raw}': ${result.stderr}`);
+      assert.match(lines[0], new RegExp(name, 'u'));
+      assert.match(lines[0], /AVISO/u);
+    }
+  }
+});
+
+it('keeps the loop up and writes a valid JSON status with leading-zero values (S45, S48)', () => {
+  const backups = freshDirectory('w5-zero-backups');
+  const statusDir = freshDirectory('w5-zero-status');
+
+  h.startContainer(h.LOOP_NAME, 'backup-loop.sh', {
+    root: scratch.root,
+    backups,
+    status: statusDir,
+    // Every variable carries a leading zero: `08` and `09` used to end the loop
+    // with an arithmetic error and `010` was read as octal eight.
+    variables: {
+      BACKUP_INTERVAL_HOURS: '010',
+      BACKUP_CHECK_SECONDS: '08',
+      BACKUP_KEEP: '007',
+    },
+  });
+
+  h.sleep(6000);
+  assert.equal(h.isRunning(h.LOOP_NAME), true, 'a leading zero must never end the loop');
+  const log = h.logs(h.LOOP_NAME);
+  // The values are valid, so nothing falls back and nothing is reported.
+  assert.equal(/AVISO/u.test(log), false, log);
+  assert.equal(/arithmetic syntax error/u.test(log), false, log);
+
+  // A status file with `"intervalHours":010` is not JSON at all, so the API
+  // would answer `unknown`; the shipped writer must emit the decimal number.
+  const raw = h.readText(join(statusDir, 'status.json'));
+  assert.match(raw, /"intervalHours":10[,}]/u, raw);
+  assert.equal(/"intervalHours":0[0-9]/u.test(raw), false, raw);
+  const written = h.readJson(join(statusDir, 'status.json'));
+  assert.equal(written.intervalHours, 10);
+  assert.equal(written.lastAttempt.result, 'ok', log);
+  const dumps = h.listBackups(backups).filter((name) => DUMP_NAME.test(name));
+  assert.equal(dumps.length, 1, log);
+  assert.equal(written.lastSuccess.fileName, dumps[0]);
+  stopLoop();
+
+  // `09` is the value that used to end the loop on its first arithmetic
+  // (`$((09 * 3600))`): the loop must survive the check it makes at start.
+  h.startContainer(h.LOOP_NAME, 'backup-loop.sh', {
+    root: scratch.root,
+    backups,
+    status: statusDir,
+    variables: {
+      BACKUP_INTERVAL_HOURS: '09',
+      BACKUP_CHECK_SECONDS: '07',
+      BACKUP_KEEP: '007',
+    },
+  });
+
+  h.sleep(4000);
+  const secondLog = h.logs(h.LOOP_NAME);
+  assert.equal(h.isRunning(h.LOOP_NAME), true, `a leading zero must never end the loop: ${secondLog}`);
+  assert.equal(/arithmetic syntax error/u.test(secondLog), false, secondLog);
+  // `09` is nine hours and the backup is seconds old, so the check that ran is
+  // a real arithmetic decision, not a fallback to the default.
+  assert.equal(h.readJson(join(statusDir, 'status.json')).intervalHours, 10, secondLog);
+  stopLoop();
+});
+
+/** The `mipyme-<UTC>.dump` name `seconds` after `name`. */
+function shiftedName(name, seconds) {
+  const stamp = name.slice('mipyme-'.length, 'mipyme-'.length + 15);
+  const iso = `${stamp.slice(0, 4)}-${stamp.slice(4, 6)}-${stamp.slice(6, 8)}T${stamp.slice(9, 11)}:${stamp.slice(11, 13)}:${stamp.slice(13, 15)}Z`;
+  const shifted = new Date(Date.parse(iso) + seconds * 1000);
+  const pad = (value) => String(value).padStart(2, '0');
+  return `mipyme-${shifted.getUTCFullYear()}${pad(shifted.getUTCMonth() + 1)}${pad(shifted.getUTCDate())}T${pad(shifted.getUTCHours())}${pad(shifted.getUTCMinutes())}${pad(shifted.getUTCSeconds())}Z.dump`;
+}
+
+/** Every way a file can look like a backup and still not be one (S48). */
+const UNTRUSTWORTHY_MODES = [
+  // Corrupted after its checksum was written: `sha256sum -c` fails.
+  'corrupted-after-checksum',
+  // The `.sha256` next to it belongs to another file: `sha256sum -c` fails.
+  'checksum-of-another-file',
+  // Its checksum is right and the file is not a dump: `pg_restore --list` fails.
+  'checksummed-not-a-dump',
+];
+
+function makeUntrustworthy(directory, mode, source, target) {
+  const lines = ['set -eu', 'cd /backups'];
+  // `source === target` corrupts the fixture dump in place, which is what a
+  // machine that lost a file's tail looks like.
+  const inPlace = source === target;
+  if (!inPlace) {
+    lines.push(`cp '${source}' '${target}'`);
+  }
+  if (mode === 'corrupted-after-checksum') {
+    if (!inPlace) {
+      lines.push(`cp '${source}.sha256' '${target}.sha256'`);
+    }
+    lines.push(`printf 'x' >> '${target}'`);
+  } else if (mode === 'checksum-of-another-file') {
+    lines.push(
+      `printf 'no es este archivo' > 'notas.txt'`,
+      `printf '%s  %s\\n' "$(sha256sum 'notas.txt' | awk '{ print $1 }')" '${target}' > '${target}.sha256'`,
+    );
+  } else {
+    lines.push(
+      `printf 'esto no es un respaldo de PostgreSQL\\n' > '${target}'`,
+      `sha256sum '${target}' > '${target}.sha256'`,
+    );
+  }
+  lines.push(`chmod 0600 '${target}' '${target}.sha256'`);
+  const created = h.runInBackupVolume(directory, lines.join('; '));
+  assert.equal(created.status, 0, created.stderr);
+}
+
+it('skips an existing dump that does not verify and records the next newest (S48)', () => {
+  for (const mode of UNTRUSTWORTHY_MODES) {
+    const backups = freshDirectory(`w7-skip-${mode}-backups`);
+    const setupStatus = freshDirectory(`w7-skip-${mode}-setup`);
+    const loopStatus = freshDirectory(`w7-skip-${mode}-status`);
+
+    // A real, verifiable backup, taken into a folder of its own.
+    const stored = h.runScript('attempt.sh', {
+      root: scratch.root,
+      backups,
+      status: setupStatus,
+    });
+    assert.equal(stored.status, 0, stored.stderr);
+    const good = h.listBackups(backups).filter((name) => DUMP_NAME.test(name))[0];
+    assert.ok(good, `the fixture backup must exist: ${stored.stderr}`);
+    const goodSha = h
+      .runInBackupVolume(backups, `cat '/backups/${good}.sha256'`)
+      .stdout.trim()
+      .split(/\s+/u)[0];
+
+    // A newer name that looks like a backup and is not one, so the loop has an
+    // existing dump to point the status at and must refuse it.
+    const untrustworthy = shiftedName(good, 1);
+    makeUntrustworthy(backups, mode, good, untrustworthy);
+
+    // No status file: this is the path that records an existing backup (W7).
+    h.startContainer(h.LOOP_NAME, 'backup-loop.sh', {
+      root: scratch.root,
+      backups,
+      status: loopStatus,
+      variables: { BACKUP_CHECK_SECONDS: '1', BACKUP_INTERVAL_HOURS: '24', BACKUP_KEEP: '14' },
+    });
+
+    h.sleep(6000);
+    const log = h.logs(h.LOOP_NAME);
+    const written = h.readJson(join(loopStatus, 'status.json'));
+    stopLoop();
+
+    assert.equal(written.lastAttempt.result, 'ok', `${mode}: ${log}`);
+    assert.equal(written.lastSuccess.fileName, good, `${mode}: the dump that verifies is used`);
+    assert.equal(written.lastSuccess.sha256, goodSha, `${mode}`);
+    assert.equal(written.intervalHours, 24, `${mode}`);
+    assert.match(log, /existing backup does not verify/u, `${mode}: ${log}`);
+    // A verified dump already exists, so no second backup is taken just to fill
+    // the status file.
+    assert.equal(logCounts(log), 0, `${mode}: ${log}`);
+    assert.deepEqual(
+      h.listBackups(backups).filter((name) => DUMP_NAME.test(name)).sort(),
+      [good, untrustworthy].sort(),
+      mode,
+    );
+  }
+});
+
+it('takes a real backup when no existing dump verifies, and invents no success (S48)', () => {
+  const backups = freshDirectory('w7-none-backups');
+  const setupStatus = freshDirectory('w7-none-setup');
+  const loopStatus = freshDirectory('w7-none-status');
+
+  const stored = h.runScript('attempt.sh', { root: scratch.root, backups, status: setupStatus });
+  assert.equal(stored.status, 0, stored.stderr);
+  const [corrupt] = h.listBackups(backups).filter((name) => DUMP_NAME.test(name));
+  assert.ok(corrupt, 'the fixture backup must exist');
+  // The only dump in the folder no longer matches its checksum, so there is no
+  // valid backup at all.
+  makeUntrustworthy(backups, 'corrupted-after-checksum', corrupt, corrupt);
+
+  // The next attempt needs a name of its own (one-second resolution).
+  h.sleep(1200);
+  h.startContainer(h.LOOP_NAME, 'backup-loop.sh', {
+    root: scratch.root,
+    backups,
+    status: loopStatus,
+    variables: { BACKUP_CHECK_SECONDS: '1', BACKUP_INTERVAL_HOURS: '24', BACKUP_KEEP: '14' },
+  });
+
+  h.sleep(8000);
+  const log = h.logs(h.LOOP_NAME);
+  const written = h.readJson(join(loopStatus, 'status.json'));
+
+  assert.equal(h.isRunning(h.LOOP_NAME), true);
+  assert.match(log, /no existing backup verifies/u, log);
+  assert.equal(written.lastAttempt.result, 'ok', log);
+  assert.notEqual(written.lastSuccess.fileName, corrupt, 'the broken dump is never a success');
+  const fresh = written.lastSuccess.fileName;
+  assert.ok(h.listBackups(backups).includes(fresh), log);
+  // The recorded success is a real backup: it verifies from the folder.
+  const checked = h.runInBackupVolume(backups, `cd /backups; sha256sum -c '${fresh}.sha256'`);
+  assert.equal(checked.status, 0, checked.stderr);
+  assert.match(checked.stdout, new RegExp(`${fresh}: OK`, 'u'));
+  assert.equal(
+    written.lastSuccess.sha256,
+    h
+      .runInBackupVolume(backups, 'cat /backups/' + `${fresh}.sha256`)
+      .stdout.trim()
+      .split(/\s+/u)[0],
+  );
+  stopLoop();
+});

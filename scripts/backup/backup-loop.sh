@@ -77,7 +77,32 @@ while :; do
     # good and a running attempt is never disturbed (W4).
     remove_stale_partials "$backup_dir"
     report_future_backups "$backup_dir"
+    attempt_now=0
     if is_backup_due "$backup_dir" "$interval_hours"; then
+      attempt_now=1
+    else
+      # A volume without a status file (a new disk, a restored machine) would
+      # show `unknown` until the next backup (W7).
+      existing_status=0
+      write_status_from_newest "$backup_dir" "$interval_hours" || existing_status=$?
+      case $existing_status in
+        0)
+          log 'a recent valid backup exists; nothing to do'
+          ;;
+        2)
+          # A name and a non-empty `.sha256` only say a file looks complete
+          # (W7): when none of the dumps that look like backups really verifies,
+          # there is no recent valid backup to point the status at, so this
+          # check takes a real one instead of inventing a success.
+          log 'no existing backup verifies; taking a new backup'
+          attempt_now=1
+          ;;
+        *)
+          log 'ERROR the existing backup could not be recorded in the status file'
+          ;;
+      esac
+    fi
+    if [ "$attempt_now" = 1 ]; then
       # The effective values, not the raw ones: a bad value is reported once, by
       # this loop, and never again by every attempt (W5).
       if BACKUP_INTERVAL_HOURS="$interval_hours" BACKUP_KEEP="$keep" \
@@ -86,12 +111,6 @@ while :; do
       else
         log 'backup attempt failed; the last good backup is untouched'
       fi
-    else
-      log 'a recent valid backup exists; nothing to do'
-      # A volume without a status file (a new disk, a restored machine) would
-      # show `unknown` until the next backup (W7).
-      write_status_from_newest "$backup_dir" "$interval_hours" || \
-        log 'ERROR the existing backup could not be recorded in the status file'
     fi
     flock -u 9
   fi

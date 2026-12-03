@@ -332,3 +332,47 @@ it('says in Spanish when the file is missing', () => {
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /No se encontró el respaldo/u);
 });
+
+it('writes the checksum of the pre-restore copy, so the safety copy restores (S49)', () => {
+  // The state before the restore, told apart by its name and by one extra user
+  // (a name of its own: the tests of this file share one database).
+  h.sql("update business set name = 'Estado anterior a la restauración'");
+  h.sql(
+    "insert into identity_user (business_id, full_name, username, password_hash, role) select id, 'Dora', 'dora', 'x', 'cashier' from business",
+  );
+  const usersBefore = userCount();
+  const copiesBefore = preRestoreDumps().length;
+
+  const restored = restore([mainDump, '--yes']);
+  assert.equal(restored.status, 0, restored.stderr);
+  assert.equal(businessName(), 'Negocio de prueba');
+  assert.equal(userCount(), 2);
+
+  const copies = preRestoreDumps();
+  assert.equal(copies.length, copiesBefore + 1);
+  const copy = copies.sort().pop();
+  // The copy is a backup like any other for the restore service: file, mode and
+  // a checksum in the same `<hash>  <name>` format, so the service accepts its
+  // own safety copy without the owner writing anything by hand (S49).
+  assert.ok(h.listBackups(scratch.backups).includes(`${copy}.sha256`), copy);
+  assert.equal(h.backupFileMode(copy), '600');
+  assert.equal(h.backupFileMode(`${copy}.sha256`), '600');
+  const checksumFields = h
+    .containerExec(['cat', `/backups/${copy}.sha256`])
+    .stdout.trim()
+    .split(/\s+/u);
+  assert.deepEqual(checksumFields, [h.backupFileSha256(copy), copy]);
+  const verified = h.containerExec(['sh', '-c', `cd /backups; sha256sum -c '${copy}.sha256'`]);
+  assert.match(verified.stdout, new RegExp(`${copy}: OK`, 'u'));
+
+  // Going back: the safety copy holds the earlier state and the service restores
+  // it like any other backup.
+  h.sleep(1100);
+  const rollback = restore([copy, '--yes']);
+
+  assert.equal(rollback.status, 0, rollback.stderr);
+  assert.match(rollback.stdout, /Restauración terminada/u);
+  assert.equal(businessName(), 'Estado anterior a la restauración');
+  assert.equal(userCount(), usersBefore);
+  assert.equal(Number(h.sql("select count(*) from identity_user where username = 'dora'")), 1);
+});

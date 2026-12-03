@@ -6,7 +6,9 @@
 #   1. verifies the `.sha256` next to the file and `pg_restore --list`;
 #   2. refuses while any other session is connected to the database (the panel
 #      and the API must be stopped, and it says so in Spanish);
-#   3. writes `pre-restore-<UTC>.dump` of the current state and verifies it;
+#   3. writes `pre-restore-<UTC>.dump` of the current state and verifies it,
+#      with its own `.sha256` next to it, so the owner can go back by restoring
+#      that copy with this same service;
 #   4. in one transaction, drops the application schemas with CASCADE, recreates
 #      `public` and loads the dump (`--clean --if-exists --no-owner
 #      --no-privileges`), so a failure leaves the current data exactly as it was
@@ -134,7 +136,21 @@ if ! pg_restore --list "$pre_restore" >/dev/null 2>&1; then
   printf 'La copia del estado actual quedó dañada, así que no se restauró nada. Revisa el espacio en disco.\n' >&2
   exit 1
 fi
-printf 'Copia del estado actual guardada en "%s".\n' "$pre_restore_name"
+# The safety copy is a backup like the ones the service writes (S44): a
+# `<hash>  <name>` file next to it, verified from the backup folder, so
+# `docker compose run --rm restore <pre-restore file> --yes` accepts it and the
+# owner can go back without writing a checksum by hand (S49).
+if ! write_checksum_file "$pre_restore" "$pre_restore_name"; then
+  rm -f "$pre_restore" "$pre_restore.sha256"
+  printf 'No se pudo guardar la suma de verificación de la copia del estado actual, así que no se restauró nada. Revisa el espacio en disco.\n' >&2
+  exit 1
+fi
+if ! (cd "$backup_dir" && sha256sum -c "$pre_restore_name.sha256" >/dev/null 2>&1); then
+  rm -f "$pre_restore" "$pre_restore.sha256"
+  printf 'La suma de verificación de la copia del estado actual no coincide, así que no se restauró nada.\n' >&2
+  exit 1
+fi
+printf 'Copia del estado actual guardada en "%s", con su suma de verificación en "%s.sha256".\n' "$pre_restore_name" "$pre_restore_name"
 
 # One transaction, one connection: the drops below and the load of the dump
 # either commit together or not at all (S49).
@@ -181,4 +197,5 @@ rm -f "$sql_marker"
 
 printf '\nRestauración terminada.\n'
 printf 'La copia del estado anterior quedó en "%s" dentro de la carpeta de respaldos.\n' "$pre_restore_name"
+printf 'Para volver al estado anterior, restaura esa copia: docker compose run --rm restore %s --yes\n' "$pre_restore_name"
 printf 'Ejecuta `docker compose up -d` para aplicar las migraciones pendientes y los permisos del rol de la aplicación.\n'
