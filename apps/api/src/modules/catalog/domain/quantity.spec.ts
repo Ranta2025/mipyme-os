@@ -1,3 +1,4 @@
+import { CatalogValidationError } from './catalog-errors';
 import { describe, expect, it } from 'vitest';
 import {
   CATALOG_QUANTITY_MAX_SCALE,
@@ -16,6 +17,11 @@ import { InvalidQuantityError, UnknownUnitError } from './catalog-errors';
  */
 
 describe('factor of a unit conversion (S9)', () => {
+  it('refuses a factor that does not fit numeric(18,8) instead of failing in the database', () => {
+    expect(assertPositiveFactor('9999999999.99999999')).toBe('9999999999.99999999');
+    expect(() => assertPositiveFactor('12345678901')).toThrow(CatalogValidationError);
+  });
+
   it('keeps the exact decimal as written', () => {
     expect(assertPositiveFactor('12')).toBe('12');
     expect(assertPositiveFactor('0.45359237')).toBe('0.45359237');
@@ -72,9 +78,7 @@ describe('quantity of a product (S9, S10)', () => {
   it('refuses more decimals than a numeric(18,4) column holds', () => {
     expect(CATALOG_QUANTITY_MAX_SCALE).toBe(4);
     expect(assertQuantityForProduct('1.2345', { soldByWeight: true })).toBe('1.2345');
-    expect(() => assertQuantityForProduct('1.23456', { soldByWeight: true })).toThrow(
-      /decimales/i,
-    );
+    expect(() => assertQuantityForProduct('1.23456', { soldByWeight: true })).toThrow(/decimales/i);
   });
 });
 

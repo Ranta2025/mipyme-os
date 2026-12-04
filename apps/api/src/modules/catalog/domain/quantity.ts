@@ -34,6 +34,9 @@ export const CATALOG_FACTOR_MAX_SCALE = 8;
  */
 const DECIMAL = Decimal.clone({ precision: 40, toExpPos: 1e9, toExpNeg: -1e9 });
 
+/** Exclusive upper bound of a factor: `numeric(18,8)` keeps 10 integer digits. */
+const CATALOG_FACTOR_LIMIT = new DECIMAL('10000000000');
+
 /** Plain decimal literal: no separators, no hex, no `NaN`/`Infinity`. */
 const DECIMAL_LITERAL = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
@@ -106,6 +109,10 @@ export function assertPositiveFactor(input: unknown): string {
     throw new CatalogValidationError(CATALOG_VALIDATION_MESSAGES.conversionFactorInvalid, 'factor');
   }
   assertScale(value, 'factor', CATALOG_FACTOR_MAX_SCALE);
+  // `numeric(18,8)` holds at most 10 integer digits; more would fail as a 500.
+  if (value.gte(CATALOG_FACTOR_LIMIT)) {
+    throw new CatalogValidationError(CATALOG_VALIDATION_MESSAGES.conversionFactorInvalid, 'factor');
+  }
 
   return value.toString();
 }
