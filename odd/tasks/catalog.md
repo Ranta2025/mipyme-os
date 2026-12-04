@@ -46,10 +46,10 @@ Objective: phase 1, Catalog and Inventory (one document, blocks C1-C3, I1-I2, th
 - Assumptions (changeable): one currency per layer; the default currency is CUP; roles keep the identity set; `viewCatalog` for all roles, `manageCatalog` for owner and admin, `managePrices` for owner only (to fix in the first task of C1); stock below zero is a business setting off by default.
 
 ## Tasks
-- C1 (S7-S13) delegated to gentle-shell (user rule), bridge task `mipyme-c1`. Pending.
-  - T1 (S12, S13, S8-S11 data model) C1 shared first: migration, schema, domain types, contracts (DTOs, capabilities, error codes), role privilege map. One writer, committed alone.
-  - T2 (S8-S12) C1 API writer: use cases, repositories, controllers, audit, unit and e2e tests with the limited role, after T1.
-  - T3 (S7-S13) C1 docs: decision 0013 and the README, after T2.
+- C1 (S7-S13) implemented in this session (the bridge showed the only gentle agent busy: this session is it), 2026-12-03. Done; checks below.
+  - T1 (S12, S13, S8-S11 data model) C1 shared first: migration, schema, domain types, contracts (DTOs, capabilities, error codes), role privilege map. One writer, committed alone. Done cf7aa29; index-order fix d95e03b.
+  - T2 (S8-S12) C1 API writer: use cases, repositories, controllers, audit, unit and e2e tests with the limited role, after T1. Done e2060ab.
+  - T3 (S7-S13) C1 docs: decision 0013 and the README, after T2. Done.
 - T4 (S14) C2 after the open question of S14 is answered.
 - T5 (S28) UI mockups for the module, validated with the user before any web task. Also closes foundation T5.
 - T6 (S15, S16) C3 price lists.
@@ -62,3 +62,4 @@ Each block ends with docs, independent verify and native review.
 - L1: "ve a odd y revisa lo que te dice para que tengas el contexto completo y empieza a implementar si necesitas algo pregunta"
 - 2026-12-03 (user): "este proyecto es para portafolio que sea lo mas completo posible"; cost method "PEPS / FIFO por lote"; mockups "Backend primero, maquetas antes de web (recomendado)"; prices "Precio fijo por moneda, con vigencia (recomendado)".
 - 2026-12-03 (user): "si hazlo si como defines, y metele que vamos bien". Taken as: C1 goes to gentle-shell now; the permission assumptions stand; combos may contain variants (S14).
+- 2026-12-03: C1 checks at HEAD: `npm run typecheck`, `lint`, `check:arch` (13/13), unit tests (contracts 40, API 606, web 258) pass; integration 191 tests pass after adjusting two identity migration specs that listed every table; migration 0006 upgraded a database holding a business created by 0000-0005, applied twice cleanly (7 journal rows, 6 catalog tables, `mipyme_app` has INSERT but not UPDATE on `catalog_audit_log`). Two writers stalled or timed out (T1 30 min in a hung command, T2 on a model timeout); their work was reviewed and finished by the parent: index order of the composite keys in 0006 and the breakpoint pieces were fixed by hand. Not yet done: independent verify and native review of C1, the web (after mockups).
