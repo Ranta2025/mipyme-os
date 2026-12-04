@@ -957,3 +957,7 @@ Fase 1, catálogo (bloque C1): categorías en árbol, unidades con conversiones 
 productos con SKU único y códigos de barras, con las capacidades `viewCatalog` y
 `manageCatalog` y una auditoría que no se puede reescribir
 ([0013](docs/decisiones/0013-catalogo-nucleo.md)). Aún sin pantallas: primero las maquetas.
+
+Catálogo, bloque C2: variantes con SKU propio y atributos, productos de tipo servicio y
+combos con componentes (que pueden ser variantes), con un único espacio de SKU garantizado
+por la base ([0014](docs/decisiones/0014-catalogo-variantes-combos.md)).
