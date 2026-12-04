@@ -105,3 +105,45 @@ export class InvalidQuantityError extends CatalogError {
     super(CATALOG_VALIDATION_MESSAGES.quantityDecimalNotAllowed);
   }
 }
+
+/**
+ * The unit name or symbol is taken in the business, ignoring case (S9, HTTP 409).
+ *
+ * `packages/contracts` has no message for this one and this block does not edit
+ * the contract, so the sentence lives here and the interface answers it under the
+ * contract's `CONFLICT` code, next to the `name` field. Moving it to
+ * `CATALOG_ERROR_MESSAGES` is a contract change for a later task.
+ */
+export class DuplicateUnitError extends CatalogError {
+  constructor() {
+    super('Ya existe una unidad con ese nombre o símbolo.');
+  }
+}
+
+/** The pair of units already has a conversion (S9, HTTP 409). */
+export class DuplicateUnitConversionError extends CatalogError {
+  constructor() {
+    super('Ya existe una conversión entre esas unidades.');
+  }
+}
+
+/** No such conversion inside the session's business (S9, HTTP 404). */
+export class UnknownConversionError extends CatalogError {
+  constructor() {
+    super('La conversión no existe.');
+  }
+}
+
+/** The role the database returned does not carry the capability (S12, HTTP 403). */
+export class CatalogForbiddenError extends CatalogError {
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.forbidden);
+  }
+}
+
+/** The session's user is gone or deactivated (S12, HTTP 401). */
+export class CatalogUnauthenticatedError extends CatalogError {
+  constructor() {
+    super('La sesión ya no es válida.');
+  }
+}

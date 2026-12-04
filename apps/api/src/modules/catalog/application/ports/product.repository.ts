@@ -1,0 +1,76 @@
+import type { Product, Unit } from '../../domain/catalog-types';
+import type { ProductCursor } from '../../domain/product-cursor';
+
+/**
+ * Driven port: the products of the session's business (S10).
+ *
+ * Every read is scoped by `businessId` from the session (S5). A product is never
+ * deleted: it is deactivated, and the unique SKU index also keeps the SKU of a
+ * deactivated product taken, so a code that already existed cannot be handed to a
+ * second product by accident.
+ *
+ * `list` is a **keyset page** over `(lower(name), id)`: ordered, bounded by the
+ * limit the interface caps, and stable while products are created — an offset
+ * page would repeat or skip a row after an insertion. The page carries the base
+ * unit of each product, which is what every quantity is stored in (S9).
+ *
+ * `create` and `update` translate the unique violation of
+ * `catalog_product_business_sku_lower_unique` into `DuplicateSkuError`, so the
+ * database decides the SKU rule and two parallel creations leave one winner.
+ */
+export const PRODUCT_REPOSITORY = Symbol('ProductRepository');
+
+/** One product with the unit its stock is counted in. */
+export interface ProductWithUnit {
+  readonly product: Product;
+  readonly baseUnit: Unit;
+}
+
+export interface ProductPage {
+  readonly products: readonly ProductWithUnit[];
+  /** `null` when there is nothing more; the last row's key otherwise. */
+  readonly nextCursor: ProductCursor | null;
+}
+
+export interface ProductListInput {
+  readonly limit: number;
+  readonly cursor?: ProductCursor;
+}
+
+export interface NewProduct {
+  readonly businessId: string;
+  /** Already trimmed; uniqueness ignores case. */
+  readonly sku: string;
+  readonly name: string;
+  readonly categoryId: string | null;
+  readonly baseUnitId: string;
+  readonly soldByWeight: boolean;
+}
+
+export interface ProductEdit {
+  readonly id: string;
+  readonly businessId: string;
+  readonly sku: string;
+  readonly name: string;
+  readonly categoryId: string | null;
+  readonly baseUnitId: string;
+  readonly soldByWeight: boolean;
+}
+
+export interface ProductActiveChange {
+  readonly id: string;
+  readonly businessId: string;
+  readonly isActive: boolean;
+}
+
+export interface ProductRepository {
+  list(businessId: string, input: ProductListInput): Promise<ProductPage>;
+  findInBusiness(id: string, businessId: string): Promise<ProductWithUnit | undefined>;
+  /** The row lock of an edit or a state action, so two edits serialise on it. */
+  lockInBusiness(id: string, businessId: string): Promise<ProductWithUnit | undefined>;
+  /** @throws DuplicateSkuError when the business already has that SKU. */
+  create(input: NewProduct): Promise<ProductWithUnit>;
+  /** @throws DuplicateSkuError when another product holds that SKU. */
+  update(input: ProductEdit): Promise<ProductWithUnit | undefined>;
+  setActive(input: ProductActiveChange): Promise<ProductWithUnit | undefined>;
+}

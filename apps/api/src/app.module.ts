@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import type { DynamicModule, Type } from '@nestjs/common';
+import { CatalogModule } from './modules/catalog';
 import { IdentityModule } from './modules/identity';
 import type { AppConfig } from './platform/config/app.config';
 import type { PoolErrorReport } from './platform/database/postgres-connection';
@@ -29,7 +30,11 @@ export interface AppModuleOptions {
 export function createAppModule(options: AppModuleOptions): DynamicModule {
   return {
     module: AppModule,
-    imports: [PlatformModule.forRoot(options.config, options.onPoolError), IdentityModule],
+    imports: [
+      PlatformModule.forRoot(options.config, options.onPoolError),
+      IdentityModule,
+      CatalogModule,
+    ],
     controllers: [...(options.extraControllers ?? [])],
   };
 }

@@ -1,0 +1,312 @@
+import {
+  CATALOG_VALIDATION_MESSAGES,
+  type CreateProductRequest,
+  type ProductListResponse,
+  type ProductSummary,
+  type UpdateProductRequest,
+} from '@mipyme-os/contracts';
+import type { UnitOfWork } from '../../../kernel/unit-of-work';
+import type { CatalogActorRepository } from './ports/catalog-actor.repository';
+import type { CatalogAuditRepository } from './ports/catalog-audit.repository';
+import type { CategoryRepository } from './ports/category.repository';
+import type { ProductRepository, ProductWithUnit } from './ports/product.repository';
+import type { UnitRepository } from './ports/unit.repository';
+import type { CatalogSession } from './catalog-actor';
+import { requireCatalogManager, requireCatalogViewer } from './catalog-actor';
+import { toProductSummary } from './catalog-views';
+import {
+  CatalogValidationError,
+  UnknownCategoryError,
+  UnknownProductError,
+  UnknownUnitError,
+} from '../domain/catalog-errors';
+import { assertProductName, assertProductSku } from '../domain/catalog-values';
+import { isCatalogProductType } from '../domain/catalog-types';
+import { encodeProductCursor } from '../domain/product-cursor';
+import type { Product } from '../domain/catalog-types';
+import type { Clock } from '../domain/ports/clock.port';
+
+/**
+ * Products of the session's business (S10).
+ *
+ * A product is never deleted: it is deactivated and can come back, and the unique
+ * SKU index keeps the code of a deactivated product taken so it cannot be handed
+ * to a second product by accident. The base unit is the unit its stock is counted
+ * in, so every quantity of the product is stored in it (S9).
+ *
+ * The list is a bounded keyset page ordered by name ignoring case; the interface
+ * caps the page at the contract's maximum, so asking for more rows never turns
+ * into an unbounded read. The cursor is opaque and comes back unchanged.
+ *
+ * Every change appends its audit row with only the fields that changed, in the
+ * same unit of work as the change (S12). Repeating the stored state is not a
+ * change and writes nothing.
+ *
+ * The kind of product is checked again here even though the interface validates
+ * it: `stockable` is the only kind this block implements, and a service call from
+ * a future feature must not be able to store a kind nobody implemented.
+ */
+export const PRODUCT_SERVICE = Symbol('ProductService');
+
+export interface ProductServiceDependencies {
+  readonly unitOfWork: UnitOfWork;
+  readonly actors: CatalogActorRepository;
+  readonly products: ProductRepository;
+  readonly categories: CategoryRepository;
+  readonly units: UnitRepository;
+  readonly audit: CatalogAuditRepository;
+  readonly clock: Clock;
+}
+
+export interface ProductListQuery {
+  readonly limit: number;
+  readonly cursor?: { readonly name: string; readonly id: string };
+}
+
+export class ProductService {
+  constructor(private readonly deps: ProductServiceDependencies) {}
+
+  /** `GET /catalog/products`: ordered by name, bounded page (S10). */
+  async list(session: CatalogSession, query: ProductListQuery): Promise<ProductListResponse> {
+    return await this.deps.unitOfWork.run(async () => {
+      const actor = await requireCatalogViewer(this.deps.actors, session);
+      const page = await this.deps.products.list(actor.businessId, query);
+      return {
+        products: page.products.map(toProductSummary),
+        nextCursor: page.nextCursor === null ? null : encodeProductCursor(page.nextCursor),
+      };
+    });
+  }
+
+  /** `GET /catalog/products/:productId` (S10). */
+  async get(session: CatalogSession, productId: string): Promise<ProductSummary> {
+    return await this.deps.unitOfWork.run(async () => {
+      const actor = await requireCatalogViewer(this.deps.actors, session);
+      const found = await this.deps.products.findInBusiness(productId, actor.businessId);
+      if (found === undefined) {
+        throw new UnknownProductError();
+      }
+      return toProductSummary(found);
+    });
+  }
+
+  /** `POST /catalog/products` (S10). */
+  async create(session: CatalogSession, input: CreateProductRequest): Promise<ProductSummary> {
+    return await this.deps.unitOfWork.run(async () => {
+      const now = this.deps.clock.now();
+      const actor = await requireCatalogManager(this.deps.actors, session);
+      if (!isCatalogProductType(input.type)) {
+        throw new CatalogValidationError(CATALOG_VALIDATION_MESSAGES.productTypeInvalid, 'type');
+      }
+      const sku = assertProductSku(input.sku);
+      const name = assertProductName(input.name);
+      const categoryId = await this.requireCategory(input.categoryId, actor.businessId);
+      const baseUnitId = await this.requireUnit(input.baseUnitId, actor.businessId);
+
+      const created = await this.deps.products.create({
+        businessId: actor.businessId,
+        sku,
+        name,
+        categoryId,
+        baseUnitId,
+        soldByWeight: input.soldByWeight,
+      });
+      await this.deps.audit.append({
+        businessId: actor.businessId,
+        event: 'product_created',
+        actorUserId: actor.id,
+        targetKind: 'product',
+        targetId: created.product.id,
+        oldValues: null,
+        newValues: {
+          sku: created.product.sku,
+          name: created.product.name,
+          categoryId: created.product.categoryId,
+          baseUnitId: created.product.baseUnitId,
+          soldByWeight: created.product.soldByWeight,
+        },
+        occurredAt: now,
+      });
+      return toProductSummary(created);
+    });
+  }
+
+  /** `PATCH /catalog/products/:productId` (S10): the editable fields, sent whole. */
+  async update(
+    session: CatalogSession,
+    productId: string,
+    input: UpdateProductRequest,
+  ): Promise<ProductSummary> {
+    return await this.deps.unitOfWork.run(async () => {
+      const now = this.deps.clock.now();
+      const actor = await requireCatalogManager(this.deps.actors, session);
+      const current = await this.deps.products.lockInBusiness(productId, actor.businessId);
+      if (current === undefined) {
+        throw new UnknownProductError();
+      }
+      const sku = assertProductSku(input.sku);
+      const name = assertProductName(input.name);
+      const categoryId = await this.requireCategory(input.categoryId, actor.businessId);
+      const baseUnitId = await this.requireUnit(input.baseUnitId, actor.businessId);
+
+      const changes = changedFields(current.product, {
+        sku,
+        name,
+        categoryId,
+        baseUnitId,
+        soldByWeight: input.soldByWeight,
+      });
+      if (changes === undefined) {
+        return toProductSummary(current);
+      }
+
+      const updated = await this.deps.products.update({
+        id: current.product.id,
+        businessId: actor.businessId,
+        sku,
+        name,
+        categoryId,
+        baseUnitId,
+        soldByWeight: input.soldByWeight,
+      });
+      if (updated === undefined) {
+        throw new UnknownProductError();
+      }
+      await this.deps.audit.append({
+        businessId: actor.businessId,
+        event: 'product_updated',
+        actorUserId: actor.id,
+        targetKind: 'product',
+        targetId: updated.product.id,
+        oldValues: changes.oldValues,
+        newValues: changes.newValues,
+        occurredAt: now,
+      });
+      return toProductSummary(updated);
+    });
+  }
+
+  /** `POST /catalog/products/:productId/deactivate`: never deleted (S10). */
+  async deactivate(session: CatalogSession, productId: string): Promise<ProductSummary> {
+    return await this.setActive(session, productId, false);
+  }
+
+  /** `POST /catalog/products/:productId/reactivate` (S10). */
+  async reactivate(session: CatalogSession, productId: string): Promise<ProductSummary> {
+    return await this.setActive(session, productId, true);
+  }
+
+  private async setActive(
+    session: CatalogSession,
+    productId: string,
+    isActive: boolean,
+  ): Promise<ProductSummary> {
+    return await this.deps.unitOfWork.run(async () => {
+      const now = this.deps.clock.now();
+      const actor = await requireCatalogManager(this.deps.actors, session);
+      const current = await this.deps.products.lockInBusiness(productId, actor.businessId);
+      if (current === undefined) {
+        throw new UnknownProductError();
+      }
+      if (current.product.isActive === isActive) {
+        return toProductSummary(current);
+      }
+      const updated = await this.deps.products.setActive({
+        id: current.product.id,
+        businessId: actor.businessId,
+        isActive,
+      });
+      if (updated === undefined) {
+        throw new UnknownProductError();
+      }
+      await this.deps.audit.append({
+        businessId: actor.businessId,
+        event: isActive ? 'product_reactivated' : 'product_deactivated',
+        actorUserId: actor.id,
+        targetKind: 'product',
+        targetId: updated.product.id,
+        oldValues: { isActive: current.product.isActive },
+        newValues: { isActive: updated.product.isActive },
+        occurredAt: now,
+      });
+      return toProductSummary(updated);
+    });
+  }
+
+  /** A category reference of the body, inside the session's business (S8, S10). */
+  private async requireCategory(
+    categoryId: string | null,
+    businessId: string,
+  ): Promise<string | null> {
+    if (categoryId === null) {
+      return null;
+    }
+    const category = await this.deps.categories.findInBusiness(categoryId, businessId);
+    if (category === undefined) {
+      throw new UnknownCategoryError();
+    }
+    return category.id;
+  }
+
+  /** The base unit of the product, inside the session's business (S9, S10). */
+  private async requireUnit(unitId: string, businessId: string): Promise<string> {
+    const unit = await this.deps.units.findInBusiness(unitId, businessId);
+    if (unit === undefined) {
+      throw new UnknownUnitError();
+    }
+    return unit.id;
+  }
+}
+
+interface ChangedFields {
+  readonly oldValues: Readonly<Record<string, string | boolean | null>>;
+  readonly newValues: Readonly<Record<string, string | boolean | null>>;
+}
+
+/**
+ * The fields an edit changes, or `undefined` when it changes nothing: only those
+ * differences are what the audit row keeps, so the trail says what moved instead
+ * of repeating the whole row (S12).
+ */
+function changedFields(
+  current: Product,
+  next: {
+    readonly sku: string;
+    readonly name: string;
+    readonly categoryId: string | null;
+    readonly baseUnitId: string;
+    readonly soldByWeight: boolean;
+  },
+): ChangedFields | undefined {
+  const oldValues: Record<string, string | boolean | null> = {};
+  const newValues: Record<string, string | boolean | null> = {};
+
+  if (current.sku !== next.sku) {
+    oldValues['sku'] = current.sku;
+    newValues['sku'] = next.sku;
+  }
+  if (current.name !== next.name) {
+    oldValues['name'] = current.name;
+    newValues['name'] = next.name;
+  }
+  if (current.categoryId !== next.categoryId) {
+    oldValues['categoryId'] = current.categoryId;
+    newValues['categoryId'] = next.categoryId;
+  }
+  if (current.baseUnitId !== next.baseUnitId) {
+    oldValues['baseUnitId'] = current.baseUnitId;
+    newValues['baseUnitId'] = next.baseUnitId;
+  }
+  if (current.soldByWeight !== next.soldByWeight) {
+    oldValues['soldByWeight'] = current.soldByWeight;
+    newValues['soldByWeight'] = next.soldByWeight;
+  }
+
+  if (Object.keys(oldValues).length === 0) {
+    return undefined;
+  }
+  return { oldValues, newValues };
+}
+
+/** Keeps the type of the repository row visible to the reader of this file. */
+export type { ProductWithUnit };

@@ -102,6 +102,13 @@ describe('every registered route declares how it is protected (S12)', () => {
         'BranchesController.reactivate',
         'AuditController.list',
         'BackupsController.read',
+        'CategoriesController.list',
+        'CategoriesController.create',
+        'UnitsController.list',
+        'UnitsController.addConversion',
+        'ProductsController.list',
+        'ProductsController.addBarcode',
+        'BarcodesController.lookup',
       ]),
     );
   });
@@ -144,6 +151,30 @@ describe('every registered route declares how it is protected (S12)', () => {
       'BranchesController.reactivate': { kind: 'permission', permission: 'manageBranches' },
       'AuditController.list': { kind: 'permission', permission: 'viewAudit' },
       'BackupsController.read': { kind: 'permission', permission: 'viewBackups' },
+      'CategoriesController.list': { kind: 'permission', permission: 'viewCatalog' },
+      'CategoriesController.create': { kind: 'permission', permission: 'manageCatalog' },
+      'CategoriesController.update': { kind: 'permission', permission: 'manageCatalog' },
+      'CategoriesController.deactivate': { kind: 'permission', permission: 'manageCatalog' },
+      'CategoriesController.reactivate': { kind: 'permission', permission: 'manageCatalog' },
+      'UnitsController.list': { kind: 'permission', permission: 'viewCatalog' },
+      'UnitsController.create': { kind: 'permission', permission: 'manageCatalog' },
+      'UnitsController.update': { kind: 'permission', permission: 'manageCatalog' },
+      'UnitsController.deactivate': { kind: 'permission', permission: 'manageCatalog' },
+      'UnitsController.reactivate': { kind: 'permission', permission: 'manageCatalog' },
+      'UnitsController.listConversions': { kind: 'permission', permission: 'viewCatalog' },
+      'UnitsController.addConversion': { kind: 'permission', permission: 'manageCatalog' },
+      'UnitsController.updateConversion': { kind: 'permission', permission: 'manageCatalog' },
+      'ProductsController.list': { kind: 'permission', permission: 'viewCatalog' },
+      'ProductsController.create': { kind: 'permission', permission: 'manageCatalog' },
+      'ProductsController.get': { kind: 'permission', permission: 'viewCatalog' },
+      'ProductsController.update': { kind: 'permission', permission: 'manageCatalog' },
+      'ProductsController.deactivate': { kind: 'permission', permission: 'manageCatalog' },
+      'ProductsController.reactivate': { kind: 'permission', permission: 'manageCatalog' },
+      'ProductsController.listBarcodes': { kind: 'permission', permission: 'viewCatalog' },
+      'ProductsController.addBarcode': { kind: 'permission', permission: 'manageCatalog' },
+      'BarcodesController.lookup': { kind: 'permission', permission: 'viewCatalog' },
+      'BarcodesController.get': { kind: 'permission', permission: 'viewCatalog' },
+      'BarcodesController.deactivate': { kind: 'permission', permission: 'manageCatalog' },
       'SessionController.changePassword': { kind: 'any-signed-in' },
       'SessionController.logout': { kind: 'any-signed-in' },
       'SessionController.session': { kind: 'any-signed-in' },
@@ -178,6 +209,66 @@ describe('every registered route declares how it is protected (S12)', () => {
       .filter((route) => route.controller === 'AuditController')
       .map((route) => route.path);
     expect(auditPaths).toEqual(['/']);
+  });
+
+  it('names the catalog actions on the paths of the contract (S8-S11)', () => {
+    const byController = (controller: string): readonly string[] =>
+      routes
+        .filter((route) => route.controller === controller)
+        .map((route) => route.path)
+        .sort();
+
+    expect(byController('CategoriesController')).toEqual(
+      ['/', '/', ':categoryId', ':categoryId/deactivate', ':categoryId/reactivate'].sort(),
+    );
+    expect(byController('UnitsController')).toEqual(
+      [
+        '/',
+        '/',
+        ':unitId',
+        ':unitId/deactivate',
+        ':unitId/reactivate',
+        ':unitId/conversions',
+        ':unitId/conversions',
+        ':unitId/conversions/:conversionId',
+      ].sort(),
+    );
+    expect(byController('ProductsController')).toEqual(
+      [
+        '/',
+        '/',
+        ':productId',
+        ':productId',
+        ':productId/deactivate',
+        ':productId/reactivate',
+        ':productId/barcodes',
+        ':productId/barcodes',
+      ].sort(),
+    );
+    expect(byController('BarcodesController')).toEqual(
+      ['lookup', ':barcodeId', ':barcodeId/deactivate'].sort(),
+    );
+  });
+
+  it('leaves no catalog route public and gives each one of the two capabilities (S12)', () => {
+    const catalogRoutes = routes.filter((route) =>
+      [
+        'CategoriesController',
+        'UnitsController',
+        'ProductsController',
+        'BarcodesController',
+      ].includes(route.controller),
+    );
+
+    expect(catalogRoutes.length).toBeGreaterThanOrEqual(24);
+    for (const route of catalogRoutes) {
+      expect(route.isPublic, `${route.controller}.${route.handler}`).toBe(false);
+      expect(
+        route.declaration?.kind === 'permission' &&
+          ['viewCatalog', 'manageCatalog'].includes(route.declaration.permission),
+        `${route.controller}.${route.handler}`,
+      ).toBe(true);
+    }
   });
 
   it('names the backup status read on the path of the contract (S51)', () => {
