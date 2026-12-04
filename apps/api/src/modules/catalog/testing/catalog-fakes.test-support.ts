@@ -577,7 +577,7 @@ export class FakeBarcodeRepository implements BarcodeRepository {
     if (clash) {
       return Promise.reject(new DuplicateBarcodeError());
     }
-    const barcode: Barcode = { id: randomUUID(), isActive: true, ...input };
+    const barcode: Barcode = { id: randomUUID(), isActive: true, variantId: null, ...input };
     this.store.barcodes.push(barcode);
     return Promise.resolve(barcode);
   }

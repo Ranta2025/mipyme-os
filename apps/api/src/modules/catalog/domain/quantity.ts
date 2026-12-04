@@ -56,6 +56,10 @@ const FIELD_LABELS: Readonly<Record<CatalogField, string>> = {
   code: 'código de barras',
   unitId: 'unidad',
   quantity: 'cantidad',
+  attributes: 'atributos',
+  variantId: 'variante',
+  components: 'componentes',
+  trackingMode: 'modo de rastreo',
 };
 
 /** A decimal the caller tried to pass as a `number` or as a non-decimal text. */

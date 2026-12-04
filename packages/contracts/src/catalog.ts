@@ -1,6 +1,6 @@
 /**
- * Catalog contracts: categories, units and conversions, products and barcodes
- * (S8-S12 of the catalog specification).
+ * Catalog contracts: categories, units and conversions, products, variants,
+ * combos and barcodes (S8-S12 and S29-S32 of the catalog specification).
  *
  * Shape rules that hold for every type here:
  *
@@ -130,11 +130,14 @@ export function catalogBarcodeLookupPath(code: string): string {
 }
 
 /**
- * Product kinds of block C1 (S10). `stockable` is the only one now; S14 adds
- * `service`, `combo` and the variants, and the column's check is rewritten by that
- * migration instead of being wide open today.
+ * Product kinds of the catalog (S10, S14). `stockable` counts stock, a `service`
+ * has none and is always tracked as `none` (S29), and a `combo` has no stock of
+ * its own either: it is the list of components of S32.
+ *
+ * The kind is chosen when the product is created and cannot change afterwards
+ * (S14), so it never appears in `UpdateProductRequest`.
  */
-export const CATALOG_PRODUCT_TYPES = ['stockable'] as const;
+export const CATALOG_PRODUCT_TYPES = ['stockable', 'service', 'combo'] as const;
 
 /** One product kind of the closed set above. */
 export type CatalogProductType = (typeof CATALOG_PRODUCT_TYPES)[number];
@@ -172,6 +175,13 @@ export const CATALOG_AUDIT_EVENTS = [
   'product_reactivated',
   'barcode_created',
   'barcode_deactivated',
+  /** S30, S33: a variant is created, edited, deactivated and reactivated. */
+  'variant_created',
+  'variant_updated',
+  'variant_deactivated',
+  'variant_reactivated',
+  /** S32, S33: the components of a combo are replaced as a whole, old and new. */
+  'combo_components_replaced',
 ] as const;
 
 /** One event name of the closed set above. */
@@ -184,6 +194,10 @@ export const CATALOG_AUDIT_TARGET_KINDS = [
   'unit_conversion',
   'product',
   'barcode',
+  /** S30: one variant of a product. */
+  'variant',
+  /** S32: the component list of a combo, recorded against the combo product. */
+  'combo',
 ] as const;
 
 /** One target kind of the closed set above. */
@@ -399,6 +413,120 @@ export interface UpdateProductRequest {
 }
 
 /**
+ * Attributes of a variant (S30): `{"Talla":"M","Color":"Rojo"}`, 1 to 5 of them,
+ * each name and each value trimmed and at most 40 characters.
+ *
+ * The map is what identifies the variant inside its product: the combination is
+ * unique per product ignoring case and ignoring the order of the keys, so
+ * `{"Talla":"M","Color":"Rojo"}` and `{"color":"rojo","talla":"m"}` are the
+ * same combination and the second one is the 409 of the contract.
+ */
+export type VariantAttributes = Readonly<Record<string, string>>;
+
+/** Attributes of one variant must number between 1 and this value (S30). */
+export const CATALOG_VARIANT_ATTRIBUTES_MAX = 5;
+
+/** Longest name or value of one attribute, after trimming (S30). */
+export const CATALOG_VARIANT_ATTRIBUTE_TEXT_MAX_LENGTH = 40;
+
+/**
+ * One variant of a stockable product (S30): its own SKU (same namespace as the
+ * product SKUs, unique per business ignoring case), a name, the attribute map and
+ * an active state. A variant is never deleted: it is deactivated and reactivated.
+ */
+export interface VariantSummary {
+  readonly id: string;
+  /** The product it belongs to; variants are refused on a service or a combo. */
+  readonly productId: string;
+  /** Trimmed, 1 to 40 characters, unique per business ignoring case (S30). */
+  readonly sku: string;
+  /** Trimmed, 1 to 120 characters, for example `M / Rojo`. */
+  readonly name: string;
+  /** 1 to 5 trimmed attributes; the combination is unique per product (S30). */
+  readonly attributes: VariantAttributes;
+  readonly isActive: boolean;
+}
+
+/** Body of `GET /api/v1/catalog/products/:productId/variants`. */
+export interface VariantListResponse {
+  readonly variants: readonly VariantSummary[];
+}
+
+/** Result of creating, editing, deactivating or reactivating one variant. */
+export interface VariantResponse {
+  readonly variant: VariantSummary;
+}
+
+/** Body of `POST /api/v1/catalog/products/:productId/variants` (S30). */
+export interface CreateVariantRequest {
+  readonly sku: string;
+  readonly name: string;
+  readonly attributes: VariantAttributes;
+}
+
+/** Body of `PATCH /api/v1/catalog/products/:productId/variants/:variantId`: sent whole. */
+export interface UpdateVariantRequest {
+  readonly sku: string;
+  readonly name: string;
+  readonly attributes: VariantAttributes;
+}
+
+/** Most components a combo may have (S32). */
+export const CATALOG_COMBO_COMPONENTS_MAX = 50;
+
+/**
+ * One component of a combo, as a request names it (S32): a product of the
+ * business, optionally one of its variants, and a quantity in the base unit of
+ * that product.
+ *
+ * The quantity is an exact decimal string and greater than zero; it carries
+ * decimals only when the component product is sold by weight.
+ */
+export interface ComboComponentInput {
+  readonly productId: string;
+  /** `null` when the component product has no variants; required when it has. */
+  readonly variantId: string | null;
+  readonly quantity: string;
+}
+
+/**
+ * One component of a combo as the combo view shows it (S32, S33).
+ *
+ * `name`, `sku` and `isActive` describe what the component names: the variant
+ * when it names one, otherwise the product. A deactivated component is reported
+ * with `isActive: false` instead of being hidden.
+ */
+export interface ComboComponentSummary {
+  readonly productId: string;
+  readonly variantId: string | null;
+  /** Exact decimal string greater than zero, in the base unit of the product. */
+  readonly quantity: string;
+  readonly name: string;
+  readonly sku: string;
+  readonly isActive: boolean;
+}
+
+/** The component list of one combo product (S32), in the order it was sent. */
+export interface ComboSummary {
+  readonly productId: string;
+  readonly components: readonly ComboComponentSummary[];
+}
+
+/** Result of replacing the components of one combo. */
+export interface ComboResponse {
+  readonly combo: ComboSummary;
+}
+
+/**
+ * Body of the request that replaces the components of a combo (S32): the whole
+ * list, in one transaction, audited with the old and the new list. Between 1 and
+ * `CATALOG_COMBO_COMPONENTS_MAX` components.
+ */
+export interface ReplaceComboComponentsRequest {
+  readonly components: readonly ComboComponentInput[];
+}
+
+/**
  * One barcode of a product (S11). The code is unique per business, and the
  * optional `unitId` is the unit the code stands for: a box code sells a box even
  * though stock is counted in the base unit.
@@ -408,6 +536,11 @@ export interface BarcodeSummary {
   /** Trimmed, 1 to 64 characters, unique per business. */
   readonly code: string;
   readonly productId: string;
+  /**
+   * The variant the code stands for (S31). Required when the product has
+   * variants, refused when it has none; `null` for a product without variants.
+   */
+  readonly variantId: string | null;
   readonly unitId: string | null;
   readonly isActive: boolean;
 }
@@ -422,19 +555,27 @@ export interface BarcodeResponse {
   readonly barcode: BarcodeSummary;
 }
 
-/** Body of `POST /api/v1/catalog/products/:productId/barcodes` (S11). */
+/** Body of `POST /api/v1/catalog/products/:productId/barcodes` (S11, S31). */
 export interface CreateBarcodeRequest {
   readonly code: string;
+  /**
+   * The variant the code stands for (S31): required when the product has
+   * variants, refused when it has none, `null` otherwise.
+   */
+  readonly variantId: string | null;
   /** `null` means the code stands for the base unit of the product. */
   readonly unitId: string | null;
 }
 
 /**
- * Body of `GET /api/v1/catalog/barcodes/lookup?code=…` (S11): the product the
- * code belongs to and the unit it stands for, which is what a sale needs.
+ * Body of `GET /api/v1/catalog/barcodes/lookup?code=…` (S11, S31): the product
+ * the code belongs to, the variant it stands for (or `null`) and the unit, which
+ * is what a sale needs.
  */
 export interface BarcodeLookupResponse {
   readonly product: ProductSummary;
+  /** `null` when the product has no variants, or the code names none of them. */
+  readonly variant: VariantSummary | null;
   readonly unit: UnitSummary | null;
 }
 
@@ -468,6 +609,34 @@ export const CATALOG_ERROR_CODES = {
   forbidden: 'FORBIDDEN',
   /** 400, `VALIDATION_ERROR`: a rejected catalog body, next to its field. */
   validation: 'VALIDATION_ERROR',
+  /** 400, `VALIDATION_ERROR`: a service or a combo with a tracking mode (S29, S32). */
+  serviceWithTrackingMode: 'VALIDATION_ERROR',
+  /** 400, `VALIDATION_ERROR`: variants on a product that is not stockable (S30). */
+  variantRequiresStockableProduct: 'VALIDATION_ERROR',
+  /** 409, `CONFLICT`: the attribute combination already exists in the product (S30). */
+  duplicateVariantCombination: 'CONFLICT',
+  /** 404, `NOT_FOUND`: no such variant inside the session's business (S30). */
+  unknownVariant: 'NOT_FOUND',
+  /** 400, `VALIDATION_ERROR`: the product has variants and the code names none (S31). */
+  barcodeVariantRequired: 'VALIDATION_ERROR',
+  /** 400, `VALIDATION_ERROR`: the product has no variants and the code names one (S31). */
+  barcodeVariantNotAllowed: 'VALIDATION_ERROR',
+  /** 400, `VALIDATION_ERROR`: a combo without components (S32). */
+  comboComponentsRequired: 'VALIDATION_ERROR',
+  /** 400, `VALIDATION_ERROR`: more than 50 components (S32). */
+  comboComponentsTooMany: 'VALIDATION_ERROR',
+  /** 400, `VALIDATION_ERROR`: a combo inside a combo (S32). */
+  comboNesting: 'VALIDATION_ERROR',
+  /** 400, `VALIDATION_ERROR`: a combo that contains itself (S32). */
+  comboSelfReference: 'VALIDATION_ERROR',
+  /** 400, `VALIDATION_ERROR`: a component of a product that has variants names none (S32). */
+  componentVariantRequired: 'VALIDATION_ERROR',
+  /** 400, `VALIDATION_ERROR`: a component names a variant of a product without any (S32). */
+  componentVariantNotAllowed: 'VALIDATION_ERROR',
+  /** 400, `VALIDATION_ERROR`: the same product and variant twice in one combo (S32). */
+  duplicateComboComponent: 'VALIDATION_ERROR',
+  /** 409, `CONFLICT`: the kind of a product is chosen at creation and never changes (S14). */
+  productTypeChange: 'CONFLICT',
 } as const;
 
 /** Any code `CATALOG_ERROR_CODES` maps to. */
@@ -493,6 +662,24 @@ export const CATALOG_ERROR_MESSAGES = {
   invalidQuantity: 'Solo los productos que se venden por peso admiten cantidades decimales.',
   forbidden: 'No tienes permiso para realizar esta acción.',
   validation: 'Revisa los datos del formulario.',
+  serviceWithTrackingMode:
+    'Un servicio o un combo no se rastrean por lote ni por número de serie.',
+  variantRequiresStockableProduct: 'Solo un producto almacenable puede tener variantes.',
+  duplicateVariantCombination: 'Ya existe una variante con esa combinación de atributos.',
+  unknownVariant: 'La variante no existe.',
+  barcodeVariantRequired:
+    'Ese producto tiene variantes: el código de barras debe indicar una.',
+  barcodeVariantNotAllowed:
+    'Ese producto no tiene variantes: el código de barras no puede indicar una.',
+  comboComponentsRequired: 'El combo necesita al menos un componente.',
+  comboComponentsTooMany: 'Un combo no puede tener más de 50 componentes.',
+  comboNesting: 'Un combo no puede contener otro combo.',
+  comboSelfReference: 'Un combo no puede contenerse a sí mismo.',
+  componentVariantRequired: 'Ese producto tiene variantes: el componente debe indicar una.',
+  componentVariantNotAllowed:
+    'Ese producto no tiene variantes: el componente no puede indicar una.',
+  duplicateComboComponent: 'Ese producto y esa variante ya están en el combo.',
+  productTypeChange: 'El tipo de producto no se puede cambiar.',
 } as const;
 
 /**
@@ -521,6 +708,18 @@ export const CATALOG_VALIDATION_MESSAGES = {
   productNameInvalid: 'El nombre del producto contiene caracteres no válidos.',
   productTypeInvalid: 'El tipo de producto seleccionado no es válido.',
   productBaseUnitRequired: 'La unidad base es obligatoria.',
+  variantNameRequired: 'El nombre de la variante es obligatorio.',
+  variantNameTooLong: 'El nombre de la variante no puede superar los 120 caracteres.',
+  variantNameInvalid: 'El nombre de la variante contiene caracteres no válidos.',
+  variantAttributesInvalid: 'Los atributos de la variante no tienen un formato válido.',
+  variantAttributesRequired: 'La variante necesita al menos un atributo.',
+  variantAttributesTooMany: 'Una variante no puede tener más de 5 atributos.',
+  variantAttributeNameRequired: 'El nombre del atributo es obligatorio.',
+  variantAttributeNameTooLong: 'El nombre del atributo no puede superar los 40 caracteres.',
+  variantAttributeValueRequired: 'El valor del atributo es obligatorio.',
+  variantAttributeValueTooLong: 'El valor del atributo no puede superar los 40 caracteres.',
+  variantAttributeInvalid: 'El atributo contiene caracteres no válidos.',
+  variantAttributeDuplicate: 'El atributo está repetido.',
   barcodeCodeRequired: 'El código de barras es obligatorio.',
   barcodeCodeTooLong: 'El código de barras no puede superar los 64 caracteres.',
   barcodeCodeInvalid: 'El código de barras contiene caracteres no válidos.',
@@ -545,7 +744,11 @@ export type CatalogField =
   | 'soldByWeight'
   | 'code'
   | 'unitId'
-  | 'quantity';
+  | 'quantity'
+  | 'attributes'
+  | 'variantId'
+  | 'components'
+  | 'trackingMode';
 
 /**
  * Every catalog validation message, mapped to the input that produced it. A
@@ -579,9 +782,36 @@ export const CATALOG_VALIDATION_FIELD_BY_MESSAGE: Readonly<Record<string, Catalo
   [CATALOG_VALIDATION_MESSAGES.quantityDecimalNotAllowed]: 'quantity',
   [CATALOG_VALIDATION_MESSAGES.quantityScale]: 'quantity',
   [CATALOG_VALIDATION_MESSAGES.quantityNotPositive]: 'quantity',
+  [CATALOG_VALIDATION_MESSAGES.variantNameRequired]: 'name',
+  [CATALOG_VALIDATION_MESSAGES.variantNameTooLong]: 'name',
+  [CATALOG_VALIDATION_MESSAGES.variantNameInvalid]: 'name',
+  [CATALOG_VALIDATION_MESSAGES.variantAttributesInvalid]: 'attributes',
+  [CATALOG_VALIDATION_MESSAGES.variantAttributesRequired]: 'attributes',
+  [CATALOG_VALIDATION_MESSAGES.variantAttributesTooMany]: 'attributes',
+  [CATALOG_VALIDATION_MESSAGES.variantAttributeNameRequired]: 'attributes',
+  [CATALOG_VALIDATION_MESSAGES.variantAttributeNameTooLong]: 'attributes',
+  [CATALOG_VALIDATION_MESSAGES.variantAttributeValueRequired]: 'attributes',
+  [CATALOG_VALIDATION_MESSAGES.variantAttributeValueTooLong]: 'attributes',
+  [CATALOG_VALIDATION_MESSAGES.variantAttributeInvalid]: 'attributes',
+  [CATALOG_VALIDATION_MESSAGES.variantAttributeDuplicate]: 'attributes',
   // The duplicates are 409s, not validation errors, and they still belong next
   // to the field that produced them (S8-S11).
   [CATALOG_ERROR_MESSAGES.duplicateSku]: 'sku',
   [CATALOG_ERROR_MESSAGES.duplicateBarcode]: 'code',
   [CATALOG_ERROR_MESSAGES.duplicateCategoryName]: 'name',
+  // S14 and S29-S32: the C2 refusals, next to the input that caused each one.
+  [CATALOG_ERROR_MESSAGES.serviceWithTrackingMode]: 'trackingMode',
+  [CATALOG_ERROR_MESSAGES.variantRequiresStockableProduct]: 'type',
+  [CATALOG_ERROR_MESSAGES.productTypeChange]: 'type',
+  [CATALOG_ERROR_MESSAGES.duplicateVariantCombination]: 'attributes',
+  [CATALOG_ERROR_MESSAGES.unknownVariant]: 'variantId',
+  [CATALOG_ERROR_MESSAGES.barcodeVariantRequired]: 'variantId',
+  [CATALOG_ERROR_MESSAGES.barcodeVariantNotAllowed]: 'variantId',
+  [CATALOG_ERROR_MESSAGES.comboComponentsRequired]: 'components',
+  [CATALOG_ERROR_MESSAGES.comboComponentsTooMany]: 'components',
+  [CATALOG_ERROR_MESSAGES.comboNesting]: 'components',
+  [CATALOG_ERROR_MESSAGES.comboSelfReference]: 'components',
+  [CATALOG_ERROR_MESSAGES.componentVariantRequired]: 'components',
+  [CATALOG_ERROR_MESSAGES.componentVariantNotAllowed]: 'components',
+  [CATALOG_ERROR_MESSAGES.duplicateComboComponent]: 'components',
 };

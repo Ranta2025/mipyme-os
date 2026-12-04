@@ -1,4 +1,4 @@
-import { CATALOG_VALIDATION_MESSAGES } from '@mipyme-os/contracts';
+import { CATALOG_VALIDATION_MESSAGES, type CatalogField } from '@mipyme-os/contracts';
 import { CatalogValidationError } from './catalog-errors';
 
 /**
@@ -41,11 +41,17 @@ interface TextRules {
   readonly tooLong: string;
   readonly invalid: string;
   readonly pattern?: RegExp;
-  readonly field: 'name' | 'symbol' | 'sku' | 'code';
+  readonly field: CatalogField;
 }
 
-/** Shared rule: trimmed, required, bounded, without control characters. */
-function assertText(value: unknown, rules: TextRules): string {
+/**
+ * Shared rule: trimmed, required, bounded, without control characters.
+ *
+ * Exported because block C2 validates the same kind of text with its own
+ * messages and its own bounds: a variant name, the name and the value of an
+ * attribute (S30). One rule, one place.
+ */
+export function assertCatalogText(value: unknown, rules: TextRules): string {
   const trimmed = typeof value === 'string' ? normalizeCatalogText(value) : '';
 
   if (trimmed === '') {
@@ -66,7 +72,7 @@ function assertText(value: unknown, rules: TextRules): string {
 
 /** A category name: trimmed, 1 to 80 characters (S8). */
 export function assertCategoryName(value: unknown): string {
-  return assertText(value, {
+  return assertCatalogText(value, {
     maxLength: CATEGORY_NAME_MAX_LENGTH,
     required: CATALOG_VALIDATION_MESSAGES.categoryNameRequired,
     tooLong: CATALOG_VALIDATION_MESSAGES.categoryNameTooLong,
@@ -77,7 +83,7 @@ export function assertCategoryName(value: unknown): string {
 
 /** A unit name: trimmed, 1 to 40 characters (S9). */
 export function assertUnitName(value: unknown): string {
-  return assertText(value, {
+  return assertCatalogText(value, {
     maxLength: UNIT_NAME_MAX_LENGTH,
     required: CATALOG_VALIDATION_MESSAGES.unitNameRequired,
     tooLong: CATALOG_VALIDATION_MESSAGES.unitNameTooLong,
@@ -88,7 +94,7 @@ export function assertUnitName(value: unknown): string {
 
 /** A unit symbol: trimmed, 1 to 10 characters (S9). */
 export function assertUnitSymbol(value: unknown): string {
-  return assertText(value, {
+  return assertCatalogText(value, {
     maxLength: UNIT_SYMBOL_MAX_LENGTH,
     required: CATALOG_VALIDATION_MESSAGES.unitSymbolRequired,
     tooLong: CATALOG_VALIDATION_MESSAGES.unitSymbolTooLong,
@@ -99,7 +105,7 @@ export function assertUnitSymbol(value: unknown): string {
 
 /** A product name: trimmed, 1 to 120 characters (S10). */
 export function assertProductName(value: unknown): string {
-  return assertText(value, {
+  return assertCatalogText(value, {
     maxLength: PRODUCT_NAME_MAX_LENGTH,
     required: CATALOG_VALIDATION_MESSAGES.productNameRequired,
     tooLong: CATALOG_VALIDATION_MESSAGES.productNameTooLong,
@@ -110,7 +116,7 @@ export function assertProductName(value: unknown): string {
 
 /** A SKU: trimmed, 1 to 40 characters, letters, digits, point, hyphen, underscore (S10). */
 export function assertProductSku(value: unknown): string {
-  return assertText(value, {
+  return assertCatalogText(value, {
     maxLength: PRODUCT_SKU_MAX_LENGTH,
     required: CATALOG_VALIDATION_MESSAGES.productSkuRequired,
     tooLong: CATALOG_VALIDATION_MESSAGES.productSkuTooLong,
@@ -126,7 +132,7 @@ export function assertProductSku(value: unknown): string {
  * two codes that differ in case are two codes to a scanner (S11).
  */
 export function assertBarcodeCode(value: unknown): string {
-  return assertText(value, {
+  return assertCatalogText(value, {
     maxLength: BARCODE_CODE_MAX_LENGTH,
     required: CATALOG_VALIDATION_MESSAGES.barcodeCodeRequired,
     tooLong: CATALOG_VALIDATION_MESSAGES.barcodeCodeTooLong,

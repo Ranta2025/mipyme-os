@@ -91,6 +91,10 @@ export class BarcodeService {
         }
         unitId = unit.id;
       }
+      // S31 arrives with T11: until the create path carries the variant of the
+      // code, the nullable column stays `null` even if the body names one, so no
+      // unvalidated variant id is ever written. The body is already read as a
+      // reference, so the shape of the request does not change again.
       const created = await this.deps.barcodes.create({
         businessId: actor.businessId,
         productId: product.product.id,
@@ -179,7 +183,7 @@ export class BarcodeService {
         const row = await this.deps.units.findInBusiness(barcode.unitId, actor.businessId);
         unit = row === undefined ? null : toUnitSummary(row);
       }
-      return { product: toProductSummary(product), unit };
+      return { product: toProductSummary(product), variant: null, unit };
     });
   }
 }

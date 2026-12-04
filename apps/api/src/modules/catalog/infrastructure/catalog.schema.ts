@@ -4,6 +4,7 @@ import {
   check,
   foreignKey,
   index,
+  integer,
   jsonb,
   numeric,
   pgTable,
@@ -25,7 +26,7 @@ import type {
 } from '@mipyme-os/contracts';
 
 /**
- * Schema of the catalog block (S8-S12).
+ * Schema of the catalog block (S8-S12, S14, S29-S34).
  *
  * `drizzle-kit generate` turns this file into versioned SQL under
  * `apps/api/drizzle`; the SQL is what runs and it is reviewed like code. What a
@@ -67,7 +68,19 @@ import type {
  *   today.
  * - **`tracking_mode` exists now and is set by I1/I2** (S10): `none`, `lot` or
  *   `serial`, with `none` as the default, so the rest of the catalog does not have
- *   to change when lots and serial numbers arrive.
+ *   to change when lots and serial numbers arrive. A service and a combo are
+ *   always `none` (S29, S32); the domain refuses the rest first.
+ * - **Block C2 adds `catalog_variant` and `catalog_combo_component` and a
+ *   nullable `catalog_barcode.variant_id`** (S30-S32, migration 0007), all with
+ *   `business_id` and composite foreign keys like the rest of the block. A combo
+ *   component is the one row the application deletes, because S32 replaces the
+ *   list as a whole.
+ * - **Products and variants share one SKU namespace per business** (S30), and no
+ *   unique index can span two tables: migration 0007 adds a `BEFORE INSERT OR
+ *   UPDATE OF sku` trigger on both tables that takes an advisory lock on
+ *   `(business_id, lower(sku))` and refuses a collision with the other table with
+ *   the same `23505` two concurrent creations produce. See the comment there for
+ *   why that shape is race-safe.
  */
 
 const createdAt = timestamp('created_at', { withTimezone: true, mode: 'date' })
@@ -81,6 +94,12 @@ function sqlLiteralList(values: readonly string[]): string {
 
 /** The root of the category tree needs a value for the `coalesce` of the unique index. */
 const NO_PARENT = '00000000-0000-0000-0000-000000000000';
+
+/**
+ * A component without a variant needs a value for the `coalesce` of the unique
+ * index, for the same reason: `null` never equals `null` in an index.
+ */
+const NO_VARIANT = '00000000-0000-0000-0000-000000000000';
 
 /**
  * Categories of the business, as a tree (S8).
@@ -272,12 +291,99 @@ export const catalogProduct = pgTable(
 );
 
 /**
- * Barcodes of a product (S11).
+ * Variants of a stockable product (S30).
+ *
+ * A variant is the combination of 1 to 5 attributes of its product, and that
+ * combination is unique per product ignoring case and ignoring the order of the
+ * keys. The database cannot compare a JSON object to itself in two orders, so the
+ * domain computes `attributes_key` — the lower-cased canonical form, ordered — and
+ * the unique index of the product is on that column: two concurrent creations of
+ * the same combination leave exactly one winner, and the loser gets `23505`.
+ *
+ * `attributes` keeps the map the person wrote, so the screens show the names and
+ * the case they expect; the check constraint only proves it is an object with 1
+ * to 5 keys (PostgreSQL cannot count keys of a check expression with a
+ * subquery, so the count goes through `jsonb_path_query_array`).
+ *
+ * The SKU is unique per business ignoring case **inside the catalog of variants**
+ * and, through the hand-written trigger of migration 0007, never repeats a
+ * product SKU: S30 puts both in one namespace.
+ *
+ * A variant is never deleted: it is deactivated and reactivated (S30), and a
+ * deactivated variant is still reported by the combo view (S33).
+ */
+export const catalogVariant = pgTable(
+  'catalog_variant',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    businessId: uuid('business_id').notNull(),
+    /** Only a stockable product has variants (S30); the kind is the domain's rule. */
+    productId: uuid('product_id').notNull(),
+    /** Trimmed; compared through `lower(sku)` and against the product SKUs (S30). */
+    sku: text('sku').notNull(),
+    name: text('name').notNull(),
+    /** The map the person wrote, for example `{"Talla":"M","Color":"Rojo"}`. */
+    attributes: jsonb('attributes').$type<Record<string, string>>().notNull(),
+    /** Lower-cased canonical form of `attributes`; unique per product (S30). */
+    attributesKey: text('attributes_key').notNull(),
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt,
+  },
+  (table) => [
+    /** Target of the composite keys of a component and of a barcode (S6). */
+    uniqueIndex('catalog_variant_business_id_id_unique').on(table.businessId, table.id),
+    /** S30: one variant SKU per business, ignoring case, also after deactivation. */
+    uniqueIndex('catalog_variant_business_sku_lower_unique').on(
+      table.businessId,
+      sql`lower(${table.sku})`,
+    ),
+    /** S30: one combination per product, and the same one on another product is fine. */
+    uniqueIndex('catalog_variant_product_attributes_key_unique').on(
+      table.businessId,
+      table.productId,
+      table.attributesKey,
+    ),
+    /** S6: the product belongs to the same business. */
+    foreignKey({
+      name: 'catalog_variant_product_fk',
+      columns: [table.businessId, table.productId],
+      foreignColumns: [catalogProduct.businessId, catalogProduct.id],
+    }).onDelete('restrict'),
+    check('catalog_variant_sku_length_check', sql`char_length(${table.sku}) between 1 and 40`),
+    check('catalog_variant_name_length_check', sql`char_length(${table.name}) between 1 and 120`),
+    check(
+      'catalog_variant_attributes_key_length_check',
+      sql`char_length(${table.attributesKey}) between 1 and 1024`,
+    ),
+    /**
+     * S30: the map is an object with 1 to 5 keys. `jsonb_path_query_array` counts
+     * them without a subquery, which a check constraint cannot hold.
+     */
+    check(
+      'catalog_variant_attributes_check',
+      sql`jsonb_typeof(${table.attributes}) = 'object' and jsonb_array_length(jsonb_path_query_array(${table.attributes}, '$.keyvalue().key')) between 1 and 5`,
+    ),
+    index('catalog_variant_business_idx').on(table.businessId),
+    index('catalog_variant_product_idx').on(table.businessId, table.productId),
+  ],
+);
+
+/**
+ * One barcode of a product (S11, S31).
  *
  * A product has as many barcodes as it needs, each unique **per business** on the
  * exact code, and each may name the unit it stands for: a box code sells a box
- * even though stock is counted in the base unit. A wrong code is deactivated, not
- * deleted, so a scan that already happened keeps its history.
+ * even though stock is counted in the base unit. S31 adds the variant: a barcode
+ * of a product with variants must name one, and a barcode of a product without
+ * variants cannot, which the domain decides because the database would need to
+ * count rows.
+ *
+ * The composite key keeps the variant inside the business. It does not repeat
+ * `product_id` on purpose: the variant belongs to the product, and the pair is
+ * checked by the use case, which reads the variant inside the barcode's product.
+ *
+ * A wrong code is deactivated, not deleted, so a scan that already happened keeps
+ * its history.
  */
 export const catalogBarcode = pgTable(
   'catalog_barcode',
@@ -285,6 +391,8 @@ export const catalogBarcode = pgTable(
     id: uuid('id').primaryKey().defaultRandom(),
     businessId: uuid('business_id').notNull(),
     productId: uuid('product_id').notNull(),
+    /** The variant the code stands for; `null` for a product without variants (S31). */
+    variantId: uuid('variant_id'),
     /** The unit the code stands for; `null` means the base unit of the product. */
     unitId: uuid('unit_id'),
     /** Trimmed; unique per business on the exact value (S11). */
@@ -301,6 +409,12 @@ export const catalogBarcode = pgTable(
       columns: [table.businessId, table.productId],
       foreignColumns: [catalogProduct.businessId, catalogProduct.id],
     }).onDelete('restrict'),
+    /** S31, S6: the variant belongs to the same business. */
+    foreignKey({
+      name: 'catalog_barcode_variant_fk',
+      columns: [table.businessId, table.variantId],
+      foreignColumns: [catalogVariant.businessId, catalogVariant.id],
+    }).onDelete('restrict'),
     foreignKey({
       name: 'catalog_barcode_unit_fk',
       columns: [table.businessId, table.unitId],
@@ -308,6 +422,84 @@ export const catalogBarcode = pgTable(
     }).onDelete('restrict'),
     check('catalog_barcode_code_length_check', sql`char_length(${table.code}) between 1 and 64`),
     index('catalog_barcode_product_idx').on(table.businessId, table.productId),
+    index('catalog_barcode_variant_idx').on(table.businessId, table.variantId),
+  ],
+);
+
+/**
+ * The components of a combo (S32).
+ *
+ * A combo has no stock of its own: it is a list of 1 to 50 components, each one a
+ * stockable or service product, optionally one of its variants, and a positive
+ * quantity in the base unit of that component. The rules that need to look at the
+ * component product — no nesting, no self-reference, a variant exactly when the
+ * product has variants, a decimal quantity only for a product sold by weight —
+ * belong to the domain, which receives the resolved facts; the database enforces
+ * what a row can prove on its own:
+ *
+ * - **one row per (product, variant) pair**: `coalesce` folds a missing variant
+ *   into a fixed uuid, because `null` never equals `null` in an index;
+ * - **a positive quantity** (`numeric(18,4)`, never a `float`) and a combo that is
+ *   not its own component;
+ * - **`business_id` and composite keys** (S6): a component or a variant of
+ *   another business cannot be named, and `business_id` is a prefix of every key
+ *   and index.
+ *
+ * The list is replaced **as a whole** by one request that is audited with the old
+ * and the new list in one transaction (S32, S33), which is why this table — and
+ * only this one — carries `DELETE` for the application role.
+ */
+export const catalogComboComponent = pgTable(
+  'catalog_combo_component',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    businessId: uuid('business_id').notNull(),
+    /** The combo product the component belongs to. */
+    comboProductId: uuid('combo_product_id').notNull(),
+    componentProductId: uuid('component_product_id').notNull(),
+    /** `null` when the component product has no variants (S32). */
+    componentVariantId: uuid('component_variant_id'),
+    /** Exact decimal greater than zero, in the base unit of the component (S32). */
+    quantity: numeric('quantity', { precision: 18, scale: 4 }).notNull(),
+    /** Order of the list as the request sent it, so the view keeps it. */
+    position: integer('position').notNull(),
+    createdAt,
+  },
+  (table) => [
+    /** S32: one row per (product, variant) pair of a combo. */
+    uniqueIndex('catalog_combo_component_pair_unique').on(
+      table.businessId,
+      table.comboProductId,
+      table.componentProductId,
+      sql`coalesce(${table.componentVariantId}, ${sql.raw(`'${NO_VARIANT}'::uuid`)})`,
+    ),
+    /** S6: the combo belongs to the business. */
+    foreignKey({
+      name: 'catalog_combo_component_combo_product_fk',
+      columns: [table.businessId, table.comboProductId],
+      foreignColumns: [catalogProduct.businessId, catalogProduct.id],
+    }).onDelete('restrict'),
+    /** S6: so does the component product. */
+    foreignKey({
+      name: 'catalog_combo_component_product_fk',
+      columns: [table.businessId, table.componentProductId],
+      foreignColumns: [catalogProduct.businessId, catalogProduct.id],
+    }).onDelete('restrict'),
+    /** S6: the named variant too; `null` skips the check, which is the point. */
+    foreignKey({
+      name: 'catalog_combo_component_variant_fk',
+      columns: [table.businessId, table.componentVariantId],
+      foreignColumns: [catalogVariant.businessId, catalogVariant.id],
+    }).onDelete('restrict'),
+    check('catalog_combo_component_quantity_positive_check', sql`${table.quantity} > 0`),
+    /** S32: a combo cannot be its own component; nesting is the domain's rule. */
+    check(
+      'catalog_combo_component_not_self_check',
+      sql`${table.comboProductId} <> ${table.componentProductId}`,
+    ),
+    check('catalog_combo_component_position_check', sql`${table.position} >= 0`),
+    index('catalog_combo_component_combo_idx').on(table.businessId, table.comboProductId),
+    index('catalog_combo_component_product_idx').on(table.businessId, table.componentProductId),
   ],
 );
 

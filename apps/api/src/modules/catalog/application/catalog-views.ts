@@ -68,6 +68,7 @@ export function toBarcodeSummary(barcode: Barcode): BarcodeSummary {
     id: barcode.id,
     code: barcode.code,
     productId: barcode.productId,
+    variantId: barcode.variantId,
     unitId: barcode.unitId,
     isActive: barcode.isActive,
   };

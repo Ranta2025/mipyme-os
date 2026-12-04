@@ -32,6 +32,7 @@ import {
 const CATEGORY_ID = '11111111-1111-4111-8111-111111111111';
 const UNIT_ID = '22222222-2222-4222-8222-222222222222';
 const OTHER_UNIT_ID = '33333333-3333-4333-8333-333333333333';
+const VARIANT_ID = '44444444-4444-4444-8444-444444444444';
 
 interface Rejected {
   readonly status: number;
@@ -68,12 +69,12 @@ describe('category bodies (S8)', () => {
   });
 
   it('answers the contract message next to the name field', () => {
-    expect(rejected(() => parseCreateCategoryRequest({ name: '   ', parentId: null }))).toMatchObject(
-      {
-        status: 400,
-        fieldErrors: [{ field: 'name', message: CATALOG_VALIDATION_MESSAGES.categoryNameRequired }],
-      },
-    );
+    expect(
+      rejected(() => parseCreateCategoryRequest({ name: '   ', parentId: null })),
+    ).toMatchObject({
+      status: 400,
+      fieldErrors: [{ field: 'name', message: CATALOG_VALIDATION_MESSAGES.categoryNameRequired }],
+    });
     expect(
       rejected(() => parseCreateCategoryRequest({ name: 'a'.repeat(81), parentId: null })),
     ).toMatchObject({
@@ -130,7 +131,11 @@ describe('conversion bodies (S9)', () => {
   it('refuses a factor that is not a positive decimal, a number or a repeated unit', () => {
     expect(
       rejected(() =>
-        parseCreateUnitConversionRequest({ fromUnitId: UNIT_ID, toUnitId: OTHER_UNIT_ID, factor: 12 }),
+        parseCreateUnitConversionRequest({
+          fromUnitId: UNIT_ID,
+          toUnitId: OTHER_UNIT_ID,
+          factor: 12,
+        }),
       ).fieldErrors,
     ).toEqual([
       {
@@ -146,9 +151,7 @@ describe('conversion bodies (S9)', () => {
           factor: '0',
         }),
       ).fieldErrors,
-    ).toEqual([
-      { field: 'factor', message: CATALOG_VALIDATION_MESSAGES.conversionFactorInvalid },
-    ]);
+    ).toEqual([{ field: 'factor', message: CATALOG_VALIDATION_MESSAGES.conversionFactorInvalid }]);
     expect(
       rejected(() =>
         parseCreateUnitConversionRequest({
@@ -160,9 +163,7 @@ describe('conversion bodies (S9)', () => {
     ).toEqual([{ field: 'toUnitId', message: CATALOG_VALIDATION_MESSAGES.conversionSameUnit }]);
     expect(
       rejected(() => parseUpdateUnitConversionRequest({ factor: '1.123456789' })).fieldErrors,
-    ).toEqual([
-      { field: 'factor', message: CATALOG_VALIDATION_MESSAGES.conversionFactorScale },
-    ]);
+    ).toEqual([{ field: 'factor', message: CATALOG_VALIDATION_MESSAGES.conversionFactorScale }]);
   });
 });
 
@@ -188,10 +189,18 @@ describe('product bodies (S10)', () => {
     expect(parseCreateProductRequest({ ...valid, categoryId: null }).categoryId).toBeNull();
   });
 
-  it('refuses a kind of product this block does not have (S14 adds the rest)', () => {
-    expect(rejected(() => parseCreateProductRequest({ ...valid, type: 'service' })).fieldErrors).toEqual(
-      [{ field: 'type', message: CATALOG_VALIDATION_MESSAGES.productTypeInvalid }],
-    );
+  it('refuses a kind the contract does not list and one this block cannot create yet (S14)', () => {
+    expect(
+      rejected(() => parseCreateProductRequest({ ...valid, type: 'bundle' })).fieldErrors,
+    ).toEqual([{ field: 'type', message: CATALOG_VALIDATION_MESSAGES.productTypeInvalid }]);
+    // S14 lists `service` and `combo`, but the create path does not carry the
+    // kind to the row yet, so accepting one here would store a stockable product
+    // under another name. T11 lifts this together with S29 and S32.
+    for (const type of ['service', 'combo']) {
+      expect(rejected(() => parseCreateProductRequest({ ...valid, type })).fieldErrors).toEqual([
+        { field: 'type', message: CATALOG_VALIDATION_MESSAGES.productTypeInvalid },
+      ]);
+    }
     // The tracking mode is not part of the body: it is set by I1/I2.
     expect(parseCreateProductRequest({ ...valid, trackingMode: 'serial' })).not.toHaveProperty(
       'trackingMode',
@@ -199,17 +208,19 @@ describe('product bodies (S10)', () => {
   });
 
   it('requires the base unit and a well-formed SKU', () => {
-    expect(rejected(() => parseCreateProductRequest({ ...valid, baseUnitId: undefined }))).toMatchObject(
-      {
-        fieldErrors: [
-          { field: 'baseUnitId', message: CATALOG_VALIDATION_MESSAGES.productBaseUnitRequired },
-        ],
-      },
-    );
-    expect(rejected(() => parseCreateProductRequest({ ...valid, sku: 'REF 001' })).fieldErrors).toEqual(
-      [{ field: 'sku', message: CATALOG_VALIDATION_MESSAGES.productSkuInvalid }],
-    );
-    expect(rejected(() => parseCreateProductRequest({ ...valid, soldByWeight: 'si' }))).toMatchObject({
+    expect(
+      rejected(() => parseCreateProductRequest({ ...valid, baseUnitId: undefined })),
+    ).toMatchObject({
+      fieldErrors: [
+        { field: 'baseUnitId', message: CATALOG_VALIDATION_MESSAGES.productBaseUnitRequired },
+      ],
+    });
+    expect(
+      rejected(() => parseCreateProductRequest({ ...valid, sku: 'REF 001' })).fieldErrors,
+    ).toEqual([{ field: 'sku', message: CATALOG_VALIDATION_MESSAGES.productSkuInvalid }]);
+    expect(
+      rejected(() => parseCreateProductRequest({ ...valid, soldByWeight: 'si' })),
+    ).toMatchObject({
       status: 400,
       fieldErrors: [{ field: 'soldByWeight', message: CATALOG_ERROR_MESSAGES.validation }],
     });
@@ -231,12 +242,24 @@ describe('barcode bodies and the lookup query (S11)', () => {
   it('trims the code and keeps a null unit, which means the base unit', () => {
     expect(parseCreateBarcodeRequest({ code: ' 7501234567890 ', unitId: null })).toEqual({
       code: '7501234567890',
+      variantId: null,
       unitId: null,
     });
     expect(parseCreateBarcodeRequest({ code: '7501234567890', unitId: UNIT_ID })).toEqual({
       code: '7501234567890',
+      variantId: null,
       unitId: UNIT_ID,
     });
+  });
+
+  it('reads the variant a code may name (S31), absent as null and a bad one as a field error', () => {
+    expect(
+      parseCreateBarcodeRequest({ code: '7501234567890', variantId: VARIANT_ID, unitId: null }),
+    ).toEqual({ code: '7501234567890', variantId: VARIANT_ID, unitId: null });
+    expect(
+      rejected(() => parseCreateBarcodeRequest({ code: '7501234567890', variantId: 'no-es-un-id' }))
+        .fieldErrors,
+    ).toEqual([{ field: 'variantId', message: CATALOG_ERROR_MESSAGES.validation }]);
   });
 
   it('requires the code of a lookup and refuses a code the column cannot hold', () => {

@@ -126,7 +126,12 @@ function reference(
   return id;
 }
 
-function boolean(body: Record<string, unknown>, name: string, field: CatalogField, issues: Issue[]): boolean {
+function boolean(
+  body: Record<string, unknown>,
+  name: string,
+  field: CatalogField,
+  issues: Issue[],
+): boolean {
   const value = body[name];
   if (typeof value !== 'boolean') {
     issues.push({ field, message: CATALOG_ERROR_MESSAGES.validation });
@@ -227,6 +232,14 @@ export function parseUpdateUnitConversionRequest(body: unknown): UpdateUnitConve
   return { factor };
 }
 
+/**
+ * Kinds of product a request may create in this block (S10). S14 lists
+ * `stockable`, `service` and `combo`, but the create path does not carry the kind
+ * to the row yet: accepting the other two would store a stockable product under
+ * another name. T11 lifts this together with S29 and S32.
+ */
+const CREATABLE_PRODUCT_TYPES: readonly ProductType[] = ['stockable'];
+
 /** `POST /catalog/products` (S10). */
 export function parseCreateProductRequest(body: unknown): CreateProductRequest {
   const values = source(body);
@@ -234,7 +247,13 @@ export function parseCreateProductRequest(body: unknown): CreateProductRequest {
   const issues: Issue[] = [];
   let type = '';
   const rawType = text(values, 'type');
-  if (typeof rawType !== 'string' || !isCatalogProductType(rawType)) {
+  // Two different reasons answer the same message: a kind the contract does not
+  // list at all, and one it lists but this block cannot create yet.
+  if (
+    typeof rawType !== 'string' ||
+    !isCatalogProductType(rawType) ||
+    !CREATABLE_PRODUCT_TYPES.includes(rawType)
+  ) {
     issues.push({ field: 'type', message: CATALOG_VALIDATION_MESSAGES.productTypeInvalid });
   } else {
     type = rawType;
@@ -273,7 +292,8 @@ function parseProductBody(values: Record<string, unknown>): ParsedProductBody {
   collect(issues, () => {
     name = assertProductName(text(values, 'name'));
   });
-  const categoryId = reference(values, 'categoryId', 'categoryId', issues, { optional: true }) ?? null;
+  const categoryId =
+    reference(values, 'categoryId', 'categoryId', issues, { optional: true }) ?? null;
   const baseUnitId =
     reference(values, 'baseUnitId', 'baseUnitId', issues, {
       optional: false,
@@ -284,7 +304,7 @@ function parseProductBody(values: Record<string, unknown>): ParsedProductBody {
   return { sku, name, categoryId, baseUnitId, soldByWeight };
 }
 
-/** `POST /catalog/products/:productId/barcodes` (S11). */
+/** `POST /catalog/products/:productId/barcodes` (S11, S31). */
 export function parseCreateBarcodeRequest(body: unknown): CreateBarcodeRequest {
   const values = source(body);
   const issues: Issue[] = [];
@@ -292,9 +312,12 @@ export function parseCreateBarcodeRequest(body: unknown): CreateBarcodeRequest {
   collect(issues, () => {
     code = assertBarcodeCode(text(values, 'code'));
   });
+  // S31: the code may name a variant of its product. Absent is `null`, and a
+  // value that is not an id is refused next to the field like every reference.
+  const variantId = reference(values, 'variantId', 'variantId', issues, { optional: true }) ?? null;
   const unitId = reference(values, 'unitId', 'unitId', issues, { optional: true }) ?? null;
   reject(issues);
-  return { code, unitId };
+  return { code, variantId, unitId };
 }
 
 /** `GET /catalog/barcodes/lookup?code=…` (S11): the code a scanner reads. */

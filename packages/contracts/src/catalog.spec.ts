@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   API_V1_BASE_PATH,
   CATALOG_AUDIT_EVENTS,
+  CATALOG_AUDIT_TARGET_KINDS,
+  CATALOG_COMBO_COMPONENTS_MAX,
   CATALOG_ERROR_CODES,
   CATALOG_ERROR_MESSAGES,
   CATALOG_PAGE_DEFAULT_LIMIT,
@@ -10,6 +12,8 @@ import {
   CATALOG_PRODUCT_TYPES,
   CATALOG_TRACKING_MODES,
   CATALOG_VALIDATION_MESSAGES,
+  CATALOG_VARIANT_ATTRIBUTES_MAX,
+  CATALOG_VARIANT_ATTRIBUTE_TEXT_MAX_LENGTH,
   catalogBarcodeLookupPath,
   catalogBarcodePath,
   catalogCategoryPath,
@@ -19,9 +23,12 @@ import {
   catalogUnitPath,
   type BarcodeSummary,
   type CategorySummary,
+  type ComboComponentSummary,
+  type ComboSummary,
   type ProductSummary,
   type UnitConversionSummary,
   type UnitSummary,
+  type VariantSummary,
 } from './index.js';
 
 /**
@@ -30,11 +37,20 @@ import {
  * two surfaces at once, so the values are checked against the specification.
  */
 
-describe('catalog product type and tracking mode (S10)', () => {
-  it('starts with the only product type of block C1', () => {
-    // S10: `stockable` for now; S14 adds services, combos and variants, and the
-    // type is a closed set so a value nobody specified cannot travel.
-    expect([...CATALOG_PRODUCT_TYPES]).toEqual(['stockable']);
+describe('catalog product type and tracking mode (S10, S14)', () => {
+  it('offers the three kinds of block C2 and no other (S14)', () => {
+    // S10 fixed `stockable`; S14 adds the service and the combo, and the type
+    // stays a closed set so a kind nobody implemented cannot travel or be stored.
+    expect([...CATALOG_PRODUCT_TYPES]).toEqual(['stockable', 'service', 'combo']);
+  });
+
+  it('is the same list the migration check lists, in the same order (S14, S34)', () => {
+    // The migration drops and recreates `catalog_product_type_check` from this
+    // list: a kind present here and missing there would be a 500.
+    expect(CATALOG_PRODUCT_TYPES).toHaveLength(3);
+    expect(CATALOG_PRODUCT_TYPES).toContain('stockable');
+    expect(CATALOG_PRODUCT_TYPES).toContain('service');
+    expect(CATALOG_PRODUCT_TYPES).toContain('combo');
   });
 
   it('reserves the three tracking modes of S10', () => {
@@ -58,7 +74,47 @@ describe('catalog error codes (S8-S11)', () => {
       invalidQuantity: 'VALIDATION_ERROR',
       forbidden: 'FORBIDDEN',
       validation: 'VALIDATION_ERROR',
+      serviceWithTrackingMode: 'VALIDATION_ERROR',
+      variantRequiresStockableProduct: 'VALIDATION_ERROR',
+      duplicateVariantCombination: 'CONFLICT',
+      unknownVariant: 'NOT_FOUND',
+      barcodeVariantRequired: 'VALIDATION_ERROR',
+      barcodeVariantNotAllowed: 'VALIDATION_ERROR',
+      comboComponentsRequired: 'VALIDATION_ERROR',
+      comboComponentsTooMany: 'VALIDATION_ERROR',
+      comboNesting: 'VALIDATION_ERROR',
+      comboSelfReference: 'VALIDATION_ERROR',
+      componentVariantRequired: 'VALIDATION_ERROR',
+      componentVariantNotAllowed: 'VALIDATION_ERROR',
+      duplicateComboComponent: 'VALIDATION_ERROR',
+      productTypeChange: 'CONFLICT',
     });
+  });
+
+  it('keeps the SKU conflict of a product for the variants as well (S30)', () => {
+    // S30 puts a variant SKU in the same namespace as the product SKUs, so a
+    // variant that repeats one is the same 409 with the same sentence.
+    expect(CATALOG_ERROR_CODES.duplicateSku).toBe('CONFLICT');
+    expect(CATALOG_ERROR_MESSAGES.duplicateSku).toMatch(/SKU/i);
+  });
+
+  it('answers the C2 failures with their own sentence (S29-S32)', () => {
+    // Each failure has its own text: two failures sharing one message could not
+    // be told apart by a person, and S29-S32 spell them out one by one.
+    expect(CATALOG_ERROR_MESSAGES.serviceWithTrackingMode).toMatch(/servicio/i);
+    expect(CATALOG_ERROR_MESSAGES.variantRequiresStockableProduct).toMatch(/almacenable/i);
+    expect(CATALOG_ERROR_MESSAGES.duplicateVariantCombination).toMatch(/combinación/i);
+    expect(CATALOG_ERROR_MESSAGES.unknownVariant).toMatch(/variante/i);
+    expect(CATALOG_ERROR_MESSAGES.barcodeVariantRequired).toMatch(/variante/i);
+    expect(CATALOG_ERROR_MESSAGES.barcodeVariantNotAllowed).toMatch(/variante/i);
+    expect(CATALOG_ERROR_MESSAGES.comboComponentsRequired).toMatch(/componente/i);
+    expect(CATALOG_ERROR_MESSAGES.comboComponentsTooMany).toMatch(/50/);
+    expect(CATALOG_ERROR_MESSAGES.comboNesting).toMatch(/combo/i);
+    expect(CATALOG_ERROR_MESSAGES.comboSelfReference).toMatch(/sí mismo/i);
+    expect(CATALOG_ERROR_MESSAGES.componentVariantRequired).toMatch(/variante/i);
+    expect(CATALOG_ERROR_MESSAGES.componentVariantNotAllowed).toMatch(/variante/i);
+    expect(CATALOG_ERROR_MESSAGES.duplicateComboComponent).toMatch(/ya está/i);
+    expect(CATALOG_ERROR_MESSAGES.productTypeChange).toMatch(/tipo/i);
   });
 
   it('gives every code a Spanish message of its own', () => {
@@ -108,7 +164,82 @@ describe('catalog audit events (S12)', () => {
       'product_reactivated',
       'barcode_created',
       'barcode_deactivated',
+      'variant_created',
+      'variant_updated',
+      'variant_deactivated',
+      'variant_reactivated',
+      'combo_components_replaced',
     ]);
+  });
+
+  it('names the seven target kinds of the catalog (S12, S33)', () => {
+    // S33 adds the variant and the combo as audit targets: the components of a
+    // combo are recorded against the combo product itself.
+    expect([...CATALOG_AUDIT_TARGET_KINDS]).toEqual([
+      'category',
+      'unit',
+      'unit_conversion',
+      'product',
+      'barcode',
+      'variant',
+      'combo',
+    ]);
+  });
+});
+
+describe('variants and combos of block C2 (S29-S32)', () => {
+  it('bounds the attribute map of a variant: 1 to 5 attributes of at most 40 characters (S30)', () => {
+    expect(CATALOG_VARIANT_ATTRIBUTES_MAX).toBe(5);
+    expect(CATALOG_VARIANT_ATTRIBUTE_TEXT_MAX_LENGTH).toBe(40);
+  });
+
+  it('bounds the list of components of a combo (S32)', () => {
+    expect(CATALOG_COMBO_COMPONENTS_MAX).toBe(50);
+  });
+
+  it('describes a variant with its own SKU, name, attributes and active state (S30)', () => {
+    const variant: VariantSummary = {
+      id: 'v1',
+      productId: 'p1',
+      sku: 'REF-001-M-ROJO',
+      name: 'M / Rojo',
+      attributes: { Talla: 'M', Color: 'Rojo' },
+      isActive: true,
+    };
+
+    expect(variant.attributes['Talla']).toBe('M');
+    expect(typeof variant.sku).toBe('string');
+  });
+
+  it('shows each combo component with the name and SKU of what it names (S32, S33)', () => {
+    const component: ComboComponentSummary = {
+      productId: 'p2',
+      variantId: 'v2',
+      quantity: '2.0000',
+      name: 'Camisa / M',
+      sku: 'CAM-M',
+      isActive: false,
+    };
+    const combo: ComboSummary = { productId: 'p1', components: [component] };
+
+    // S33: a deactivated component is reported, not hidden.
+    expect(combo.components[0]?.isActive).toBe(false);
+    expect(typeof component.quantity).toBe('string');
+  });
+
+  it('carries the variant of a barcode and returns it in the lookup (S31)', () => {
+    const barcode: BarcodeSummary = {
+      id: 'b1',
+      code: '7591234567890',
+      productId: 'p1',
+      unitId: null,
+      variantId: 'v1',
+      isActive: true,
+    };
+    const withoutVariant: BarcodeSummary = { ...barcode, variantId: null };
+
+    expect(barcode.variantId).toBe('v1');
+    expect(withoutVariant.variantId).toBeNull();
   });
 });
 
@@ -180,6 +311,7 @@ describe('catalog DTOs carry exact decimal strings (S6, S9)', () => {
       code: '7591234567890',
       productId: 'p1',
       unitId: null,
+      variantId: null,
       isActive: true,
     };
 

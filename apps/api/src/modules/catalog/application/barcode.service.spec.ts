@@ -33,7 +33,15 @@ function build() {
   const products = new FakeProductRepository(store);
   const barcodes = new FakeBarcodeRepository(store);
   const audit = new FakeCatalogAuditRepository(store);
-  const service = new BarcodeService({ unitOfWork, actors, barcodes, products, units, audit, clock });
+  const service = new BarcodeService({
+    unitOfWork,
+    actors,
+    barcodes,
+    products,
+    units,
+    audit,
+    clock,
+  });
 
   return {
     fixture,
@@ -71,12 +79,14 @@ describe('adding a barcode (S11)', () => {
 
     const barcode = await service.create(session, productId, {
       code: '7501234567890',
+      variantId: null,
       unitId: caja.id,
     });
 
     expect(barcode).toMatchObject({
       code: '7501234567890',
       productId,
+      variantId: null,
       unitId: caja.id,
       isActive: true,
     });
@@ -95,19 +105,23 @@ describe('adding a barcode (S11)', () => {
   it('keeps two codes that differ only in case: uniqueness is on the exact value', async () => {
     const { service, session, productId } = await withProduct();
 
-    await service.create(session, productId, { code: 'ABC-1', unitId: null });
-    await expect(service.create(session, productId, { code: 'abc-1', unitId: null })).resolves.toMatchObject(
-      { code: 'abc-1' },
-    );
+    await service.create(session, productId, { code: 'ABC-1', variantId: null, unitId: null });
+    await expect(
+      service.create(session, productId, { code: 'abc-1', variantId: null, unitId: null }),
+    ).resolves.toMatchObject({ code: 'abc-1' });
   });
 
   it('refuses a repeated code in the business, writing nothing', async () => {
     const { service, session, store, productId } = await withProduct();
-    await service.create(session, productId, { code: '7501234567890', unitId: null });
+    await service.create(session, productId, {
+      code: '7501234567890',
+      variantId: null,
+      unitId: null,
+    });
     const auditBefore = store.audit.length;
 
     await expect(
-      service.create(session, productId, { code: '7501234567890', unitId: null }),
+      service.create(session, productId, { code: '7501234567890', variantId: null, unitId: null }),
     ).rejects.toBeInstanceOf(DuplicateBarcodeError);
     expect(store.barcodes).toHaveLength(1);
     expect(store.audit).toHaveLength(auditBefore);
@@ -119,6 +133,7 @@ describe('adding a barcode (S11)', () => {
     await expect(
       service.create(session, '00000000-0000-4000-8000-000000000000', {
         code: 'ABC',
+        variantId: null,
         unitId: null,
       }),
     ).rejects.toBeInstanceOf(UnknownProductError);
@@ -134,7 +149,11 @@ describe('adding a barcode (S11)', () => {
     });
 
     await expect(
-      service.create(session, productId, { code: 'ABC-9', unitId: foreignUnit.id }),
+      service.create(session, productId, {
+        code: 'ABC-9',
+        variantId: null,
+        unitId: foreignUnit.id,
+      }),
     ).rejects.toBeInstanceOf(UnknownUnitError);
     expect(store.barcodes).toEqual([]);
   });
@@ -143,16 +162,24 @@ describe('adding a barcode (S11)', () => {
 describe('looking a code up (S11)', () => {
   it('answers the product and the unit the code stands for', async () => {
     const { service, session, productId, caja, unidad } = await withProduct();
-    await service.create(session, productId, { code: '7501234567890', unitId: caja.id });
-    await service.create(session, productId, { code: 'SIN-UNIDAD', unitId: null });
+    await service.create(session, productId, {
+      code: '7501234567890',
+      variantId: null,
+      unitId: caja.id,
+    });
+    await service.create(session, productId, { code: 'SIN-UNIDAD', variantId: null, unitId: null });
 
     await expect(service.lookup(session, '7501234567890')).resolves.toMatchObject({
       product: { id: productId, sku: 'REF-001', baseUnitId: unidad.id },
+      // S31 adds the variant of the code with T11; until then the lookup answers
+      // `null` and the contract shape does not change again.
+      variant: null,
       unit: { id: caja.id, name: 'Caja', symbol: 'cj' },
     });
     // A code without a unit stands for the base unit of the product.
     await expect(service.lookup(session, 'SIN-UNIDAD')).resolves.toMatchObject({
       product: { id: productId },
+      variant: null,
       unit: null,
     });
   });
@@ -161,11 +188,12 @@ describe('looking a code up (S11)', () => {
     const { service, session, otherSession, productId, store } = await withProduct();
     const barcode = await service.create(session, productId, {
       code: '7501234567890',
+      variantId: null,
       unitId: null,
     });
-    await service.create(otherSession, productId, { code: 'AJENO', unitId: null }).catch(
-      () => undefined,
-    );
+    await service
+      .create(otherSession, productId, { code: 'AJENO', variantId: null, unitId: null })
+      .catch(() => undefined);
 
     await expect(service.lookup(session, 'NO-EXISTE')).rejects.toBeInstanceOf(UnknownBarcodeError);
     await expect(service.lookup(otherSession, '7501234567890')).rejects.toBeInstanceOf(
@@ -181,8 +209,8 @@ describe('looking a code up (S11)', () => {
 
   it('lists the barcodes of a product, ordered by code', async () => {
     const { service, session, productId } = await withProduct();
-    await service.create(session, productId, { code: 'B', unitId: null });
-    await service.create(session, productId, { code: 'A', unitId: null });
+    await service.create(session, productId, { code: 'B', variantId: null, unitId: null });
+    await service.create(session, productId, { code: 'A', variantId: null, unitId: null });
 
     await expect(service.list(session, productId)).resolves.toMatchObject([
       { code: 'A' },
@@ -194,7 +222,11 @@ describe('looking a code up (S11)', () => {
 describe('deactivating a barcode (S11)', () => {
   it('keeps the row, audits the previous and the new state, and is idempotent', async () => {
     const { service, session, store, productId } = await withProduct();
-    const barcode = await service.create(session, productId, { code: 'ABC', unitId: null });
+    const barcode = await service.create(session, productId, {
+      code: 'ABC',
+      variantId: null,
+      unitId: null,
+    });
 
     const deactivated = await service.deactivate(session, barcode.id);
     expect(deactivated.isActive).toBe(false);
@@ -213,9 +245,9 @@ describe('deactivating a barcode (S11)', () => {
 
   it('answers a barcode of another business as missing', async () => {
     const { service, session, otherSession, productId } = await withProduct();
-    const foreign = await service.create(otherSession, productId, { code: 'AJENO', unitId: null }).catch(
-      () => undefined,
-    );
+    const foreign = await service
+      .create(otherSession, productId, { code: 'AJENO', variantId: null, unitId: null })
+      .catch(() => undefined);
     expect(foreign).toBeUndefined();
 
     await expect(
@@ -227,7 +259,7 @@ describe('deactivating a barcode (S11)', () => {
 describe('permissions of the barcode surface (S12)', () => {
   it('lets a cashier look a code up and refuses the write, changing nothing', async () => {
     const { service, session, store, fixture, productId } = await withProduct();
-    await service.create(session, productId, { code: 'ABC', unitId: null });
+    await service.create(session, productId, { code: 'ABC', variantId: null, unitId: null });
 
     fixture.setRole(fixture.owner.id, 'cashier');
     await expect(service.lookup(session, 'ABC')).resolves.toMatchObject({
@@ -236,7 +268,7 @@ describe('permissions of the barcode surface (S12)', () => {
 
     const auditBefore = store.audit.length;
     await expect(
-      service.create(session, productId, { code: 'DEF', unitId: null }),
+      service.create(session, productId, { code: 'DEF', variantId: null, unitId: null }),
     ).rejects.toBeInstanceOf(CatalogForbiddenError);
     expect(store.barcodes).toHaveLength(1);
     expect(store.audit).toHaveLength(auditBefore);

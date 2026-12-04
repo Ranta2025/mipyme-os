@@ -101,8 +101,16 @@ export const LARGE_OBJECT_CREATION_FUNCTIONS = [
  *   `UPDATE` as well. `catalog_audit_log` is append-only in both directions:
  *   `SELECT` and `INSERT`, the same pair as the identity trail. A product, a
  *   category, a unit and a barcode are deactivated, never deleted.
+ * - the two tables of block C2 (S30, S32, S34): `catalog_variant` is created,
+ *   listed, edited and deactivated/reactivated, so `SELECT`, `INSERT` and
+ *   `UPDATE` like the rest of the catalog; a variant is never deleted. The
+ *   **one exception to “no DELETE anywhere”** is `catalog_combo_component`:
+ *   S32 replaces the component list of a combo as a whole, so the unit of change
+ *   is the list and the old rows have to go before the new ones arrive, in the
+ *   same transaction. It carries `SELECT`, `INSERT`, `UPDATE` and `DELETE`, and
+ *   no `TRUNCATE` through the generic revoke below anyway.
  *
- * No `DELETE` anywhere: nothing the application does deletes a row.
+ * No `DELETE` anywhere else: nothing the application does deletes a row.
  */
 export const APPLICATION_ROLE_PRIVILEGES: ApplicationPrivilegeMap = {
   business: ['SELECT', 'INSERT'],
@@ -115,6 +123,13 @@ export const APPLICATION_ROLE_PRIVILEGES: ApplicationPrivilegeMap = {
   catalog_unit_conversion: ['SELECT', 'INSERT', 'UPDATE'],
   catalog_product: ['SELECT', 'INSERT', 'UPDATE'],
   catalog_barcode: ['SELECT', 'INSERT', 'UPDATE'],
+  catalog_variant: ['SELECT', 'INSERT', 'UPDATE'],
+  /**
+   * S32: the component list of a combo is replaced as a whole, so this is the one
+   * table where the application deletes rows. It still cannot truncate it: the
+   * map has no `TRUNCATE` and `REVOKE ALL` runs before every grant.
+   */
+  catalog_combo_component: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
   catalog_audit_log: ['SELECT', 'INSERT'],
 };
 

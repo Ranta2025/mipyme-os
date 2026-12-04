@@ -27,7 +27,10 @@ import {
 /** Product kinds of the catalog (S10). Shared with the contract and the column check. */
 export { CATALOG_PRODUCT_TYPES, CATALOG_TRACKING_MODES };
 
-/** Tracking modes of a product (S10); set by I1/I2, `none` until then. */
+/**
+ * Every product kind has a tracking mode of its own (S29, S32): a service and a
+ * combo are always `none`.
+ */
 export type ProductType = CatalogProductType;
 export type TrackingMode = CatalogTrackingMode;
 
@@ -83,16 +86,60 @@ export interface Product {
   readonly isActive: boolean;
 }
 
-/** One barcode of a product (S11). */
+/** One barcode of a product (S11, S31). */
 export interface Barcode {
   readonly id: string;
   readonly businessId: string;
   /** Unique per business, compared exactly (S11). */
   readonly code: string;
   readonly productId: string;
+  /**
+   * The variant the code stands for (S31): required when the product has
+   * variants, refused when it has none, `null` for a product without variants.
+   */
+  readonly variantId: string | null;
   /** The unit the code stands for; `null` means the base unit of the product. */
   readonly unitId: string | null;
   readonly isActive: boolean;
+}
+
+/**
+ * One variant of a stockable product (S30).
+ *
+ * The attribute combination is unique per product through the canonical
+ * `attributesKey` the domain computes, and the SKU shares the namespace of the
+ * product SKUs of the business.
+ */
+export interface Variant {
+  readonly id: string;
+  readonly businessId: string;
+  readonly productId: string;
+  /** Trimmed; unique per business ignoring case (S30). */
+  readonly sku: string;
+  readonly name: string;
+  /** Trimmed names and values; 1 to 5 attributes. */
+  readonly attributes: Readonly<Record<string, string>>;
+  /** Lower-cased canonical form of `attributes`, unique per product (S30). */
+  readonly attributesKey: string;
+  readonly isActive: boolean;
+}
+
+/**
+ * One component of a combo (S32): a stockable or service product, optionally one
+ * of its variants, and a quantity in the base unit of that product.
+ */
+export interface ComboComponent {
+  readonly id: string;
+  readonly businessId: string;
+  /** The combo product the component belongs to. */
+  readonly comboProductId: string;
+  readonly componentProductId: string;
+  /** `null` when the component product has no variants. */
+  readonly componentVariantId: string | null;
+  /** Exact decimal string greater than zero, in the base unit of the component. */
+  readonly quantity: string;
+  /** Order of the list as the request sent it. */
+  readonly position: number;
 }
 
 /**

@@ -25,6 +25,7 @@ const columns = {
   id: catalogBarcode.id,
   businessId: catalogBarcode.businessId,
   productId: catalogBarcode.productId,
+  variantId: catalogBarcode.variantId,
   unitId: catalogBarcode.unitId,
   code: catalogBarcode.code,
   isActive: catalogBarcode.isActive,
@@ -39,10 +40,7 @@ export class PostgresBarcodeRepository implements BarcodeRepository {
       .select(columns)
       .from(catalogBarcode)
       .where(
-        and(
-          eq(catalogBarcode.businessId, businessId),
-          eq(catalogBarcode.productId, productId),
-        ),
+        and(eq(catalogBarcode.businessId, businessId), eq(catalogBarcode.productId, productId)),
       )
       .orderBy(asc(catalogBarcode.code), asc(catalogBarcode.id));
   }
@@ -82,6 +80,10 @@ export class PostgresBarcodeRepository implements BarcodeRepository {
           businessId: input.businessId,
           productId: input.productId,
           code: input.code,
+          // S31: the variant a code names, with the rules that validate it, comes
+          // with T11; the nullable column is written explicitly as `null` until
+          // then so no unvalidated variant id reaches the table.
+          variantId: null,
           unitId: input.unitId,
         })
         .returning(columns);

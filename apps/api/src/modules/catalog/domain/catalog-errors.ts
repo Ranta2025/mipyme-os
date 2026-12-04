@@ -134,6 +134,124 @@ export class UnknownConversionError extends CatalogError {
   }
 }
 
+/** A service or a combo with a tracking mode other than `none` (S29, S32, HTTP 400). */
+export class ProductKindTrackingModeError extends CatalogError {
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.serviceWithTrackingMode);
+  }
+}
+
+/** Only a stockable product can have variants (S30, HTTP 400). */
+export class VariantRequiresStockableProductError extends CatalogError {
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.variantRequiresStockableProduct);
+  }
+}
+
+/** The attribute combination already exists in that product (S30, HTTP 409). */
+export class DuplicateVariantCombinationError extends CatalogError {
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.duplicateVariantCombination);
+  }
+}
+
+/** No such variant inside the session's business, or inside that product (S30, HTTP 404). */
+export class UnknownVariantError extends CatalogError {
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.unknownVariant);
+  }
+}
+
+/** The product has variants and the barcode names none of them (S31, HTTP 400). */
+export class BarcodeVariantRequiredError extends CatalogError {
+  readonly field: CatalogField = 'variantId';
+
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.barcodeVariantRequired);
+  }
+}
+
+/** The product has no variants and the barcode names one (S31, HTTP 400). */
+export class BarcodeVariantNotAllowedError extends CatalogError {
+  readonly field: CatalogField = 'variantId';
+
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.barcodeVariantNotAllowed);
+  }
+}
+
+/** A combo without components (S32, HTTP 400). */
+export class ComboComponentsRequiredError extends CatalogError {
+  readonly field: CatalogField = 'components';
+
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.comboComponentsRequired);
+  }
+}
+
+/** More components than a combo may hold (S32, HTTP 400). */
+export class ComboComponentsTooManyError extends CatalogError {
+  readonly field: CatalogField = 'components';
+
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.comboComponentsTooMany);
+  }
+}
+
+/** A combo listed as a component of another combo (S32, HTTP 400). */
+export class ComboNestingError extends CatalogError {
+  readonly field: CatalogField = 'components';
+
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.comboNesting);
+  }
+}
+
+/** A combo listed as one of its own components (S32, HTTP 400). */
+export class ComboSelfReferenceError extends CatalogError {
+  readonly field: CatalogField = 'components';
+
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.comboSelfReference);
+  }
+}
+
+/** The component product has variants and the component names none (S32, HTTP 400). */
+export class ComponentVariantRequiredError extends CatalogError {
+  readonly field: CatalogField = 'components';
+
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.componentVariantRequired);
+  }
+}
+
+/** The component product has no variants and the component names one (S32, HTTP 400). */
+export class ComponentVariantNotAllowedError extends CatalogError {
+  readonly field: CatalogField = 'components';
+
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.componentVariantNotAllowed);
+  }
+}
+
+/** The same product and variant appear twice in one combo (S32, HTTP 400). */
+export class DuplicateComboComponentError extends CatalogError {
+  readonly field: CatalogField = 'components';
+
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.duplicateComboComponent);
+  }
+}
+
+/** A request that asks for another kind of product (S14, HTTP 409). */
+export class ProductTypeChangeError extends CatalogError {
+  readonly field: CatalogField = 'type';
+
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.productTypeChange);
+  }
+}
+
 /** The role the database returned does not carry the capability (S12, HTTP 403). */
 export class CatalogForbiddenError extends CatalogError {
   constructor() {

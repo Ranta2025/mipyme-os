@@ -55,10 +55,38 @@ describe('application role privileges (S24)', () => {
     ]);
   });
 
-  it('does not give the application DELETE anywhere', () => {
-    for (const [table, privileges] of Object.entries(APPLICATION_ROLE_PRIVILEGES)) {
-      expect(privileges, table).not.toContain('DELETE');
-    }
+  it('gives the application DELETE only where the list itself is the unit of change (S32, S34)', () => {
+    // Every catalog table refuses DELETE, because nothing is deleted; the one
+    // exception is the component list of a combo, which S32 replaces as a whole:
+    // the old rows go and the new ones arrive in the same transaction, and there
+    // is no soft-deleted component to keep.
+    const withDelete = Object.entries(APPLICATION_ROLE_PRIVILEGES)
+      .filter(([, privileges]) => privileges.includes('DELETE'))
+      .map(([table]) => table);
+
+    expect(withDelete).toEqual(['catalog_combo_component']);
+  });
+
+  it('keeps the variant table append-and-update, never deleted (S30, S34)', () => {
+    // A variant is created, edited, deactivated and reactivated: `UPDATE` is also
+    // the grant `SELECT ... FOR UPDATE` needs, as in the rest of the catalog.
+    expect([...(APPLICATION_ROLE_PRIVILEGES['catalog_variant'] ?? [])].sort()).toEqual([
+      'INSERT',
+      'SELECT',
+      'UPDATE',
+    ]);
+  });
+
+  it('lets the application replace the components of a combo as a whole (S32, S34)', () => {
+    // The list is the unit of change, so the use case deletes the components of
+    // the combo and inserts the new list in one transaction; it still reads and
+    // updates nothing else about them (`position` is written on insert).
+    expect([...(APPLICATION_ROLE_PRIVILEGES['catalog_combo_component'] ?? [])].sort()).toEqual([
+      'DELETE',
+      'INSERT',
+      'SELECT',
+      'UPDATE',
+    ]);
   });
 
   it('gives the branch table exactly what the use cases need: select, insert and update (S35, S43)', () => {
