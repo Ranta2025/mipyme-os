@@ -96,9 +96,8 @@ CREATE UNIQUE INDEX "catalog_unit_business_symbol_lower_unique" ON "catalog_unit
 CREATE INDEX "catalog_unit_business_idx" ON "catalog_unit" USING btree ("business_id");--> statement-breakpoint
 CREATE UNIQUE INDEX "catalog_unit_conversion_business_id_id_unique" ON "catalog_unit_conversion" USING btree ("business_id","id");--> statement-breakpoint
 CREATE UNIQUE INDEX "catalog_unit_conversion_pair_unique" ON "catalog_unit_conversion" USING btree ("business_id","from_unit_id","to_unit_id");--> statement-breakpoint
-CREATE INDEX "catalog_unit_conversion_business_idx" ON "catalog_unit_conversion" USING btree ("business_id");
+CREATE INDEX "catalog_unit_conversion_business_idx" ON "catalog_unit_conversion" USING btree ("business_id");--> statement-breakpoint
 -- Composite foreign keys reference unique indexes, so they come after them.
---> statement-breakpoint
 ALTER TABLE "catalog_barcode" ADD CONSTRAINT "catalog_barcode_product_fk" FOREIGN KEY ("business_id","product_id") REFERENCES "catalog_product"("business_id","id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "catalog_barcode" ADD CONSTRAINT "catalog_barcode_unit_fk" FOREIGN KEY ("business_id","unit_id") REFERENCES "catalog_unit"("business_id","id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
 ALTER TABLE "catalog_category" ADD CONSTRAINT "catalog_category_parent_fk" FOREIGN KEY ("business_id","parent_id") REFERENCES "catalog_category"("business_id","id") ON DELETE restrict ON UPDATE no action;--> statement-breakpoint
@@ -118,7 +117,6 @@ ALTER TABLE "catalog_unit_conversion" ADD CONSTRAINT "catalog_unit_conversion_to
 --    because a module is reachable only through its `index.ts`;
 -- 2. the append-only guard of `catalog_audit_log`.
 -- ---------------------------------------------------------------------------
---> statement-breakpoint
 -- S6: every catalog row belongs to a business that exists. These are single
 -- column keys on purpose: the tables they point at are the identity module's, and
 -- a composite key would need a unique index on `business(business_id, id)`,

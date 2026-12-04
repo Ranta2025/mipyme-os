@@ -37,8 +37,10 @@ describe('identity migrations (S9)', () => {
       [target.schema],
     );
 
-    // `uow_probe` belongs to the harness; the rest is what the migrations create.
-    expect(tables.rows.map((row) => row.table_name)).toEqual([
+    // `uow_probe` belongs to the harness; catalog tables have their own spec.
+    expect(
+      tables.rows.map((row) => row.table_name).filter((name) => !name.startsWith('catalog_')),
+    ).toEqual([
       '__drizzle_migrations',
       'branch',
       'business',
@@ -169,12 +171,9 @@ describe('identity migrations (S9)', () => {
         order by c.relname`,
       [target.schema],
     );
-    expect(triggers.rows.map((row) => row.table_name)).toEqual([
-      'business',
-      'identity_audit_log',
-      'identity_session',
-      'identity_user',
-    ]);
+    expect(
+      triggers.rows.map((row) => row.table_name).filter((name) => !name.startsWith('catalog_')),
+    ).toEqual(['business', 'identity_audit_log', 'identity_session', 'identity_user']);
 
     await expect(target.query('truncate table identity_audit_log')).rejects.toThrow(
       /TRUNCATE is not allowed/i,
