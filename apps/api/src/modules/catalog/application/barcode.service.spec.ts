@@ -346,6 +346,23 @@ describe('barcodes and variants (S31)', () => {
     });
   });
 
+  it('takes the product row share before reading the variant count (S6, S31)', async () => {
+    const { service, session, products, fixture, productId, variant } = await withVariants();
+
+    await service.create(session, productId, {
+      code: 'CAM-M-CODE',
+      variantId: variant.id,
+      unitId: null,
+    });
+
+    // The lock makes the count and the insert one decision: a variant created in
+    // another unit of work takes the same product row `update`, so it cannot
+    // commit between the count of this one and its barcode (S6, S31).
+    expect(products.lockedRows).toEqual([
+      { businessId: fixture.businessId, productIds: [productId], strength: 'share' },
+    ]);
+  });
+
   it('requires a variant for a product that has variants, writing nothing', async () => {
     const { service, session, store, productId } = await withVariants();
     const auditBefore = store.audit.length;

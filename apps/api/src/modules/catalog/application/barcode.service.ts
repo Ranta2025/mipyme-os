@@ -88,7 +88,10 @@ export class BarcodeService {
     return await this.deps.unitOfWork.run(async () => {
       const now = this.deps.clock.now();
       const actor = await requireCatalogManager(this.deps.actors, session);
-      const product = await this.deps.products.findInBusiness(productId, actor.businessId);
+      // The product row `share` first (S6): creating the FIRST variant of a product
+      // takes the same row `update`, so the variant count read below and the insert
+      // of this code are one decision and a variant cannot commit between them (S31).
+      const [product] = await this.deps.products.lockRows(actor.businessId, [productId], 'share');
       if (product === undefined) {
         throw new UnknownProductError();
       }
@@ -101,13 +104,13 @@ export class BarcodeService {
         const variant = await this.deps.variants.lockInProduct({
           id: input.variantId,
           businessId: actor.businessId,
-          productId: product.product.id,
+          productId: product.id,
           strength: 'share',
         });
         variantExists = variant !== undefined;
       }
       const productHasVariants =
-        (await this.deps.variants.countForProduct(actor.businessId, product.product.id)) > 0;
+        (await this.deps.variants.countForProduct(actor.businessId, product.id)) > 0;
       assertBarcodeVariant({ variantId: input.variantId, productHasVariants, variantExists });
 
       let unitId: string | null = null;
@@ -122,7 +125,7 @@ export class BarcodeService {
       }
       const created = await this.deps.barcodes.create({
         businessId: actor.businessId,
-        productId: product.product.id,
+        productId: product.id,
         code: assertBarcodeCode(input.code),
         variantId: input.variantId,
         unitId,

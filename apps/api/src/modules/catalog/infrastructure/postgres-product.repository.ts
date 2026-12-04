@@ -1,10 +1,11 @@
-import { and, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { Product } from '../domain/catalog-types';
 import type {
   NewProduct,
   ProductActiveChange,
   ProductEdit,
   ProductListInput,
+  ProductLockStrength,
   ProductPage,
   ProductRepository,
   ProductWithUnit,
@@ -122,6 +123,26 @@ export class PostgresProductRepository implements ProductRepository {
       .for('update');
     const row = rows[0];
     return row === undefined ? undefined : await this.withUnit(row, businessId);
+  }
+
+  async lockRows(
+    businessId: string,
+    productIds: readonly string[],
+    strength: ProductLockStrength,
+  ): Promise<readonly Product[]> {
+    const ids = [...new Set(productIds)].sort();
+    if (ids.length === 0) {
+      return [];
+    }
+    return await this.unitOfWork
+      .currentTransaction()
+      .select(productColumns)
+      .from(catalogProduct)
+      .where(and(eq(catalogProduct.businessId, businessId), inArray(catalogProduct.id, ids)))
+      // The fixed order of decisions 0007/0013: `id` ascending, so two writers that
+      // need the same rows never wait on each other in a cycle.
+      .orderBy(asc(catalogProduct.id))
+      .for(strength);
   }
 
   async create(input: NewProduct): Promise<ProductWithUnit> {

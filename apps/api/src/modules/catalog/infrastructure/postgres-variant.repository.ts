@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import type { Variant } from '../domain/catalog-types';
 import type {
   NewVariant,
@@ -6,6 +6,7 @@ import type {
   VariantEdit,
   VariantReference,
   VariantRepository,
+  VariantRowsReference,
 } from '../application/ports/variant.repository';
 import type { PostgresUnitOfWork } from '../../../platform/database/postgres-unit-of-work';
 import { postgresErrorCode } from '../../../platform/database/postgres-errors';
@@ -124,6 +125,22 @@ export class PostgresVariantRepository implements VariantRepository {
     return rows[0];
   }
 
+  async lockRows(input: VariantRowsReference): Promise<readonly Variant[]> {
+    const ids = [...new Set(input.ids)].sort();
+    if (ids.length === 0) {
+      return [];
+    }
+    return await this.unitOfWork
+      .currentTransaction()
+      .select(columns)
+      .from(catalogVariant)
+      .where(and(eq(catalogVariant.businessId, input.businessId), inArray(catalogVariant.id, ids)))
+      // The fixed order of decisions 0007/0013: `id` ascending, so two writers that
+      // name the same variants in another order never wait in a cycle.
+      .orderBy(asc(catalogVariant.id))
+      .for(input.strength);
+  }
+
   async countForProduct(businessId: string, productId: string): Promise<number> {
     const rows = await this.unitOfWork
       .currentTransaction()
@@ -133,6 +150,24 @@ export class PostgresVariantRepository implements VariantRepository {
         and(eq(catalogVariant.businessId, businessId), eq(catalogVariant.productId, productId)),
       );
     return rows[0]?.total ?? 0;
+  }
+
+  async countByProduct(
+    businessId: string,
+    productIds: readonly string[],
+  ): Promise<ReadonlyMap<string, number>> {
+    const ids = [...new Set(productIds)];
+    if (ids.length === 0) {
+      return new Map();
+    }
+    const rows = await this.unitOfWork
+      .currentTransaction()
+      .select({ productId: catalogVariant.productId, total: sql<number>`count(*)::int` })
+      .from(catalogVariant)
+      .where(and(eq(catalogVariant.businessId, businessId), inArray(catalogVariant.productId, ids)))
+      .groupBy(catalogVariant.productId);
+    // Only the products that have variants appear: a missing one has none (S32).
+    return new Map(rows.map((row) => [row.productId, row.total]));
   }
 
   async create(input: NewVariant): Promise<Variant> {

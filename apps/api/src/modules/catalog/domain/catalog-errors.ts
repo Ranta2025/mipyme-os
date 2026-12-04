@@ -1,4 +1,8 @@
-import { CATALOG_ERROR_MESSAGES, CATALOG_VALIDATION_MESSAGES, type CatalogField } from '@mipyme-os/contracts';
+import {
+  CATALOG_ERROR_MESSAGES,
+  CATALOG_VALIDATION_MESSAGES,
+  type CatalogField,
+} from '@mipyme-os/contracts';
 
 /**
  * Domain failures of the catalog block (S8-S11).
@@ -249,6 +253,21 @@ export class ProductTypeChangeError extends CatalogError {
 
   constructor() {
     super(CATALOG_ERROR_MESSAGES.productTypeChange);
+  }
+}
+
+/**
+ * The component list of a product that is not a combo (S32, HTTP 409).
+ *
+ * It is a conflict with the stored row and not a malformed body: the body of a
+ * combo request is well formed for a stockable product too, which simply has no
+ * component list, and the kind cannot change afterwards (S14).
+ */
+export class NotAComboProductError extends CatalogError {
+  readonly field: CatalogField = 'components';
+
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.notAComboProduct);
   }
 }
 

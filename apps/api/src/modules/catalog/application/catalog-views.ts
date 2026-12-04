@@ -1,6 +1,8 @@
 import type {
   BarcodeSummary,
   CategorySummary,
+  ComboComponentSummary,
+  ComboSummary,
   ProductSummary,
   UnitConversionSummary,
   UnitSummary,
@@ -8,6 +10,7 @@ import type {
 } from '@mipyme-os/contracts';
 import type { Barcode, Category, Unit, UnitConversion, Variant } from '../domain/catalog-types';
 import { parseCatalogDecimal } from '../domain/quantity';
+import type { ComboComponentView } from './ports/combo.repository';
 import type { ProductWithUnit } from './ports/product.repository';
 
 /**
@@ -84,4 +87,33 @@ export function toVariantSummary(variant: Variant): VariantSummary {
     attributes: variant.attributes,
     isActive: variant.isActive,
   };
+}
+
+/**
+ * One component of a combo as the view shows it (S32, S33).
+ *
+ * The name, the SKU and the active state describe what the component **names**:
+ * the variant when it names one, the product otherwise. A deactivated component
+ * keeps its place in the list and says `isActive: false` instead of disappearing,
+ * because deactivating a product or a variant never changes a combo.
+ */
+export function toComboComponentSummary(view: ComboComponentView): ComboComponentSummary {
+  const named = view.variant ?? view.product;
+  return {
+    productId: view.component.componentProductId,
+    variantId: view.component.componentVariantId,
+    // The column pads the decimal (`2.0000`); the contract shows the plain value.
+    quantity: parseCatalogDecimal(view.component.quantity, 'quantity'),
+    name: named.name,
+    sku: named.sku,
+    isActive: named.isActive,
+  };
+}
+
+/** The component list of one combo, in the order the request left it (S32). */
+export function toComboSummary(
+  productId: string,
+  components: readonly ComboComponentView[],
+): ComboSummary {
+  return { productId, components: components.map(toComboComponentSummary) };
 }

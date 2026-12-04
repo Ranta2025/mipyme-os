@@ -25,10 +25,16 @@ import type {
   ProductActiveChange,
   ProductEdit,
   ProductListInput,
+  ProductLockStrength,
   ProductPage,
   ProductRepository,
   ProductWithUnit,
 } from '../application/ports/product.repository';
+import type {
+  ComboComponentList,
+  ComboComponentView,
+  ComboRepository,
+} from '../application/ports/combo.repository';
 import type {
   NewUnit,
   NewUnitConversion,
@@ -42,12 +48,15 @@ import type {
   NewVariant,
   VariantActiveChange,
   VariantEdit,
+  VariantLockStrength,
   VariantReference,
   VariantRepository,
+  VariantRowsReference,
 } from '../application/ports/variant.repository';
 import type {
   Barcode,
   Category,
+  ComboComponent,
   Product,
   Unit,
   UnitConversion,
@@ -87,6 +96,7 @@ export class FakeCatalogStore {
   products: Product[] = [];
   variants: Variant[] = [];
   barcodes: Barcode[] = [];
+  comboComponents: ComboComponent[] = [];
   audit: NewCatalogAuditEntry[] = [];
   actors: CatalogActor[] = [];
 
@@ -97,6 +107,7 @@ export class FakeCatalogStore {
     readonly products: readonly Product[];
     readonly variants: readonly Variant[];
     readonly barcodes: readonly Barcode[];
+    readonly comboComponents: readonly ComboComponent[];
     readonly audit: readonly NewCatalogAuditEntry[];
   } {
     return {
@@ -106,6 +117,7 @@ export class FakeCatalogStore {
       products: [...this.products],
       variants: [...this.variants],
       barcodes: [...this.barcodes],
+      comboComponents: [...this.comboComponents],
       audit: [...this.audit],
     };
   }
@@ -117,6 +129,7 @@ export class FakeCatalogStore {
     this.products = [...snapshot.products];
     this.variants = [...snapshot.variants];
     this.barcodes = [...snapshot.barcodes];
+    this.comboComponents = [...snapshot.comboComponents];
     this.audit = [...snapshot.audit];
   }
 }
@@ -442,6 +455,11 @@ export class FakeUnitRepository implements UnitRepository {
 
 export class FakeProductRepository implements ProductRepository {
   readonly locked: string[] = [];
+  readonly lockedRows: {
+    businessId: string;
+    productIds: readonly string[];
+    strength: ProductLockStrength;
+  }[] = [];
 
   constructor(private readonly store: FakeCatalogStore) {}
 
@@ -484,6 +502,20 @@ export class FakeProductRepository implements ProductRepository {
   lockInBusiness(id: string, businessId: string): Promise<ProductWithUnit | undefined> {
     this.locked.push(id);
     return this.findInBusiness(id, businessId);
+  }
+
+  lockRows(
+    businessId: string,
+    productIds: readonly string[],
+    strength: ProductLockStrength,
+  ): Promise<readonly Product[]> {
+    this.lockedRows.push({ businessId, productIds: [...productIds], strength });
+    const ids = [...productIds].sort();
+    return Promise.resolve(
+      this.store.products
+        .filter((product) => product.businessId === businessId && ids.includes(product.id))
+        .sort((left, right) => left.id.localeCompare(right.id)),
+    );
   }
 
   create(input: NewProduct): Promise<ProductWithUnit> {
@@ -576,6 +608,11 @@ export class FakeProductRepository implements ProductRepository {
 export class FakeVariantRepository implements VariantRepository {
   readonly locked: string[] = [];
   readonly referenced: VariantReference[] = [];
+  readonly lockedRows: {
+    businessId: string;
+    ids: readonly string[];
+    strength: VariantLockStrength;
+  }[] = [];
 
   constructor(private readonly store: FakeCatalogStore) {}
 
@@ -615,12 +652,43 @@ export class FakeVariantRepository implements VariantRepository {
     );
   }
 
+  lockRows(input: VariantRowsReference): Promise<readonly Variant[]> {
+    this.lockedRows.push({
+      businessId: input.businessId,
+      ids: [...input.ids],
+      strength: input.strength,
+    });
+    const ids = [...input.ids].sort();
+    return Promise.resolve(
+      this.store.variants
+        .filter((variant) => variant.businessId === input.businessId && ids.includes(variant.id))
+        .sort((left, right) => left.id.localeCompare(right.id)),
+    );
+  }
+
   countForProduct(businessId: string, productId: string): Promise<number> {
     return Promise.resolve(
       this.store.variants.filter(
         (variant) => variant.businessId === businessId && variant.productId === productId,
       ).length,
     );
+  }
+
+  countByProduct(
+    businessId: string,
+    productIds: readonly string[],
+  ): Promise<ReadonlyMap<string, number>> {
+    const counts = new Map<string, number>();
+    for (const productId of productIds) {
+      const total = this.store.variants.filter(
+        (variant) => variant.businessId === businessId && variant.productId === productId,
+      ).length;
+      // A product with no variants is absent from the map, like the adapter's.
+      if (total > 0) {
+        counts.set(productId, total);
+      }
+    }
+    return Promise.resolve(counts);
   }
 
   create(input: NewVariant): Promise<Variant> {
@@ -764,6 +832,83 @@ export class FakeBarcodeRepository implements BarcodeRepository {
     const updated: Barcode = { ...barcode, isActive: input.isActive };
     this.store.barcodes = this.store.barcodes.map((row) => (row.id === updated.id ? updated : row));
     return Promise.resolve(updated);
+  }
+}
+
+/**
+ * The component list of a combo (S32, S33).
+ *
+ * The list is replaced as a whole, like the adapter's two statements, and the
+ * read joins the stored rows with what each one names: the variant when it names
+ * one, the product otherwise. The component rows participate in the snapshot of
+ * the unit of work, so a rejected replacement leaves the previous list behind,
+ * exactly as the rollback of the real transaction does.
+ */
+export class FakeComboRepository implements ComboRepository {
+  constructor(private readonly store: FakeCatalogStore) {}
+
+  listForCombo(businessId: string, comboProductId: string): Promise<readonly ComboComponentView[]> {
+    const rows = this.store.comboComponents
+      .filter(
+        (component) =>
+          component.businessId === businessId && component.comboProductId === comboProductId,
+      )
+      .sort((left, right) => left.position - right.position || left.id.localeCompare(right.id));
+
+    return Promise.resolve(
+      rows.map((component) => {
+        const product = this.store.products.find(
+          (row) => row.id === component.componentProductId && row.businessId === businessId,
+        );
+        if (product === undefined) {
+          throw new Error('el componente apunta a un producto que la tienda de prueba no tiene');
+        }
+        const variant =
+          component.componentVariantId === null
+            ? undefined
+            : this.store.variants.find(
+                (row) => row.id === component.componentVariantId && row.businessId === businessId,
+              );
+        return {
+          component,
+          product: {
+            id: product.id,
+            name: product.name,
+            sku: product.sku,
+            isActive: product.isActive,
+          },
+          variant:
+            variant === undefined
+              ? null
+              : {
+                  id: variant.id,
+                  name: variant.name,
+                  sku: variant.sku,
+                  isActive: variant.isActive,
+                },
+        };
+      }),
+    );
+  }
+
+  replace(input: ComboComponentList): Promise<void> {
+    this.store.comboComponents = this.store.comboComponents.filter(
+      (component) =>
+        component.businessId !== input.businessId ||
+        component.comboProductId !== input.comboProductId,
+    );
+    for (const component of input.components) {
+      this.store.comboComponents.push({
+        id: randomUUID(),
+        businessId: input.businessId,
+        comboProductId: input.comboProductId,
+        componentProductId: component.productId,
+        componentVariantId: component.variantId,
+        quantity: component.quantity,
+        position: component.position,
+      });
+    }
+    return Promise.resolve();
   }
 }
 

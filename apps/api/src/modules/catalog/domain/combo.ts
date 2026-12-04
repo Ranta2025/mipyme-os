@@ -62,6 +62,30 @@ export interface ResolvedComboComponent {
 }
 
 /**
+ * The component list as the audit trail keeps it (S32, S33).
+ *
+ * An audit value is a string or a boolean, never an object, so the list travels as
+ * its JSON text: one field named `components`, the same shape in the old and in the
+ * new state, which is what makes the two comparable by eye in the trail. The
+ * quantity stays the exact decimal string, never a `number` (S6).
+ */
+export function comboComponentsText(
+  components: readonly {
+    readonly productId: string;
+    readonly variantId: string | null;
+    readonly quantity: string;
+  }[],
+): string {
+  return JSON.stringify(
+    components.map((component) => ({
+      productId: component.productId,
+      variantId: component.variantId,
+      quantity: component.quantity,
+    })),
+  );
+}
+
+/**
  * Validates the component list of a combo and returns it normalised (S32).
  *
  * The rules, in the order they are checked:

@@ -18,6 +18,7 @@ import {
   catalogBarcodePath,
   catalogCategoryPath,
   catalogProductBarcodesPath,
+  catalogProductComboPath,
   catalogProductPath,
   catalogUnitConversionsPath,
   catalogUnitPath,
@@ -87,6 +88,7 @@ describe('catalog error codes (S8-S11)', () => {
       componentVariantRequired: 'VALIDATION_ERROR',
       componentVariantNotAllowed: 'VALIDATION_ERROR',
       duplicateComboComponent: 'VALIDATION_ERROR',
+      notAComboProduct: 'CONFLICT',
       productTypeChange: 'CONFLICT',
     });
   });
@@ -114,6 +116,7 @@ describe('catalog error codes (S8-S11)', () => {
     expect(CATALOG_ERROR_MESSAGES.componentVariantRequired).toMatch(/variante/i);
     expect(CATALOG_ERROR_MESSAGES.componentVariantNotAllowed).toMatch(/variante/i);
     expect(CATALOG_ERROR_MESSAGES.duplicateComboComponent).toMatch(/ya está/i);
+    expect(CATALOG_ERROR_MESSAGES.notAComboProduct).toMatch(/no es un combo/i);
     expect(CATALOG_ERROR_MESSAGES.productTypeChange).toMatch(/tipo/i);
   });
 
@@ -121,7 +124,9 @@ describe('catalog error codes (S8-S11)', () => {
     const messages = Object.values(CATALOG_ERROR_MESSAGES);
 
     // One message per failure, so the API cannot answer a code with no text.
-    expect(Object.keys(CATALOG_ERROR_MESSAGES).sort()).toEqual(Object.keys(CATALOG_ERROR_CODES).sort());
+    expect(Object.keys(CATALOG_ERROR_MESSAGES).sort()).toEqual(
+      Object.keys(CATALOG_ERROR_CODES).sort(),
+    );
     for (const message of messages) {
       expect(message.trim()).not.toBe('');
     }
@@ -258,7 +263,10 @@ describe('catalog paths', () => {
     expect(catalogProductBarcodesPath('p1')).toBe(
       `${API_V1_BASE_PATH}/catalog/products/p1/barcodes`,
     );
-    expect(catalogUnitConversionsPath('u1')).toBe(`${API_V1_BASE_PATH}/catalog/units/u1/conversions`);
+    expect(catalogUnitConversionsPath('u1')).toBe(
+      `${API_V1_BASE_PATH}/catalog/units/u1/conversions`,
+    );
+    expect(catalogProductComboPath('p1')).toBe(`${API_V1_BASE_PATH}/catalog/products/p1/combo`);
   });
 
   it('encodes the id, so a value with a slash cannot name another route', () => {

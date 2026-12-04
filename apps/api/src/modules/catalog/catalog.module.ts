@@ -9,6 +9,8 @@ import type { BarcodeRepository } from './application/ports/barcode.repository';
 import { BARCODE_REPOSITORY } from './application/ports/barcode.repository';
 import type { CategoryRepository } from './application/ports/category.repository';
 import { CATEGORY_REPOSITORY } from './application/ports/category.repository';
+import type { ComboRepository } from './application/ports/combo.repository';
+import { COMBO_REPOSITORY } from './application/ports/combo.repository';
 import type { ProductRepository } from './application/ports/product.repository';
 import { PRODUCT_REPOSITORY } from './application/ports/product.repository';
 import type { UnitRepository } from './application/ports/unit.repository';
@@ -17,6 +19,7 @@ import type { VariantRepository } from './application/ports/variant.repository';
 import { VARIANT_REPOSITORY } from './application/ports/variant.repository';
 import { BARCODE_SERVICE, BarcodeService } from './application/barcode.service';
 import { CATEGORY_SERVICE, CategoryService } from './application/category.service';
+import { COMBO_SERVICE, ComboService } from './application/combo.service';
 import { PRODUCT_SERVICE, ProductService } from './application/product.service';
 import { UNIT_SERVICE, UnitService } from './application/unit.service';
 import { VARIANT_SERVICE, VariantService } from './application/variant.service';
@@ -25,6 +28,7 @@ import { PostgresBarcodeRepository } from './infrastructure/postgres-barcode.rep
 import { PostgresCatalogActorRepository } from './infrastructure/postgres-catalog-actor.repository';
 import { PostgresCatalogAuditRepository } from './infrastructure/postgres-catalog-audit.repository';
 import { PostgresCategoryRepository } from './infrastructure/postgres-category.repository';
+import { PostgresComboRepository } from './infrastructure/postgres-combo.repository';
 import { PostgresProductRepository } from './infrastructure/postgres-product.repository';
 import { PostgresUnitRepository } from './infrastructure/postgres-unit.repository';
 import { PostgresVariantRepository } from './infrastructure/postgres-variant.repository';
@@ -32,13 +36,15 @@ import { SystemClock } from './infrastructure/system-clock';
 import { BarcodesController } from './interface/barcodes.controller';
 import { CatalogNoStoreMiddleware } from './interface/catalog-no-store.middleware';
 import { CategoriesController } from './interface/categories.controller';
+import { ProductComboController } from './interface/combos.controller';
 import { ProductsController } from './interface/products.controller';
 import { UnitsController } from './interface/units.controller';
 import { ProductVariantsController, VariantsController } from './interface/variants.controller';
 
 /**
  * The catalog module: categories, units and conversions, products and barcodes
- * (S8-S12), and the variants of a stockable product (S30, S31).
+ * (S8-S12), the variants of a stockable product (S30, S31) and the components of a
+ * combo (S32, S33).
  *
  * The wiring is the hexagonal shape of the project: ports are class tokens the
  * application declares, adapters live in `infrastructure/`, controllers in
@@ -63,6 +69,7 @@ import { ProductVariantsController, VariantsController } from './interface/varia
     BarcodesController,
     ProductVariantsController,
     VariantsController,
+    ProductComboController,
   ],
   providers: [
     { provide: CLOCK, useFactory: (): Clock => new SystemClock() },
@@ -100,6 +107,12 @@ import { ProductVariantsController, VariantsController } from './interface/varia
       provide: VARIANT_REPOSITORY,
       useFactory: (unitOfWork: PostgresUnitOfWork): VariantRepository =>
         new PostgresVariantRepository(unitOfWork),
+      inject: [PostgresUnitOfWork],
+    },
+    {
+      provide: COMBO_REPOSITORY,
+      useFactory: (unitOfWork: PostgresUnitOfWork): ComboRepository =>
+        new PostgresComboRepository(unitOfWork),
       inject: [PostgresUnitOfWork],
     },
     {
@@ -217,6 +230,28 @@ import { ProductVariantsController, VariantsController } from './interface/varia
         CLOCK,
       ],
     },
+    {
+      provide: COMBO_SERVICE,
+      useFactory: (
+        unitOfWork: PostgresUnitOfWork,
+        actors: CatalogActorRepository,
+        products: ProductRepository,
+        variants: VariantRepository,
+        combos: ComboRepository,
+        audit: CatalogAuditRepository,
+        clock: Clock,
+      ): ComboService =>
+        new ComboService({ unitOfWork, actors, products, variants, combos, audit, clock }),
+      inject: [
+        PostgresUnitOfWork,
+        CATALOG_ACTOR_REPOSITORY,
+        PRODUCT_REPOSITORY,
+        VARIANT_REPOSITORY,
+        COMBO_REPOSITORY,
+        CATALOG_AUDIT_REPOSITORY,
+        CLOCK,
+      ],
+    },
   ],
 })
 export class CatalogModule implements NestModule {
@@ -242,6 +277,7 @@ export class CatalogModule implements NestModule {
         'catalog/products/:productId/reactivate',
         'catalog/products/:productId/barcodes',
         'catalog/products/:productId/variants',
+        'catalog/products/:productId/combo',
         'catalog/variants/:variantId',
         'catalog/variants/:variantId/deactivate',
         'catalog/variants/:variantId/reactivate',

@@ -71,11 +71,39 @@ export interface ProductActiveChange {
   readonly isActive: boolean;
 }
 
+/**
+ * How strong the row lock a write takes on the product it references is (S6).
+ *
+ * `update` is the lock of a change to the product itself and of the writers that
+ * add a row to it (a variant), because the rule they check — how many variants it
+ * has — must not move while they decide. `share` is the lock of a writer that only
+ * references the product, so the change to the product waits for it and the
+ * reference cannot commit against a state that already changed.
+ */
+export type ProductLockStrength = 'share' | 'update';
+
 export interface ProductRepository {
   list(businessId: string, input: ProductListInput): Promise<ProductPage>;
   findInBusiness(id: string, businessId: string): Promise<ProductWithUnit | undefined>;
   /** The row lock of an edit or a state action, so two edits serialise on it. */
   lockInBusiness(id: string, businessId: string): Promise<ProductWithUnit | undefined>;
+  /**
+   * Locks the product rows of the business with those ids in `id` ascending order
+   * (S6, decisions 0007/0013) and returns the ones that exist.
+   *
+   * A writer that references a product — a barcode of it, the components of a
+   * combo — takes its rows `share` first, and a writer that changes it takes the
+   * row `update`. The ascending order keeps two writers from waiting in a cycle,
+   * and the shared lock keeps a product from receiving the row another writer
+   * already decided on. The lock order of every catalog write is: the actor row
+   * (S12), then the product rows, then the unit and variant rows, ascending within
+   * each class.
+   */
+  lockRows(
+    businessId: string,
+    productIds: readonly string[],
+    strength: ProductLockStrength,
+  ): Promise<readonly Product[]>;
   /** @throws DuplicateSkuError when the business already has that SKU. */
   create(input: NewProduct): Promise<ProductWithUnit>;
   /** @throws DuplicateSkuError when another product holds that SKU. */

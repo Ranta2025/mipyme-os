@@ -9,13 +9,21 @@ import {
   CatalogUnauthenticatedError,
   CatalogValidationError,
   CategoryCycleError,
+  ComboComponentsRequiredError,
+  ComboComponentsTooManyError,
+  ComboNestingError,
+  ComboSelfReferenceError,
+  ComponentVariantNotAllowedError,
+  ComponentVariantRequiredError,
   DuplicateBarcodeError,
   DuplicateCategoryNameError,
+  DuplicateComboComponentError,
   DuplicateSkuError,
   DuplicateUnitConversionError,
   DuplicateUnitError,
   DuplicateVariantCombinationError,
   InvalidQuantityError,
+  NotAComboProductError,
   ProductKindTrackingModeError,
   ProductTypeChangeError,
   UnitConversionInUseError,
@@ -159,6 +167,22 @@ export function throwCatalogError(error: unknown): never {
   }
   if (error instanceof BarcodeVariantNotAllowedError) {
     throw invalidField(error.field, error.message);
+  }
+  // S32: every rule of the component list is a 400 next to the list that broke it.
+  if (
+    error instanceof ComboComponentsRequiredError ||
+    error instanceof ComboComponentsTooManyError ||
+    error instanceof ComboNestingError ||
+    error instanceof ComboSelfReferenceError ||
+    error instanceof ComponentVariantRequiredError ||
+    error instanceof ComponentVariantNotAllowedError ||
+    error instanceof DuplicateComboComponentError
+  ) {
+    throw invalidField(error.field, error.message);
+  }
+  // S14, S32: only a combo has components, and the kind cannot change (409).
+  if (error instanceof NotAComboProductError) {
+    throw conflict(error.message, error.field);
   }
   if (error instanceof UnknownBarcodeError) {
     throw notFound(error.message);

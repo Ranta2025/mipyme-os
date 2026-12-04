@@ -115,6 +115,8 @@ describe('every registered route declares how it is protected (S12)', () => {
         'VariantsController.update',
         'VariantsController.deactivate',
         'VariantsController.reactivate',
+        'ProductComboController.get',
+        'ProductComboController.replace',
       ]),
     );
   });
@@ -187,6 +189,8 @@ describe('every registered route declares how it is protected (S12)', () => {
       'VariantsController.update': { kind: 'permission', permission: 'manageCatalog' },
       'VariantsController.deactivate': { kind: 'permission', permission: 'manageCatalog' },
       'VariantsController.reactivate': { kind: 'permission', permission: 'manageCatalog' },
+      'ProductComboController.get': { kind: 'permission', permission: 'viewCatalog' },
+      'ProductComboController.replace': { kind: 'permission', permission: 'manageCatalog' },
       'SessionController.changePassword': { kind: 'any-signed-in' },
       'SessionController.logout': { kind: 'any-signed-in' },
       'SessionController.session': { kind: 'any-signed-in' },
@@ -266,6 +270,9 @@ describe('every registered route declares how it is protected (S12)', () => {
     expect(byController('VariantsController')).toEqual(
       [':variantId', ':variantId', ':variantId/deactivate', ':variantId/reactivate'].sort(),
     );
+    // S32: the component list of a combo is read and replaced as one thing, under
+    // its product.
+    expect(byController('ProductComboController')).toEqual(['/', '/'].sort());
   });
 
   it('leaves no catalog route public and gives each one of the two capabilities (S12)', () => {
@@ -277,6 +284,7 @@ describe('every registered route declares how it is protected (S12)', () => {
         'BarcodesController',
         'ProductVariantsController',
         'VariantsController',
+        'ProductComboController',
       ].includes(route.controller),
     );
 

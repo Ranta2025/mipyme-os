@@ -64,6 +64,13 @@ export interface VariantReference {
   readonly strength: VariantLockStrength;
 }
 
+/** A set of variant rows of the business, locked as one statement (S32). */
+export interface VariantRowsReference {
+  readonly businessId: string;
+  readonly ids: readonly string[];
+  readonly strength: VariantLockStrength;
+}
+
 export interface VariantRepository {
   /** The variants of one product, ordered by name ignoring case (S30). */
   listForProduct(businessId: string, productId: string): Promise<readonly Variant[]>;
@@ -75,8 +82,25 @@ export interface VariantRepository {
    * of another product is not a variant of this one (S31).
    */
   lockInProduct(input: VariantReference): Promise<Variant | undefined>;
+  /**
+   * Locks the variant rows of the business with those ids in `id` ascending order
+   * and returns the ones that exist (S32, S6).
+   *
+   * A combo takes the variants its components name `share` after it locked the
+   * combo and its component products, so two writers that name the same variants
+   * in another order wait in the same order and no cycle forms.
+   */
+  lockRows(input: VariantRowsReference): Promise<readonly Variant[]>;
   /** How many variants the product has, active or not (S31). */
   countForProduct(businessId: string, productId: string): Promise<number>;
+  /**
+   * How many variants each of those products has, active or not (S32), in one
+   * statement: a product missing from the map has none.
+   */
+  countByProduct(
+    businessId: string,
+    productIds: readonly string[],
+  ): Promise<ReadonlyMap<string, number>>;
   /**
    * @throws DuplicateSkuError when the business already has that SKU, product or
    * variant, ignoring case.

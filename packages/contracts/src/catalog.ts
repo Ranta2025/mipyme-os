@@ -88,10 +88,7 @@ export type CatalogBarcodeAction = 'deactivate';
  * Path of one category, with or without its state action. The id comes from the
  * tree the API returned, so no screen concatenates a path by hand.
  */
-export function catalogCategoryPath(
-  categoryId: string,
-  action?: CatalogCategoryAction,
-): string {
+export function catalogCategoryPath(categoryId: string, action?: CatalogCategoryAction): string {
   const base = `${API_V1_BASE_PATH}/catalog/categories/${encodeURIComponent(categoryId)}`;
   return action === undefined ? base : `${base}/${action}`;
 }
@@ -117,6 +114,11 @@ export function catalogBarcodePath(barcodeId: string, action?: CatalogBarcodeAct
 /** The barcodes of one product (S11). */
 export function catalogProductBarcodesPath(productId: string): string {
   return `${API_V1_BASE_PATH}/catalog/products/${encodeURIComponent(productId)}/barcodes`;
+}
+
+/** The component list of one combo (S32). */
+export function catalogProductComboPath(productId: string): string {
+  return `${API_V1_BASE_PATH}/catalog/products/${encodeURIComponent(productId)}/combo`;
 }
 
 /** The conversions that start at one unit (S9). */
@@ -635,6 +637,8 @@ export const CATALOG_ERROR_CODES = {
   componentVariantNotAllowed: 'VALIDATION_ERROR',
   /** 400, `VALIDATION_ERROR`: the same product and variant twice in one combo (S32). */
   duplicateComboComponent: 'VALIDATION_ERROR',
+  /** 409, `CONFLICT`: a product that is not a combo has no component list (S32). */
+  notAComboProduct: 'CONFLICT',
   /** 409, `CONFLICT`: the kind of a product is chosen at creation and never changes (S14). */
   productTypeChange: 'CONFLICT',
 } as const;
@@ -652,8 +656,7 @@ export const CATALOG_ERROR_MESSAGES = {
   duplicateBarcode: 'Ese código de barras ya está en uso.',
   duplicateCategoryName: 'Ya existe una categoría con ese nombre.',
   categoryCycle: 'No puedes mover una categoría dentro de sí misma ni de una de sus subcategorías.',
-  conversionInUse:
-    'Esa conversión ya está en uso; para cambiarla agrega una conversión nueva.',
+  conversionInUse: 'Esa conversión ya está en uso; para cambiarla agrega una conversión nueva.',
   unknownCategory: 'La categoría no existe.',
   unknownUnit: 'La unidad no existe.',
   unknownProduct: 'El producto no existe.',
@@ -662,13 +665,11 @@ export const CATALOG_ERROR_MESSAGES = {
   invalidQuantity: 'Solo los productos que se venden por peso admiten cantidades decimales.',
   forbidden: 'No tienes permiso para realizar esta acción.',
   validation: 'Revisa los datos del formulario.',
-  serviceWithTrackingMode:
-    'Un servicio o un combo no se rastrean por lote ni por número de serie.',
+  serviceWithTrackingMode: 'Un servicio o un combo no se rastrean por lote ni por número de serie.',
   variantRequiresStockableProduct: 'Solo un producto almacenable puede tener variantes.',
   duplicateVariantCombination: 'Ya existe una variante con esa combinación de atributos.',
   unknownVariant: 'La variante no existe.',
-  barcodeVariantRequired:
-    'Ese producto tiene variantes: el código de barras debe indicar una.',
+  barcodeVariantRequired: 'Ese producto tiene variantes: el código de barras debe indicar una.',
   barcodeVariantNotAllowed:
     'Ese producto no tiene variantes: el código de barras no puede indicar una.',
   comboComponentsRequired: 'El combo necesita al menos un componente.',
@@ -679,6 +680,7 @@ export const CATALOG_ERROR_MESSAGES = {
   componentVariantNotAllowed:
     'Ese producto no tiene variantes: el componente no puede indicar una.',
   duplicateComboComponent: 'Ese producto y esa variante ya están en el combo.',
+  notAComboProduct: 'Ese producto no es un combo.',
   productTypeChange: 'El tipo de producto no se puede cambiar.',
 } as const;
 
@@ -724,7 +726,8 @@ export const CATALOG_VALIDATION_MESSAGES = {
   barcodeCodeTooLong: 'El código de barras no puede superar los 64 caracteres.',
   barcodeCodeInvalid: 'El código de barras contiene caracteres no válidos.',
   /** Same text as `CATALOG_ERROR_MESSAGES.invalidQuantity`, next to the field. */
-  quantityDecimalNotAllowed: 'Solo los productos que se venden por peso admiten cantidades decimales.',
+  quantityDecimalNotAllowed:
+    'Solo los productos que se venden por peso admiten cantidades decimales.',
   quantityScale: 'La cantidad no puede tener más de 4 decimales.',
   quantityNotPositive: 'La cantidad debe ser mayor que cero.',
 } as const;
@@ -814,4 +817,5 @@ export const CATALOG_VALIDATION_FIELD_BY_MESSAGE: Readonly<Record<string, Catalo
   [CATALOG_ERROR_MESSAGES.componentVariantRequired]: 'components',
   [CATALOG_ERROR_MESSAGES.componentVariantNotAllowed]: 'components',
   [CATALOG_ERROR_MESSAGES.duplicateComboComponent]: 'components',
+  [CATALOG_ERROR_MESSAGES.notAComboProduct]: 'components',
 };

@@ -5,6 +5,7 @@ import {
   IDENTITY_PATHS,
   catalogCategoryPath,
   catalogProductBarcodesPath,
+  catalogProductComboPath,
   catalogUnitConversionsPath,
   type ApiErrorEnvelope,
   type CategoryListResponse,
@@ -40,7 +41,14 @@ import {
  * 4. a factor update against a manager creating a product or barcode that uses the
  *    pair — the factor update takes the two unit rows `update` and the reference
  *    takes its unit `share` first, so the factor cannot change after the reference
- *    committed (S9).
+ *    committed (S9);
+ * 5. two replacements of the component list of one combo — they take the combo
+ *    product row `update`, so they serialise on it, no deadlock forms and the
+ *    stored list is exactly one of the two (S32);
+ * 6. a barcode created while the FIRST variant of its product is being created —
+ *    the variant takes the product row `update` and the barcode takes it `share`
+ *    before counting the variants, so a barcode without a variant cannot commit
+ *    against a product that gained one (S6, S31).
  *
  * Each case asserts the loser's exact message and that the stored rows are the
  * ones the winner wrote, never both.
@@ -156,6 +164,16 @@ async function createManager(owner: string): Promise<string> {
 
 /** Waits until the factor update is inside its write, the window of the race. */
 async function waitForPausedFactorUpdate(): Promise<void> {
+  await waitForPaused('la actualización del factor');
+}
+
+/**
+ * Waits until a session of this run is paused inside its write.
+ *
+ * `pg_sleep` in a trigger holds the transaction — and every lock it already took —
+ * without doing anything, which is the window a race needs to be deterministic.
+ */
+async function waitForPaused(what: string): Promise<void> {
   if (target === undefined) {
     throw new Error('la base de datos de la prueba no está levantada');
   }
@@ -173,7 +191,7 @@ async function waitForPausedFactorUpdate(): Promise<void> {
     }
     await new Promise((resolve) => setTimeout(resolve, 10));
   }
-  throw new Error('la actualización del factor nunca quedó detenida en su escritura');
+  throw new Error(`${what} nunca quedó detenida en su escritura`);
 }
 
 describe('concurrent creation (S8, S10, S11, S6)', () => {
@@ -521,5 +539,148 @@ describe('concurrent creation of the same variant combination (S30)', () => {
       [productId],
     );
     expect(['CAM-M-ROJO', 'CAM-M-ROJO-2']).toContain(stored?.rows[0]?.sku);
+  });
+});
+
+/** A stockable product of the business, counted in `unidad`, with the given type. */
+async function createProduct(
+  cookie: string,
+  body: {
+    sku: string;
+    name: string;
+    baseUnitId: string;
+    type?: 'stockable' | 'service' | 'combo';
+  },
+): Promise<string> {
+  const response = await request('POST', CATALOG_PATHS.products, {
+    cookie,
+    body: {
+      categoryId: null,
+      soldByWeight: false,
+      ...body,
+      type: body.type ?? 'stockable',
+    },
+  });
+  expect(response.status).toBe(201);
+  return (response.body as ProductResponse).product.id;
+}
+
+describe('concurrent replacement of a combo list (S32, S6)', () => {
+  it('stores exactly one of the two lists and never deadlocks', async () => {
+    const owner = await setup();
+    const unidad = await createUnit(owner, 'Unidad', 'u');
+    const combo = await createProduct(owner, {
+      sku: 'COMBO-001',
+      name: 'Combo desayuno',
+      baseUnitId: unidad,
+      type: 'combo',
+    });
+    const agua = await createProduct(owner, { sku: 'AGUA-001', name: 'Agua', baseUnitId: unidad });
+    const pan = await createProduct(owner, { sku: 'PAN-001', name: 'Pan', baseUnitId: unidad });
+
+    const first = [{ productId: agua, variantId: null, quantity: '1' }];
+    const second = [{ productId: pan, variantId: null, quantity: '2' }];
+
+    // Both replacements take the combo product row `update` first, so they
+    // serialise: the second one waits, then replaces the list it found.
+    const [one, other] = await Promise.all([
+      request('PUT', catalogProductComboPath(combo), {
+        cookie: owner,
+        body: { components: first },
+      }),
+      request('PUT', catalogProductComboPath(combo), {
+        cookie: owner,
+        body: { components: second },
+      }),
+    ]);
+
+    expect([one.status, other.status]).toEqual([200, 200]);
+    const stored = await target?.query<{ product: string; quantity: string }>(
+      `select component_product_id as product, quantity::text as quantity
+         from catalog_combo_component
+        where combo_product_id = $1
+        order by position`,
+      [combo],
+    );
+    const rows = stored?.rows ?? [];
+    expect(rows).toHaveLength(1);
+    const winner = rows[0];
+    expect([agua, pan]).toContain(winner?.product);
+    expect(winner?.quantity).toBe(winner?.product === agua ? '1.0000' : '2.0000');
+
+    // Each unit that wrote its list appended one audit row, and nothing else.
+    const trail = await target?.query<{ total: number }>(
+      `select count(*)::int as total
+         from catalog_audit_log
+        where target_id = $1 and event = 'combo_components_replaced'`,
+      [combo],
+    );
+    expect(trail?.rows[0]?.total).toBe(2);
+  });
+});
+
+describe('a barcode racing the first variant of its product (S6, S31)', () => {
+  it('never lets a barcode without a variant commit against a product that gained one', async () => {
+    const owner = await setup();
+    const manager = await createManager(owner);
+    const unidad = await createUnit(owner, 'Unidad', 'u');
+    const product = await createProduct(owner, {
+      sku: 'CAM-001',
+      name: 'Camisa',
+      baseUnitId: unidad,
+    });
+
+    // The window of the race: the variant creation has taken the product row
+    // `update` and is about to insert. A barcode created by another manager in
+    // between used to read a count of zero and commit without a variant.
+    await target?.query(`
+      create function catalog_slow_variant_insert() returns trigger language plpgsql as $$
+      begin
+        perform pg_sleep(0.6);
+        return new;
+      end;
+      $$;
+      create trigger catalog_slow_variant_insert before insert on catalog_variant
+      for each row execute function catalog_slow_variant_insert();
+    `);
+
+    const variantCreation = request(
+      'POST',
+      `${API_V1_BASE_PATH}/catalog/products/${encodeURIComponent(product)}/variants`,
+      {
+        cookie: owner,
+        body: { sku: 'CAM-M', name: 'M', attributes: { Talla: 'M' } },
+      },
+    );
+    await waitForPaused('la creación de la variante');
+
+    const barcode = await request('POST', catalogProductBarcodesPath(product), {
+      cookie: manager,
+      body: { code: 'CAM-CODE', variantId: null, unitId: null },
+    });
+    const variant = await variantCreation;
+
+    expect(variant.status).toBe(201);
+    // The barcode waited for the product row, so it counted the variant and
+    // refused to name none of them.
+    expect(barcode.status).toBe(400);
+    expect(errorOf(barcode).details).toEqual([CATALOG_ERROR_MESSAGES.barcodeVariantRequired]);
+    expect(errorOf(barcode).fieldErrors).toEqual([
+      { field: 'variantId', message: CATALOG_ERROR_MESSAGES.barcodeVariantRequired },
+    ]);
+
+    // The invariant: no product has variants and a barcode without one.
+    const broken = await target?.query<{ total: number }>(
+      `select count(*)::int as total
+         from catalog_barcode b
+        where b.variant_id is null
+          and exists (select 1 from catalog_variant v where v.product_id = b.product_id)`,
+    );
+    expect(broken?.rows[0]?.total).toBe(0);
+    const variants = await target?.query<{ total: number }>(
+      'select count(*)::int as total from catalog_variant where product_id = $1',
+      [product],
+    );
+    expect(variants?.rows[0]?.total).toBe(1);
   });
 });

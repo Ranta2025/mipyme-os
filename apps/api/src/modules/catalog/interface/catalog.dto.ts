@@ -19,6 +19,7 @@ import {
 } from '@mipyme-os/contracts';
 import { ApiErrorException } from '../../../platform/http/api-error.exception';
 import { VALIDATION_ERROR } from '../../../platform/http/error-envelope';
+import type { ComboComponentBody, ReplaceComboComponentsBody } from '../application/combo.service';
 import { CatalogValidationError } from '../domain/catalog-errors';
 import { normalizeCatalogUuid } from '../domain/catalog-id';
 import { decodeProductCursor, type ProductCursor } from '../domain/product-cursor';
@@ -415,4 +416,46 @@ function parseVariantBody(body: unknown): CreateVariantRequest {
   });
   reject(issues);
   return { sku, name, attributes };
+}
+
+/**
+ * `PUT /catalog/products/:productId/combo` (S32): the whole list of components,
+ * sent at once.
+ *
+ * The shape is checked here — the list, the id of each component product and the
+ * optional id of its variant — while the rules that need the stored rows stay in
+ * the use case: whether the product may be a component, whether it has to name a
+ * variant, and whether the quantity may have decimals. A missing list is an empty
+ * one, which the use case refuses with the message S32 has for it.
+ */
+export function parseReplaceComboComponentsRequest(body: unknown): ReplaceComboComponentsBody {
+  const values = source(body);
+  const issues: Issue[] = [];
+  const rawComponents = values['components'];
+  const components: ComboComponentBody[] = [];
+
+  if (rawComponents !== undefined && rawComponents !== null) {
+    if (!Array.isArray(rawComponents)) {
+      issues.push({ field: 'components', message: CATALOG_ERROR_MESSAGES.validation });
+    } else {
+      for (const entry of rawComponents) {
+        const component = source(entry);
+        const productId = reference(component, 'productId', 'components', issues, {
+          optional: false,
+        });
+        const variantId =
+          reference(component, 'variantId', 'components', issues, { optional: true }) ?? null;
+        components.push({
+          productId: productId ?? '',
+          variantId,
+          // The quantity travels as the body carried it: the only rule it has
+          // depends on the component product (S32).
+          quantity: component['quantity'],
+        });
+      }
+    }
+  }
+
+  reject(issues);
+  return { components };
 }
