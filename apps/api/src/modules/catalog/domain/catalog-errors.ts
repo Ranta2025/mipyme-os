@@ -271,6 +271,55 @@ export class NotAComboProductError extends CatalogError {
   }
 }
 
+/** A service or a combo barcode that names a unit other than its base (S29, HTTP 400). */
+export class BarcodeUnitNotAllowedError extends CatalogError {
+  readonly field: CatalogField = 'unitId';
+
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.barcodeUnitNotAllowed);
+  }
+}
+
+/**
+ * The first variant of a product that still has an active code without one
+ * (S31, HTTP 409).
+ *
+ * The code would end up naming no variant of a product that has them, which is the
+ * state decision 0014 says can never exist. The client deactivates the code first.
+ */
+export class VariantlessBarcodeError extends CatalogError {
+  readonly field = 'barcodes';
+
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.variantlessBarcode);
+  }
+}
+
+/**
+ * The first variant of a product a combo uses without naming a variant (S32,
+ * HTTP 409): the stored component would break the rule that a product with
+ * variants names one.
+ */
+export class VariantlessComboComponentError extends CatalogError {
+  readonly field = 'components';
+
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.variantlessComboComponent);
+  }
+}
+
+/**
+ * A product that stops being sold by weight while a combo holds a fractional
+ * quantity of it (S32, HTTP 409): the stored component would be illegal.
+ */
+export class FractionalComboQuantityError extends CatalogError {
+  readonly field = 'soldByWeight';
+
+  constructor() {
+    super(CATALOG_ERROR_MESSAGES.fractionalComboQuantity);
+  }
+}
+
 /** The role the database returned does not carry the capability (S12, HTTP 403). */
 export class CatalogForbiddenError extends CatalogError {
   constructor() {

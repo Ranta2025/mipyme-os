@@ -3,6 +3,7 @@ import { CATALOG_ERROR_CODES, CATALOG_ERROR_MESSAGES, type FieldError } from '@m
 import { ApiErrorException } from '../../../platform/http/api-error.exception';
 import { VALIDATION_ERROR, describeStatus } from '../../../platform/http/error-envelope';
 import {
+  BarcodeUnitNotAllowedError,
   BarcodeVariantNotAllowedError,
   BarcodeVariantRequiredError,
   CatalogForbiddenError,
@@ -22,6 +23,7 @@ import {
   DuplicateUnitConversionError,
   DuplicateUnitError,
   DuplicateVariantCombinationError,
+  FractionalComboQuantityError,
   InvalidQuantityError,
   NotAComboProductError,
   ProductKindTrackingModeError,
@@ -33,6 +35,8 @@ import {
   UnknownProductError,
   UnknownUnitError,
   UnknownVariantError,
+  VariantlessBarcodeError,
+  VariantlessComboComponentError,
   VariantRequiresStockableProductError,
 } from '../domain/catalog-errors';
 
@@ -162,6 +166,9 @@ export function throwCatalogError(error: unknown): never {
   if (error instanceof VariantRequiresStockableProductError) {
     throw invalidField('type', error.message);
   }
+  if (error instanceof BarcodeUnitNotAllowedError) {
+    throw invalidField(error.field, error.message);
+  }
   if (error instanceof BarcodeVariantRequiredError) {
     throw invalidField(error.field, error.message);
   }
@@ -182,6 +189,17 @@ export function throwCatalogError(error: unknown): never {
   }
   // S14, S32: only a combo has components, and the kind cannot change (409).
   if (error instanceof NotAComboProductError) {
+    throw conflict(error.message, error.field);
+  }
+  // S31, S32: the state already stored refuses the change; the client fixes the
+  // stored row first (decision 0014).
+  if (error instanceof VariantlessBarcodeError) {
+    throw conflict(error.message, error.field);
+  }
+  if (error instanceof VariantlessComboComponentError) {
+    throw conflict(error.message, error.field);
+  }
+  if (error instanceof FractionalComboQuantityError) {
     throw conflict(error.message, error.field);
   }
   if (error instanceof UnknownBarcodeError) {

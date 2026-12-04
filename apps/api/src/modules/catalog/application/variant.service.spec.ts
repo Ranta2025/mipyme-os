@@ -1,3 +1,4 @@
+import { CATALOG_ERROR_MESSAGES } from '@mipyme-os/contracts';
 import { describe, expect, it } from 'vitest';
 import {
   CatalogForbiddenError,
@@ -15,6 +16,7 @@ import {
   FakeCatalogAuditRepository,
   FakeCategoryRepository,
   FakeClock,
+  FakeComboRepository,
   FakeProductRepository,
   FakeUnitOfWork,
   FakeUnitRepository,
@@ -40,12 +42,15 @@ function build() {
   const products = new FakeProductRepository(store);
   const variants = new FakeVariantRepository(store);
   const barcodes = new FakeBarcodeRepository(store);
+  const combos = new FakeComboRepository(store);
   const audit = new FakeCatalogAuditRepository(store);
   const service = new VariantService({
     unitOfWork,
     actors,
     products,
     variants,
+    barcodes,
+    combos,
     audit,
     clock,
   });
@@ -61,6 +66,7 @@ function build() {
     products,
     variants,
     barcodes,
+    combos,
     session: { userId: fixture.owner.id, businessId: fixture.owner.businessId },
     otherSession: { userId: fixture.otherOwner.id, businessId: fixture.otherOwner.businessId },
   };
@@ -134,6 +140,69 @@ describe('creating a variant (S30)', () => {
       expect(store.variants, type).toEqual([]);
       expect(store.audit).toHaveLength(auditBefore);
     }
+  });
+
+  it('refuses the first variant while an active code names no variant (S31)', async () => {
+    const { service, session, store, fixture, productId, barcodes } = await withProduct();
+    const barcode = await barcodes.create({
+      businessId: fixture.businessId,
+      productId,
+      code: 'CAM-CODE',
+      variantId: null,
+      unitId: null,
+    });
+    const auditBefore = store.audit.length;
+
+    await expect(
+      service.create(session, productId, {
+        sku: 'CAM-M',
+        name: 'M',
+        attributes: { Talla: 'M' },
+      }),
+    ).rejects.toMatchObject({ message: CATALOG_ERROR_MESSAGES.variantlessBarcode });
+    expect(store.variants).toEqual([]);
+    expect(store.audit).toHaveLength(auditBefore);
+
+    // Deactivating the code leaves the product free to receive its first variant.
+    await barcodes.setActive({ id: barcode.id, businessId: fixture.businessId, isActive: false });
+    await expect(
+      service.create(session, productId, {
+        sku: 'CAM-M',
+        name: 'M',
+        attributes: { Talla: 'M' },
+      }),
+    ).resolves.toMatchObject({ sku: 'CAM-M' });
+    expect(store.variants).toHaveLength(1);
+  });
+
+  it('refuses the first variant of a product a combo uses without a variant (S32)', async () => {
+    const { service, session, store, fixture, unidad, productId, combos, products } =
+      await withProduct();
+    const combo = await products.create({
+      businessId: fixture.businessId,
+      sku: 'COMBO-001',
+      name: 'Combo desayuno',
+      categoryId: null,
+      baseUnitId: unidad.id,
+      type: 'combo',
+      soldByWeight: false,
+    });
+    await combos.replace({
+      businessId: fixture.businessId,
+      comboProductId: combo.product.id,
+      components: [{ productId, variantId: null, quantity: '1', position: 0 }],
+    });
+    const auditBefore = store.audit.length;
+
+    await expect(
+      service.create(session, productId, {
+        sku: 'CAM-M',
+        name: 'M',
+        attributes: { Talla: 'M' },
+      }),
+    ).rejects.toMatchObject({ message: CATALOG_ERROR_MESSAGES.variantlessComboComponent });
+    expect(store.variants).toEqual([]);
+    expect(store.audit).toHaveLength(auditBefore);
   });
 
   it('answers an unknown product as missing', async () => {

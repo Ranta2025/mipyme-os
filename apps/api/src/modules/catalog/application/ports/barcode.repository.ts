@@ -45,6 +45,14 @@ export interface BarcodeRepository {
   findInBusiness(id: string, businessId: string): Promise<Barcode | undefined>;
   /** An active barcode of the business with that exact code, if any (S11). */
   findByCode(businessId: string, code: string): Promise<Barcode | undefined>;
+  /**
+   * How many **active** codes of the product name no variant (S31).
+   *
+   * The first variant of a product is refused while this is greater than zero: a
+   * product with variants would keep a code that names none of them (decision
+   * 0014).
+   */
+  countActiveWithoutVariant(businessId: string, productId: string): Promise<number>;
   /** @throws DuplicateBarcodeError when the business already has that code. */
   create(input: NewBarcode): Promise<Barcode>;
   setActive(input: BarcodeActiveChange): Promise<Barcode | undefined>;

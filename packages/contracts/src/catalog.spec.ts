@@ -90,6 +90,10 @@ describe('catalog error codes (S8-S11)', () => {
       duplicateComboComponent: 'VALIDATION_ERROR',
       notAComboProduct: 'CONFLICT',
       productTypeChange: 'CONFLICT',
+      barcodeUnitNotAllowed: 'VALIDATION_ERROR',
+      variantlessBarcode: 'CONFLICT',
+      variantlessComboComponent: 'CONFLICT',
+      fractionalComboQuantity: 'CONFLICT',
     });
   });
 
@@ -118,6 +122,10 @@ describe('catalog error codes (S8-S11)', () => {
     expect(CATALOG_ERROR_MESSAGES.duplicateComboComponent).toMatch(/ya está/i);
     expect(CATALOG_ERROR_MESSAGES.notAComboProduct).toMatch(/no es un combo/i);
     expect(CATALOG_ERROR_MESSAGES.productTypeChange).toMatch(/tipo/i);
+    expect(CATALOG_ERROR_MESSAGES.barcodeUnitNotAllowed).toMatch(/unidad base/i);
+    expect(CATALOG_ERROR_MESSAGES.variantlessBarcode).toMatch(/sin variante/i);
+    expect(CATALOG_ERROR_MESSAGES.variantlessComboComponent).toMatch(/combo sin variante/i);
+    expect(CATALOG_ERROR_MESSAGES.fractionalComboQuantity).toMatch(/decimales/i);
   });
 
   it('gives every code a Spanish message of its own', () => {

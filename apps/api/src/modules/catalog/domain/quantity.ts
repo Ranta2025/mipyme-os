@@ -153,6 +153,14 @@ export function assertQuantityForProduct(
 }
 
 /**
+ * Whether an exact decimal has a fractional part, ignoring the padding of the
+ * column: `2.0000` is whole and `2.5000` is not (S32).
+ */
+export function hasFractionalPart(input: string): boolean {
+  return !new DECIMAL(input).isInteger();
+}
+
+/**
  * The quantity expressed in the base unit: one `fromUnit` holds `factor` units, so
  * 3 boxes of 12 are 36 units (S9). Exact multiplication, no rounding.
  */

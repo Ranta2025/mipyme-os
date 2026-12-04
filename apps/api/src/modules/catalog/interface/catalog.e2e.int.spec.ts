@@ -177,6 +177,7 @@ async function createProduct(
     name: string;
     categoryId: string | null;
     baseUnitId: string;
+    type?: 'stockable' | 'service' | 'combo';
     soldByWeight?: boolean;
   },
 ): Promise<ProductResponse['product']> {
@@ -713,6 +714,55 @@ describe('products over HTTP (S10)', () => {
   });
 });
 
+describe('the tracking mode of a product over HTTP (S29)', () => {
+  it('refuses lot or serial on a service or a combo and stores nothing', async () => {
+    const owner = await setup();
+    const unidad = await createUnit(owner, 'Unidad', 'u');
+    const before = await counts();
+
+    for (const type of ['service', 'combo'] as const) {
+      for (const trackingMode of ['lot', 'serial'] as const) {
+        const response = await request('POST', CATALOG_PATHS.products, {
+          cookie: owner,
+          body: {
+            sku: `REF-${type}-${trackingMode}`,
+            name: `Producto ${type}`,
+            categoryId: null,
+            baseUnitId: unidad.id,
+            type,
+            soldByWeight: false,
+            trackingMode,
+          },
+        });
+        expect(response.status, `${type}/${trackingMode}`).toBe(400);
+        expect(errorOf(response).code).toBe('VALIDATION_ERROR');
+        expect(errorOf(response).details).toEqual([CATALOG_ERROR_MESSAGES.serviceWithTrackingMode]);
+        expect(errorOf(response).fieldErrors).toEqual([
+          { field: 'trackingMode', message: CATALOG_ERROR_MESSAGES.serviceWithTrackingMode },
+        ]);
+      }
+    }
+    expect((await counts()).products).toBe(before.products);
+    expect((await counts()).audit).toBe(before.audit);
+
+    // A stockable product accepts the field and stores it as sent (S29).
+    const stockable = await request('POST', CATALOG_PATHS.products, {
+      cookie: owner,
+      body: {
+        sku: 'REF-LOT',
+        name: 'Arroz',
+        categoryId: null,
+        baseUnitId: unidad.id,
+        type: 'stockable',
+        soldByWeight: false,
+        trackingMode: 'lot',
+      },
+    });
+    expect(stockable.status).toBe(201);
+    expect((stockable.body as ProductResponse).product).toMatchObject({ trackingMode: 'lot' });
+  });
+});
+
 describe('barcodes over HTTP (S11)', () => {
   it('adds a box code, looks it up and answers the product with the unit it stands for', async () => {
     const owner = await setup();
@@ -817,6 +867,57 @@ describe('barcodes over HTTP (S11)', () => {
     // The lookup needs a code: an empty query is a rejected body, not a scan.
     const empty = await request('GET', `${CATALOG_PATHS.barcodeLookup}?code=`, { cookie: owner });
     expect(empty.status).toBe(400);
+  });
+});
+
+describe('barcode units of a service or a combo (S29)', () => {
+  it('accepts only null or the base unit and refuses a box code, storing nothing', async () => {
+    const owner = await setup();
+    const unidad = await createUnit(owner, 'Unidad', 'u');
+    const caja = await createUnit(owner, 'Caja', 'cj');
+    const service = await createProduct(owner, {
+      sku: 'SRV-1',
+      name: 'Corte de pelo',
+      categoryId: null,
+      baseUnitId: unidad.id,
+      type: 'service',
+    });
+    const combo = await createProduct(owner, {
+      sku: 'COMBO-1',
+      name: 'Combo desayuno',
+      categoryId: null,
+      baseUnitId: unidad.id,
+      type: 'combo',
+    });
+    const before = await counts();
+
+    for (const product of [service, combo]) {
+      const refused = await request('POST', catalogProductBarcodesPath(product.id), {
+        cookie: owner,
+        body: { code: `CAJA-${product.sku}`, unitId: caja.id },
+      });
+      expect(refused.status, product.sku).toBe(400);
+      expect(errorOf(refused).code).toBe('VALIDATION_ERROR');
+      expect(errorOf(refused).details).toEqual([CATALOG_ERROR_MESSAGES.barcodeUnitNotAllowed]);
+      expect(errorOf(refused).fieldErrors).toEqual([
+        { field: 'unitId', message: CATALOG_ERROR_MESSAGES.barcodeUnitNotAllowed },
+      ]);
+    }
+    expect((await counts()).barcodes).toBe(before.barcodes);
+
+    const base = await request('POST', catalogProductBarcodesPath(service.id), {
+      cookie: owner,
+      body: { code: 'SRV-BASE', unitId: unidad.id },
+    });
+    expect(base.status).toBe(201);
+    expect((base.body as BarcodeResponse).barcode.unitId).toBe(unidad.id);
+
+    const plain = await request('POST', catalogProductBarcodesPath(service.id), {
+      cookie: owner,
+      body: { code: 'SRV-NULO', unitId: null },
+    });
+    expect(plain.status).toBe(201);
+    expect((plain.body as BarcodeResponse).barcode.unitId).toBeNull();
   });
 });
 

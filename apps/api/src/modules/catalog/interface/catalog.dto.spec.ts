@@ -198,10 +198,17 @@ describe('product bodies (S10)', () => {
     expect(
       rejected(() => parseCreateProductRequest({ ...valid, type: 'bundle' })).fieldErrors,
     ).toEqual([{ field: 'type', message: CATALOG_VALIDATION_MESSAGES.productTypeInvalid }]);
-    // The tracking mode is not part of the body: it is set by I1/I2.
-    expect(parseCreateProductRequest({ ...valid, trackingMode: 'serial' })).not.toHaveProperty(
-      'trackingMode',
-    );
+    // S29: the reserved tracking mode is read, validated against the closed set
+    // and carried to the use case, which refuses it on a service or a combo.
+    expect(parseCreateProductRequest({ ...valid, trackingMode: 'lot' })).toMatchObject({
+      trackingMode: 'lot',
+    });
+    expect(parseCreateProductRequest(valid)).not.toHaveProperty('trackingMode');
+    expect(
+      rejected(() => parseCreateProductRequest({ ...valid, trackingMode: 'batch' })).fieldErrors,
+    ).toEqual([
+      { field: 'trackingMode', message: CATALOG_VALIDATION_MESSAGES.trackingModeInvalid },
+    ]);
   });
 
   it('requires the base unit and a well-formed SKU', () => {

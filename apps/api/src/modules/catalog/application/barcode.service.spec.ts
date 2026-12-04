@@ -1,3 +1,4 @@
+import { CATALOG_ERROR_MESSAGES } from '@mipyme-os/contracts';
 import { describe, expect, it } from 'vitest';
 import {
   BarcodeVariantNotAllowedError,
@@ -64,7 +65,7 @@ function build() {
 }
 
 /** A business with a unit, a box and one product counted in the unit. */
-async function withProduct() {
+async function withProduct(type: 'stockable' | 'service' | 'combo' = 'stockable') {
   const harness = build();
   const businessId = harness.fixture.businessId;
   const unidad = await harness.units.create({ businessId, name: 'Unidad', symbol: 'u' });
@@ -75,7 +76,7 @@ async function withProduct() {
     name: 'Café molido',
     categoryId: null,
     baseUnitId: unidad.id,
-    type: 'stockable',
+    type,
     soldByWeight: false,
   });
   return { ...harness, unidad, caja, productId: created.product.id };
@@ -146,6 +147,33 @@ describe('adding a barcode (S11)', () => {
       }),
     ).rejects.toBeInstanceOf(UnknownProductError);
     expect(store.barcodes).toEqual([]);
+  });
+
+  it('refuses a unit other than the base unit on a service or a combo (S29)', async () => {
+    for (const type of ['service', 'combo'] as const) {
+      const { service, session, store, productId, unidad, caja } = await withProduct(type);
+
+      await expect(
+        service.create(session, productId, {
+          code: 'CON-CAJA',
+          variantId: null,
+          unitId: caja.id,
+        }),
+      ).rejects.toMatchObject({ message: CATALOG_ERROR_MESSAGES.barcodeUnitNotAllowed });
+      expect(store.barcodes, type).toEqual([]);
+
+      // `null` means the base unit, so both spellings are accepted.
+      await expect(
+        service.create(session, productId, { code: 'CON-BASE', variantId: null, unitId: null }),
+      ).resolves.toMatchObject({ unitId: null });
+      await expect(
+        service.create(session, productId, {
+          code: 'CON-BASE-2',
+          variantId: null,
+          unitId: unidad.id,
+        }),
+      ).resolves.toMatchObject({ unitId: unidad.id });
+    }
   });
 
   it('refuses a unit of another business for an existing product', async () => {

@@ -6,12 +6,19 @@ import type {
 import type { UnitOfWork } from '../../../kernel/unit-of-work';
 import type { CatalogActorRepository } from './ports/catalog-actor.repository';
 import type { CatalogAuditRepository } from './ports/catalog-audit.repository';
+import type { BarcodeRepository } from './ports/barcode.repository';
+import type { ComboRepository } from './ports/combo.repository';
 import type { ProductRepository } from './ports/product.repository';
 import type { VariantRepository } from './ports/variant.repository';
 import type { CatalogSession } from './catalog-actor';
 import { requireCatalogManager, requireCatalogViewer } from './catalog-actor';
 import { toVariantSummary } from './catalog-views';
-import { UnknownProductError, UnknownVariantError } from '../domain/catalog-errors';
+import {
+  UnknownProductError,
+  UnknownVariantError,
+  VariantlessBarcodeError,
+  VariantlessComboComponentError,
+} from '../domain/catalog-errors';
 import {
   assertVariantName,
   assertVariantSku,
@@ -42,6 +49,11 @@ import type { Clock } from '../domain/ports/clock.port';
  * receive one even under a concurrent request. A variant is never deleted: it is
  * deactivated and reactivated, and a deactivated product keeps its variants.
  *
+ * The **first** variant is refused while a stored row would become illegal: an
+ * active code that names no variant (S31) or a combo component that names the
+ * product alone (S32). Both are the promise of decision 0014, and the client fixes
+ * the stored row first.
+ *
  * Every change appends its audit row with the fields that moved, in the same unit
  * of work as the change (S12, S33). The attribute map travels as its JSON text,
  * because an audit value is a string or a boolean, never an object.
@@ -53,6 +65,8 @@ export interface VariantServiceDependencies {
   readonly actors: CatalogActorRepository;
   readonly products: ProductRepository;
   readonly variants: VariantRepository;
+  readonly barcodes: BarcodeRepository;
+  readonly combos: ComboRepository;
   readonly audit: CatalogAuditRepository;
   readonly clock: Clock;
 }
@@ -91,6 +105,31 @@ export class VariantService {
         throw new UnknownProductError();
       }
       assertVariantsAllowed(product.product);
+      // S31, S32 and decision 0014: the first variant decides the shape of what
+      // already points at the product, so it is refused while a stored row would
+      // become illegal — a code without a variant or a component without one. The
+      // product row is held `update`, so the barcode writer cannot commit in
+      // between (it takes the same row `share` before counting variants).
+      const productHasVariants =
+        (await this.deps.variants.countForProduct(actor.businessId, product.product.id)) > 0;
+      if (!productHasVariants) {
+        if (
+          (await this.deps.barcodes.countActiveWithoutVariant(
+            actor.businessId,
+            product.product.id,
+          )) > 0
+        ) {
+          throw new VariantlessBarcodeError();
+        }
+        if (
+          (await this.deps.combos.countWithoutVariantForProduct(
+            actor.businessId,
+            product.product.id,
+          )) > 0
+        ) {
+          throw new VariantlessComboComponentError();
+        }
+      }
 
       const sku = assertVariantSku(input.sku);
       const name = assertVariantName(input.name);

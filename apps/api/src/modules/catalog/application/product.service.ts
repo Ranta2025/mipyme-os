@@ -9,6 +9,7 @@ import type { UnitOfWork } from '../../../kernel/unit-of-work';
 import type { CatalogActorRepository } from './ports/catalog-actor.repository';
 import type { CatalogAuditRepository } from './ports/catalog-audit.repository';
 import type { CategoryRepository } from './ports/category.repository';
+import type { ComboRepository } from './ports/combo.repository';
 import type { ProductRepository, ProductWithUnit } from './ports/product.repository';
 import type { UnitLockStrength, UnitRepository } from './ports/unit.repository';
 import type { CatalogSession } from './catalog-actor';
@@ -16,6 +17,7 @@ import { requireCatalogManager, requireCatalogViewer } from './catalog-actor';
 import { toProductSummary } from './catalog-views';
 import {
   CatalogValidationError,
+  FractionalComboQuantityError,
   UnknownCategoryError,
   UnknownProductError,
   UnknownUnitError,
@@ -45,6 +47,10 @@ import type { Clock } from '../domain/ports/clock.port';
  * Every change appends its audit row with only the fields that changed, in the
  * same unit of work as the change (S12). Repeating the stored state is not a
  * change and writes nothing.
+ *
+ * A product that **stops being sold by weight** is refused while a combo holds a
+ * fractional quantity of it (S32): the stored component would be illegal, so the
+ * combo list goes first, exactly like the first-variant rules of S31/S32.
  *
  * The kind of product is checked again here even though the interface validates
  * it, and it is the kind stored at creation, never a later edit: S14 chooses it
@@ -76,6 +82,7 @@ export interface ProductServiceDependencies {
   readonly products: ProductRepository;
   readonly categories: CategoryRepository;
   readonly units: UnitRepository;
+  readonly combos: ComboRepository;
   readonly audit: CatalogAuditRepository;
   readonly clock: Clock;
 }
@@ -190,6 +197,20 @@ export class ProductService {
       });
       if (changes === undefined) {
         return toProductSummary(current);
+      }
+      // S32, S10: a product sold by weight accepts decimal quantities, so stopping
+      // would leave a stored combo component that the catalog refuses. The product
+      // row is already held `update`; the component rows are taken after it, in
+      // `id` order, so a simultaneous replacement of that list waits or is seen.
+      if (current.product.soldByWeight && !input.soldByWeight) {
+        if (
+          await this.deps.combos.lockFractionalQuantityForProduct(
+            actor.businessId,
+            current.product.id,
+          )
+        ) {
+          throw new FractionalComboQuantityError();
+        }
       }
 
       const updated = await this.deps.products.update({

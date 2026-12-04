@@ -71,6 +71,7 @@ import {
   DuplicateVariantCombinationError,
 } from '../domain/catalog-errors';
 import { variantAttributesKey } from '../domain/variant';
+import { hasFractionalPart } from '../domain/quantity';
 import type { Clock } from '../domain/ports/clock.port';
 
 /**
@@ -810,6 +811,18 @@ export class FakeBarcodeRepository implements BarcodeRepository {
     );
   }
 
+  countActiveWithoutVariant(businessId: string, productId: string): Promise<number> {
+    return Promise.resolve(
+      this.store.barcodes.filter(
+        (barcode) =>
+          barcode.businessId === businessId &&
+          barcode.productId === productId &&
+          barcode.isActive &&
+          barcode.variantId === null,
+      ).length,
+    );
+  }
+
   create(input: NewBarcode): Promise<Barcode> {
     const clash = this.store.barcodes.some(
       (barcode) => barcode.businessId === input.businessId && barcode.code === input.code,
@@ -888,6 +901,28 @@ export class FakeComboRepository implements ComboRepository {
                 },
         };
       }),
+    );
+  }
+
+  countWithoutVariantForProduct(businessId: string, productId: string): Promise<number> {
+    return Promise.resolve(
+      this.store.comboComponents.filter(
+        (component) =>
+          component.businessId === businessId &&
+          component.componentProductId === productId &&
+          component.componentVariantId === null,
+      ).length,
+    );
+  }
+
+  lockFractionalQuantityForProduct(businessId: string, productId: string): Promise<boolean> {
+    return Promise.resolve(
+      this.store.comboComponents.some(
+        (component) =>
+          component.businessId === businessId &&
+          component.componentProductId === productId &&
+          hasFractionalPart(component.quantity),
+      ),
     );
   }
 

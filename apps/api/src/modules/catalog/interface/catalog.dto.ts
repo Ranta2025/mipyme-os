@@ -31,7 +31,12 @@ import {
   assertUnitName,
   assertUnitSymbol,
 } from '../domain/catalog-values';
-import { isCatalogProductType, type ProductType } from '../domain/catalog-types';
+import {
+  isCatalogProductType,
+  isCatalogTrackingMode,
+  type ProductType,
+  type TrackingMode,
+} from '../domain/catalog-types';
 import { assertPositiveFactor } from '../domain/quantity';
 import { assertVariantName, assertVariantSku, normalizeVariantAttributes } from '../domain/variant';
 
@@ -251,6 +256,20 @@ export function parseCreateProductRequest(body: unknown): CreateProductRequest {
   } else {
     type = rawType;
   }
+  // S29: the reserved tracking mode is absent or one of the closed set. It is
+  // carried to the use case, which refuses a mode the kind cannot have.
+  let trackingMode: TrackingMode | undefined;
+  if ('trackingMode' in values) {
+    const rawTrackingMode = text(values, 'trackingMode');
+    if (typeof rawTrackingMode !== 'string' || !isCatalogTrackingMode(rawTrackingMode)) {
+      issues.push({
+        field: 'trackingMode',
+        message: CATALOG_VALIDATION_MESSAGES.trackingModeInvalid,
+      });
+    } else {
+      trackingMode = rawTrackingMode;
+    }
+  }
   reject(issues);
   return {
     sku,
@@ -259,6 +278,7 @@ export function parseCreateProductRequest(body: unknown): CreateProductRequest {
     baseUnitId,
     type: type as ProductType,
     soldByWeight,
+    ...(trackingMode === undefined ? {} : { trackingMode }),
   };
 }
 

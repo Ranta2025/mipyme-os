@@ -393,8 +393,9 @@ export interface ProductResponse {
 }
 
 /**
- * Body of `POST /api/v1/catalog/products` (S10). The tracking mode is not here:
- * it is set by I1/I2, and the column carries `none` until then.
+ * Body of `POST /api/v1/catalog/products` (S10). The tracking mode is reserved
+ * and set by I1/I2: absent means `none`, and a service or a combo accepts only
+ * `none` (S29, S32).
  */
 export interface CreateProductRequest {
   readonly sku: string;
@@ -403,6 +404,8 @@ export interface CreateProductRequest {
   readonly baseUnitId: string;
   readonly type: CatalogProductType;
   readonly soldByWeight: boolean;
+  /** Absent means `none`; a service or a combo refuses any other mode (S29). */
+  readonly trackingMode?: CatalogTrackingMode;
 }
 
 /** Body of `PATCH /api/v1/catalog/products/:productId`: the editable fields, sent whole. */
@@ -641,6 +644,14 @@ export const CATALOG_ERROR_CODES = {
   notAComboProduct: 'CONFLICT',
   /** 409, `CONFLICT`: the kind of a product is chosen at creation and never changes (S14). */
   productTypeChange: 'CONFLICT',
+  /** 400, `VALIDATION_ERROR`: a service or a combo barcode names another unit (S29). */
+  barcodeUnitNotAllowed: 'VALIDATION_ERROR',
+  /** 409, `CONFLICT`: the first variant of a product that still has a code without one (S31). */
+  variantlessBarcode: 'CONFLICT',
+  /** 409, `CONFLICT`: the first variant of a product a combo uses without a variant (S32). */
+  variantlessComboComponent: 'CONFLICT',
+  /** 409, `CONFLICT`: it stops being sold by weight while a combo holds a fractional amount (S32). */
+  fractionalComboQuantity: 'CONFLICT',
 } as const;
 
 /** Any code `CATALOG_ERROR_CODES` maps to. */
@@ -682,6 +693,12 @@ export const CATALOG_ERROR_MESSAGES = {
   duplicateComboComponent: 'Ese producto y esa variante ya están en el combo.',
   notAComboProduct: 'Ese producto no es un combo.',
   productTypeChange: 'El tipo de producto no se puede cambiar.',
+  barcodeUnitNotAllowed:
+    'Un servicio o un combo solo admiten su unidad base en el código de barras.',
+  variantlessBarcode: 'Desactive primero los códigos de barras sin variante de este producto.',
+  variantlessComboComponent: 'Este producto es componente de un combo sin variante.',
+  fractionalComboQuantity:
+    'No puedes dejar de vender por peso: un combo usa una cantidad con decimales de este producto.',
 } as const;
 
 /**
@@ -710,6 +727,7 @@ export const CATALOG_VALIDATION_MESSAGES = {
   productNameInvalid: 'El nombre del producto contiene caracteres no válidos.',
   productTypeInvalid: 'El tipo de producto seleccionado no es válido.',
   productBaseUnitRequired: 'La unidad base es obligatoria.',
+  trackingModeInvalid: 'El modo de seguimiento seleccionado no es válido.',
   variantNameRequired: 'El nombre de la variante es obligatorio.',
   variantNameTooLong: 'El nombre de la variante no puede superar los 120 caracteres.',
   variantNameInvalid: 'El nombre de la variante contiene caracteres no válidos.',
@@ -779,6 +797,7 @@ export const CATALOG_VALIDATION_FIELD_BY_MESSAGE: Readonly<Record<string, Catalo
   [CATALOG_VALIDATION_MESSAGES.productNameInvalid]: 'name',
   [CATALOG_VALIDATION_MESSAGES.productTypeInvalid]: 'type',
   [CATALOG_VALIDATION_MESSAGES.productBaseUnitRequired]: 'baseUnitId',
+  [CATALOG_VALIDATION_MESSAGES.trackingModeInvalid]: 'trackingMode',
   [CATALOG_VALIDATION_MESSAGES.barcodeCodeRequired]: 'code',
   [CATALOG_VALIDATION_MESSAGES.barcodeCodeTooLong]: 'code',
   [CATALOG_VALIDATION_MESSAGES.barcodeCodeInvalid]: 'code',
@@ -818,4 +837,5 @@ export const CATALOG_VALIDATION_FIELD_BY_MESSAGE: Readonly<Record<string, Catalo
   [CATALOG_ERROR_MESSAGES.componentVariantNotAllowed]: 'components',
   [CATALOG_ERROR_MESSAGES.duplicateComboComponent]: 'components',
   [CATALOG_ERROR_MESSAGES.notAComboProduct]: 'components',
+  [CATALOG_ERROR_MESSAGES.barcodeUnitNotAllowed]: 'unitId',
 };

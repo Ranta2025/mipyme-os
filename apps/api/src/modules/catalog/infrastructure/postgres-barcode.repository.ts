@@ -1,4 +1,4 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import type { Barcode } from '../domain/catalog-types';
 import type {
   BarcodeActiveChange,
@@ -69,6 +69,22 @@ export class PostgresBarcodeRepository implements BarcodeRepository {
       )
       .limit(1);
     return rows[0];
+  }
+
+  async countActiveWithoutVariant(businessId: string, productId: string): Promise<number> {
+    const rows = await this.unitOfWork
+      .currentTransaction()
+      .select({ total: sql<number>`count(*)::int` })
+      .from(catalogBarcode)
+      .where(
+        and(
+          eq(catalogBarcode.businessId, businessId),
+          eq(catalogBarcode.productId, productId),
+          eq(catalogBarcode.isActive, true),
+          isNull(catalogBarcode.variantId),
+        ),
+      );
+    return rows[0]?.total ?? 0;
   }
 
   async create(input: NewBarcode): Promise<Barcode> {

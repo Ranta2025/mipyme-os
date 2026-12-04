@@ -21,6 +21,7 @@ import {
   toVariantSummary,
 } from './catalog-views';
 import {
+  BarcodeUnitNotAllowedError,
   UnknownBarcodeError,
   UnknownProductError,
   UnknownUnitError,
@@ -36,6 +37,10 @@ import type { Clock } from '../domain/ports/clock.port';
  * exact code — two codes that differ in case are two codes to a scanner — and each
  * may name the unit it stands for, so a box code sells a box even though stock is
  * counted in the base unit.
+ *
+ * A **service** and a **combo** have no barcode conversions beyond their own unit
+ * (S29): their codes stand for the base unit (`null`) or name the base unit itself,
+ * and any other unit is a `400` next to `unitId`.
  *
  * The lookup is the read a sale performs: it answers the product, the variant the
  * code stands for (or `null`, S31) and the unit the code stands for, and only an
@@ -94,6 +99,15 @@ export class BarcodeService {
       const [product] = await this.deps.products.lockRows(actor.businessId, [productId], 'share');
       if (product === undefined) {
         throw new UnknownProductError();
+      }
+      // S29: a service and a combo have no conversions beyond their own unit, so
+      // the code may stand for the base unit or for none at all (`null`).
+      if (
+        product.type !== 'stockable' &&
+        input.unitId !== null &&
+        input.unitId !== product.baseUnitId
+      ) {
+        throw new BarcodeUnitNotAllowedError();
       }
       // S31: a product with variants needs a variant, one without them refuses it.
       // The variant is looked up inside the product and locked, so a variant of

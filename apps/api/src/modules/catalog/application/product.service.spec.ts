@@ -1,3 +1,4 @@
+import { CATALOG_ERROR_MESSAGES } from '@mipyme-os/contracts';
 import { describe, expect, it } from 'vitest';
 import {
   CatalogForbiddenError,
@@ -17,6 +18,7 @@ import {
   FakeCatalogAuditRepository,
   FakeCategoryRepository,
   FakeClock,
+  FakeComboRepository,
   FakeProductRepository,
   FakeUnitOfWork,
   FakeUnitRepository,
@@ -36,6 +38,7 @@ function build() {
   const units = new FakeUnitRepository(store);
   const products = new FakeProductRepository(store);
   const barcodes = new FakeBarcodeRepository(store);
+  const combos = new FakeComboRepository(store);
   const audit = new FakeCatalogAuditRepository(store);
   const service = new ProductService({
     unitOfWork,
@@ -43,6 +46,7 @@ function build() {
     products,
     categories,
     units,
+    combos,
     audit,
     clock,
   });
@@ -57,6 +61,7 @@ function build() {
     units,
     products,
     barcodes,
+    combos,
     session: { userId: fixture.owner.id, businessId: fixture.owner.businessId },
     otherSession: { userId: fixture.otherOwner.id, businessId: fixture.otherOwner.businessId },
   };
@@ -351,6 +356,62 @@ describe('editing a product (S10)', () => {
       soldByWeight: true,
     });
     expect(store.audit).toHaveLength(auditBefore);
+  });
+
+  it('refuses to stop selling by weight while a combo holds a fractional quantity (S32)', async () => {
+    const { service, session, store, fixture, unidad, combos } = await withUnits();
+    const queso = await service.create(session, {
+      sku: 'QUESO-001',
+      name: 'Queso',
+      categoryId: null,
+      baseUnitId: unidad.id,
+      type: 'stockable',
+      soldByWeight: true,
+    });
+    const combo = await service.create(session, {
+      sku: 'COMBO-001',
+      name: 'Combo merienda',
+      categoryId: null,
+      baseUnitId: unidad.id,
+      type: 'combo',
+      soldByWeight: false,
+    });
+    await combos.replace({
+      businessId: fixture.businessId,
+      comboProductId: combo.id,
+      components: [{ productId: queso.id, variantId: null, quantity: '1.5', position: 0 }],
+    });
+    const auditBefore = store.audit.length;
+
+    await expect(
+      service.update(session, queso.id, {
+        sku: 'QUESO-001',
+        name: 'Queso',
+        categoryId: null,
+        baseUnitId: unidad.id,
+        soldByWeight: false,
+      }),
+    ).rejects.toMatchObject({
+      message: CATALOG_ERROR_MESSAGES.fractionalComboQuantity,
+    });
+    expect(store.products.find((row) => row.id === queso.id)?.soldByWeight).toBe(true);
+    expect(store.audit).toHaveLength(auditBefore);
+
+    // A whole quantity needs no decimal, so the product may stop being sold by weight.
+    await combos.replace({
+      businessId: fixture.businessId,
+      comboProductId: combo.id,
+      components: [{ productId: queso.id, variantId: null, quantity: '2', position: 0 }],
+    });
+    await expect(
+      service.update(session, queso.id, {
+        sku: 'QUESO-001',
+        name: 'Queso',
+        categoryId: null,
+        baseUnitId: unidad.id,
+        soldByWeight: false,
+      }),
+    ).resolves.toMatchObject({ soldByWeight: false });
   });
 
   it('answers a product that does not exist as missing', async () => {

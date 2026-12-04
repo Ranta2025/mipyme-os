@@ -1,4 +1,4 @@
-import { and, asc, eq } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import type {
   ComboComponentList,
   ComboComponentView,
@@ -8,6 +8,7 @@ import type { PostgresUnitOfWork } from '../../../platform/database/postgres-uni
 import { catalogComboComponent, catalogProduct, catalogVariant } from './catalog.schema';
 import { isUniqueViolation } from './postgres-catalog-errors';
 import { DuplicateComboComponentError } from '../domain/catalog-errors';
+import { hasFractionalPart } from '../domain/quantity';
 
 /**
  * Drizzle adapter of `ComboRepository` (S32, S33).
@@ -99,6 +100,39 @@ export class PostgresComboRepository implements ComboRepository {
               isActive: row.variantIsActive ?? false,
             },
     }));
+  }
+
+  async countWithoutVariantForProduct(businessId: string, productId: string): Promise<number> {
+    const rows = await this.unitOfWork
+      .currentTransaction()
+      .select({ total: sql<number>`count(*)::int` })
+      .from(catalogComboComponent)
+      .where(
+        and(
+          eq(catalogComboComponent.businessId, businessId),
+          eq(catalogComboComponent.componentProductId, productId),
+          isNull(catalogComboComponent.componentVariantId),
+        ),
+      );
+    return rows[0]?.total ?? 0;
+  }
+
+  async lockFractionalQuantityForProduct(businessId: string, productId: string): Promise<boolean> {
+    const rows = await this.unitOfWork
+      .currentTransaction()
+      .select({ quantity: catalogComboComponent.quantity })
+      .from(catalogComboComponent)
+      .where(
+        and(
+          eq(catalogComboComponent.businessId, businessId),
+          eq(catalogComboComponent.componentProductId, productId),
+        ),
+      )
+      // The caller already holds the product row `update`; taking the rows in `id`
+      // order keeps two writers of the same product from waiting in a cycle.
+      .orderBy(asc(catalogComboComponent.id))
+      .for('update');
+    return rows.some((row) => hasFractionalPart(row.quantity));
   }
 
   async replace(input: ComboComponentList): Promise<void> {

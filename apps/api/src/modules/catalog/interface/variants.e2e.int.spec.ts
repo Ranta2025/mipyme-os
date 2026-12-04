@@ -3,7 +3,9 @@ import {
   CATALOG_ERROR_MESSAGES,
   CATALOG_PATHS,
   IDENTITY_PATHS,
+  catalogBarcodePath,
   catalogProductBarcodesPath,
+  catalogProductComboPath,
   catalogProductPath,
   type ApiErrorEnvelope,
   type BarcodeLookupResponse,
@@ -607,6 +609,106 @@ describe('barcodes and variants over HTTP (S31)', () => {
       id: variant.id,
       isActive: false,
     });
+  });
+});
+
+describe('the first variant of a product with codes or combos (S31, S32)', () => {
+  it('refuses it while an active code names no variant, then accepts it (S31)', async () => {
+    const owner = await setup();
+    const unidad = await createUnit(owner, 'Unidad', 'u');
+    const product = await createProduct(owner, {
+      sku: 'CAM-001',
+      name: 'Camisa',
+      baseUnitId: unidad.id,
+    });
+    const added = await request('POST', catalogProductBarcodesPath(product.id), {
+      cookie: owner,
+      body: { code: 'CAM-CODE', unitId: null },
+    });
+    expect(added.status).toBe(201);
+    const barcode = (added.body as BarcodeResponse).barcode;
+    const before = await counts();
+
+    const refused = await request('POST', productVariantsPath(product.id), {
+      cookie: owner,
+      body: { sku: 'CAM-M', name: 'M', attributes: { Talla: 'M' } },
+    });
+    expect(refused.status).toBe(409);
+    expect(errorOf(refused).code).toBe('CONFLICT');
+    expect(errorOf(refused).message).toBe(CATALOG_ERROR_MESSAGES.variantlessBarcode);
+    expect(errorOf(refused).fieldErrors).toEqual([
+      { field: 'barcodes', message: CATALOG_ERROR_MESSAGES.variantlessBarcode },
+    ]);
+    expect(await counts()).toMatchObject({ variants: before.variants, audit: before.audit });
+    const stored = await target?.query<{ variant_id: string | null }>(
+      'select variant_id from catalog_barcode where id = $1',
+      [barcode.id],
+    );
+    expect(stored?.rows[0]?.variant_id).toBeNull();
+
+    // Decision 0014: the code goes first, and then the product can have variants.
+    const off = await request('POST', catalogBarcodePath(barcode.id, 'deactivate'), {
+      cookie: owner,
+      body: {},
+    });
+    expect(off.status).toBe(200);
+    const variant = await createVariant(owner, product.id, {
+      sku: 'CAM-M',
+      name: 'M',
+      attributes: { Talla: 'M' },
+    });
+    expect(variant.productId).toBe(product.id);
+  });
+
+  it('refuses it while a combo uses the product without a variant, then accepts it (S32)', async () => {
+    const owner = await setup();
+    const unidad = await createUnit(owner, 'Unidad', 'u');
+    const product = await createProduct(owner, {
+      sku: 'CAM-001',
+      name: 'Camisa',
+      baseUnitId: unidad.id,
+    });
+    const other = await createProduct(owner, {
+      sku: 'GORRA-001',
+      name: 'Gorra',
+      baseUnitId: unidad.id,
+    });
+    const combo = await createProduct(owner, {
+      sku: 'COMBO-001',
+      name: 'Combo',
+      baseUnitId: unidad.id,
+      type: 'combo',
+    });
+    const stored = await request('PUT', catalogProductComboPath(combo.id), {
+      cookie: owner,
+      body: { components: [{ productId: product.id, variantId: null, quantity: '1' }] },
+    });
+    expect(stored.status).toBe(200);
+    const before = await counts();
+
+    const refused = await request('POST', productVariantsPath(product.id), {
+      cookie: owner,
+      body: { sku: 'CAM-M', name: 'M', attributes: { Talla: 'M' } },
+    });
+    expect(refused.status).toBe(409);
+    expect(errorOf(refused).message).toBe(CATALOG_ERROR_MESSAGES.variantlessComboComponent);
+    expect(errorOf(refused).fieldErrors).toEqual([
+      { field: 'components', message: CATALOG_ERROR_MESSAGES.variantlessComboComponent },
+    ]);
+    expect(await counts()).toMatchObject({ variants: before.variants, audit: before.audit });
+
+    // Replacing the list with a product that has no variants unblocks the wait.
+    const replaced = await request('PUT', catalogProductComboPath(combo.id), {
+      cookie: owner,
+      body: { components: [{ productId: other.id, variantId: null, quantity: '1' }] },
+    });
+    expect(replaced.status).toBe(200);
+    const variant = await createVariant(owner, product.id, {
+      sku: 'CAM-M',
+      name: 'M',
+      attributes: { Talla: 'M' },
+    });
+    expect(variant.productId).toBe(product.id);
   });
 });
 

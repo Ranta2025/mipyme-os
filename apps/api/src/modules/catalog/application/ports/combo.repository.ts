@@ -58,6 +58,22 @@ export interface ComboComponentList {
 export interface ComboRepository {
   /** The list of one combo, in the order the request left it (S32). */
   listForCombo(businessId: string, comboProductId: string): Promise<readonly ComboComponentView[]>;
+  /**
+   * How many components of the business name that product without a variant
+   * (S32, S31).
+   *
+   * The first variant of a product is refused while this is greater than zero: a
+   * stored component would name the product alone while it has variants.
+   */
+  countWithoutVariantForProduct(businessId: string, productId: string): Promise<number>;
+  /**
+   * Whether a component of the business names that product with a fractional
+   * quantity, taking those rows `update` first (S32).
+   *
+   * The caller holds the product row `update`, so a product can stop being sold by
+   * weight only while no combo needs a decimal quantity of it.
+   */
+  lockFractionalQuantityForProduct(businessId: string, productId: string): Promise<boolean>;
   /** Deletes the stored list and writes the new one, in the caller's unit (S32). */
   replace(input: ComboComponentList): Promise<void>;
 }

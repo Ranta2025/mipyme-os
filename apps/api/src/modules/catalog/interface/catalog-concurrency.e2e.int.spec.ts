@@ -3,6 +3,7 @@ import {
   CATALOG_ERROR_MESSAGES,
   CATALOG_PATHS,
   IDENTITY_PATHS,
+  catalogBarcodePath,
   catalogCategoryPath,
   catalogProductBarcodesPath,
   catalogProductComboPath,
@@ -10,6 +11,7 @@ import {
   type ApiErrorEnvelope,
   type CategoryListResponse,
   type CategoryResponse,
+  type BarcodeResponse,
   type ProductResponse,
   type UnitConversionResponse,
   type UnitResponse,
@@ -616,6 +618,61 @@ describe('concurrent replacement of a combo list (S32, S6)', () => {
       [combo],
     );
     expect(trail?.rows[0]?.total).toBe(2);
+  });
+});
+
+describe('a barcode created before the first variant of its product (S6, S31)', () => {
+  it('refuses the first variant until the code without a variant is deactivated', async () => {
+    const owner = await setup();
+    const unidad = await createUnit(owner, 'Unidad', 'u');
+    const product = await createProduct(owner, {
+      sku: 'CAM-001',
+      name: 'Camisa',
+      baseUnitId: unidad,
+    });
+    const added = await request('POST', catalogProductBarcodesPath(product), {
+      cookie: owner,
+      body: { code: 'CAM-CODE', variantId: null, unitId: null },
+    });
+    expect(added.status).toBe(201);
+    const barcode = (added.body as BarcodeResponse).barcode;
+
+    // The code committed first, so the first variant has to wait for it: the
+    // product would end up with variants and a code that names none (decision 0014).
+    const refused = await request('POST', productVariantsPath(product), {
+      cookie: owner,
+      body: { sku: 'CAM-M', name: 'M', attributes: { Talla: 'M' } },
+    });
+    expect(refused.status).toBe(409);
+    expect(errorOf(refused).message).toBe(CATALOG_ERROR_MESSAGES.variantlessBarcode);
+
+    const variants = await target?.query<{ total: number }>(
+      'select count(*)::int as total from catalog_variant where product_id = $1',
+      [product],
+    );
+    expect(variants?.rows[0]?.total).toBe(0);
+
+    const off = await request('POST', catalogBarcodePath(barcode.id, 'deactivate'), {
+      cookie: owner,
+      body: {},
+    });
+    expect(off.status).toBe(200);
+    const created = await request('POST', productVariantsPath(product), {
+      cookie: owner,
+      body: { sku: 'CAM-M', name: 'M', attributes: { Talla: 'M' } },
+    });
+    expect(created.status).toBe(201);
+
+    // The invariant still holds the other way round: a code without a variant
+    // never shares a product with variants.
+    const broken = await target?.query<{ total: number }>(
+      `select count(*)::int as total
+         from catalog_barcode b
+        where b.variant_id is null
+          and b.is_active
+          and exists (select 1 from catalog_variant v where v.product_id = b.product_id)`,
+    );
+    expect(broken?.rows[0]?.total).toBe(0);
   });
 });
 

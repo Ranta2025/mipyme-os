@@ -655,6 +655,59 @@ describe('the component list of a combo over HTTP (S32, S33)', () => {
   });
 });
 
+describe('a component product that stops being sold by weight (S32)', () => {
+  it('refuses it while the combo holds a fractional quantity and allows it otherwise', async () => {
+    const owner = await setup();
+    const { combo, queso } = await withCatalog(owner);
+    const stored = await putCombo(owner, combo.id, {
+      components: [{ productId: queso.id, variantId: null, quantity: '1.5' }],
+    });
+    expect(stored.status).toBe(200);
+    const before = await counts();
+
+    const refused = await request('PATCH', catalogProductPath(queso.id), {
+      cookie: owner,
+      body: {
+        sku: queso.sku,
+        name: queso.name,
+        categoryId: null,
+        baseUnitId: queso.baseUnitId,
+        soldByWeight: false,
+      },
+    });
+    expect(refused.status).toBe(409);
+    expect(errorOf(refused).code).toBe('CONFLICT');
+    expect(errorOf(refused).message).toBe(CATALOG_ERROR_MESSAGES.fractionalComboQuantity);
+    expect(errorOf(refused).fieldErrors).toEqual([
+      { field: 'soldByWeight', message: CATALOG_ERROR_MESSAGES.fractionalComboQuantity },
+    ]);
+    const kept = await target?.query<{ sold_by_weight: boolean }>(
+      'select sold_by_weight from catalog_product where id = $1',
+      [queso.id],
+    );
+    expect(kept?.rows[0]?.sold_by_weight).toBe(true);
+    expect((await counts()).audit).toBe(before.audit);
+
+    // A whole quantity needs no decimal, so the product may stop being sold by weight.
+    const whole = await putCombo(owner, combo.id, {
+      components: [{ productId: queso.id, variantId: null, quantity: '2' }],
+    });
+    expect(whole.status).toBe(200);
+    const accepted = await request('PATCH', catalogProductPath(queso.id), {
+      cookie: owner,
+      body: {
+        sku: queso.sku,
+        name: queso.name,
+        categoryId: null,
+        baseUnitId: queso.baseUnitId,
+        soldByWeight: false,
+      },
+    });
+    expect(accepted.status).toBe(200);
+    expect((accepted.body as ProductResponse).product.soldByWeight).toBe(false);
+  });
+});
+
 describe('permissions of the combo surface (S33)', () => {
   it('answers 401 without a session on both routes, changing nothing', async () => {
     const owner = await setup();
