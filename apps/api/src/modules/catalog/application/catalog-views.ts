@@ -4,8 +4,9 @@ import type {
   ProductSummary,
   UnitConversionSummary,
   UnitSummary,
+  VariantSummary,
 } from '@mipyme-os/contracts';
-import type { Barcode, Category, Unit, UnitConversion } from '../domain/catalog-types';
+import type { Barcode, Category, Unit, UnitConversion, Variant } from '../domain/catalog-types';
 import { parseCatalogDecimal } from '../domain/quantity';
 import type { ProductWithUnit } from './ports/product.repository';
 
@@ -71,5 +72,16 @@ export function toBarcodeSummary(barcode: Barcode): BarcodeSummary {
     variantId: barcode.variantId,
     unitId: barcode.unitId,
     isActive: barcode.isActive,
+  };
+}
+
+export function toVariantSummary(variant: Variant): VariantSummary {
+  return {
+    id: variant.id,
+    productId: variant.productId,
+    sku: variant.sku,
+    name: variant.name,
+    attributes: variant.attributes,
+    isActive: variant.isActive,
   };
 }

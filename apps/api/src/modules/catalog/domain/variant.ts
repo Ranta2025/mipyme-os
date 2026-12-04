@@ -44,7 +44,10 @@ export type VariantAttributes = Readonly<Record<string, string>>;
 
 /** The attribute map was not an object of strings at all. */
 function invalidAttributes(): CatalogValidationError {
-  return new CatalogValidationError(CATALOG_VALIDATION_MESSAGES.variantAttributesInvalid, 'attributes');
+  return new CatalogValidationError(
+    CATALOG_VALIDATION_MESSAGES.variantAttributesInvalid,
+    'attributes',
+  );
 }
 
 /**
@@ -125,6 +128,29 @@ export function variantAttributesKey(attributes: VariantAttributes): string {
     .sort(([left], [right]) => (left < right ? -1 : left > right ? 1 : 0));
 
   return JSON.stringify(pairs);
+}
+
+/**
+ * The deterministic text of an attribute map: sorted by name, so the same map is
+ * the same string whatever order the database returned it in (S30, S33).
+ *
+ * `jsonb` does not keep the insertion order of the keys, so the audit trail and
+ * the "did this edit change anything" comparison of the use case compare this
+ * text and never the raw JSON of the row.
+ */
+export function variantAttributesText(attributes: VariantAttributes): string {
+  const sorted = Object.entries(attributes).sort(([left], [right]) =>
+    left.toLowerCase() < right.toLowerCase()
+      ? -1
+      : left.toLowerCase() > right.toLowerCase()
+        ? 1
+        : left < right
+          ? -1
+          : left > right
+            ? 1
+            : 0,
+  );
+  return JSON.stringify(Object.fromEntries(sorted));
 }
 
 /** A variant name: trimmed, 1 to 120 characters (S30). */

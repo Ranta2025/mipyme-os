@@ -109,6 +109,12 @@ describe('every registered route declares how it is protected (S12)', () => {
         'ProductsController.list',
         'ProductsController.addBarcode',
         'BarcodesController.lookup',
+        'ProductVariantsController.list',
+        'ProductVariantsController.create',
+        'VariantsController.get',
+        'VariantsController.update',
+        'VariantsController.deactivate',
+        'VariantsController.reactivate',
       ]),
     );
   });
@@ -175,6 +181,12 @@ describe('every registered route declares how it is protected (S12)', () => {
       'BarcodesController.lookup': { kind: 'permission', permission: 'viewCatalog' },
       'BarcodesController.get': { kind: 'permission', permission: 'viewCatalog' },
       'BarcodesController.deactivate': { kind: 'permission', permission: 'manageCatalog' },
+      'ProductVariantsController.list': { kind: 'permission', permission: 'viewCatalog' },
+      'ProductVariantsController.create': { kind: 'permission', permission: 'manageCatalog' },
+      'VariantsController.get': { kind: 'permission', permission: 'viewCatalog' },
+      'VariantsController.update': { kind: 'permission', permission: 'manageCatalog' },
+      'VariantsController.deactivate': { kind: 'permission', permission: 'manageCatalog' },
+      'VariantsController.reactivate': { kind: 'permission', permission: 'manageCatalog' },
       'SessionController.changePassword': { kind: 'any-signed-in' },
       'SessionController.logout': { kind: 'any-signed-in' },
       'SessionController.session': { kind: 'any-signed-in' },
@@ -248,6 +260,12 @@ describe('every registered route declares how it is protected (S12)', () => {
     expect(byController('BarcodesController')).toEqual(
       ['lookup', ':barcodeId', ':barcodeId/deactivate'].sort(),
     );
+    // S30: the variants of a product live under it; one variant is addressed by
+    // its own id because it cannot move to another product.
+    expect(byController('ProductVariantsController')).toEqual(['/', '/'].sort());
+    expect(byController('VariantsController')).toEqual(
+      [':variantId', ':variantId', ':variantId/deactivate', ':variantId/reactivate'].sort(),
+    );
   });
 
   it('leaves no catalog route public and gives each one of the two capabilities (S12)', () => {
@@ -257,10 +275,12 @@ describe('every registered route declares how it is protected (S12)', () => {
         'UnitsController',
         'ProductsController',
         'BarcodesController',
+        'ProductVariantsController',
+        'VariantsController',
       ].includes(route.controller),
     );
 
-    expect(catalogRoutes.length).toBeGreaterThanOrEqual(24);
+    expect(catalogRoutes.length).toBeGreaterThanOrEqual(30);
     for (const route of catalogRoutes) {
       expect(route.isPublic, `${route.controller}.${route.handler}`).toBe(false);
       expect(

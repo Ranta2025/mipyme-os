@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import {
   CatalogForbiddenError,
   DuplicateSkuError,
+  ProductKindTrackingModeError,
+  ProductTypeChangeError,
   UnknownCategoryError,
   UnknownProductError,
   UnknownUnitError,
@@ -117,10 +119,62 @@ describe('creating a product (S10)', () => {
         name: 'Café molido',
         categoryId: categoria.id,
         baseUnitId: unidad.id,
+        type: 'stockable',
+        trackingMode: 'none',
         soldByWeight: true,
       },
       occurredAt: clock.now(),
     });
+  });
+
+  it('creates a service and a combo, which are always tracked as none (S14, S29)', async () => {
+    const { service, session, unidad } = await withUnits();
+
+    for (const type of ['service', 'combo'] as const) {
+      await expect(
+        service.create(session, {
+          sku: `REF-${type}`,
+          name: `Producto ${type}`,
+          categoryId: null,
+          baseUnitId: unidad.id,
+          type,
+          soldByWeight: false,
+        }),
+      ).resolves.toMatchObject({ type, trackingMode: 'none' });
+    }
+  });
+
+  it('refuses a service with a tracking mode other than none, writing nothing (S29)', async () => {
+    const { service, session, store, unidad } = await withUnits();
+    const auditBefore = store.audit.length;
+
+    await expect(
+      service.create(session, {
+        sku: 'REF-SRV',
+        name: 'Corte de pelo',
+        categoryId: null,
+        baseUnitId: unidad.id,
+        type: 'service',
+        trackingMode: 'lot',
+        soldByWeight: false,
+      }),
+    ).rejects.toBeInstanceOf(ProductKindTrackingModeError);
+    expect(store.products).toEqual([]);
+    expect(store.audit).toHaveLength(auditBefore);
+
+    // The guard is wired and open for the future field: a stockable product may
+    // still be tracked by lot, which is what I1 will use.
+    await expect(
+      service.create(session, {
+        sku: 'REF-LOT',
+        name: 'Arroz',
+        categoryId: null,
+        baseUnitId: unidad.id,
+        type: 'stockable',
+        trackingMode: 'lot',
+        soldByWeight: false,
+      }),
+    ).resolves.toMatchObject({ type: 'stockable', trackingMode: 'lot' });
   });
 
   it('answers a missing or foreign category as a 404, writing nothing', async () => {
@@ -247,6 +301,7 @@ describe('listing products (S10)', () => {
       name: 'Ajeno',
       categoryId: null,
       baseUnitId: foreignUnit.id,
+      type: 'stockable',
       soldByWeight: false,
     });
 
@@ -307,6 +362,44 @@ describe('editing a product (S10)', () => {
     await expect(
       service.deactivate(session, '00000000-0000-4000-8000-000000000000'),
     ).rejects.toBeInstanceOf(UnknownProductError);
+  });
+
+  it('refuses an edit that names another kind of product, writing nothing (S14)', async () => {
+    const { service, session, store, unidad } = await withUnits();
+    const created = await service.create(session, {
+      sku: 'REF-001',
+      name: 'Café molido',
+      categoryId: null,
+      baseUnitId: unidad.id,
+      type: 'stockable',
+      soldByWeight: false,
+    });
+    const auditBefore = store.audit.length;
+
+    await expect(
+      service.update(session, created.id, {
+        sku: 'REF-001',
+        name: 'Café molido',
+        categoryId: null,
+        baseUnitId: unidad.id,
+        soldByWeight: false,
+        type: 'service',
+      }),
+    ).rejects.toBeInstanceOf(ProductTypeChangeError);
+    expect(store.products[0]?.type).toBe('stockable');
+    expect(store.audit).toHaveLength(auditBefore);
+
+    // Naming the stored kind is not a change and the edit goes through.
+    await expect(
+      service.update(session, created.id, {
+        sku: 'REF-001',
+        name: 'Café molido',
+        categoryId: null,
+        baseUnitId: unidad.id,
+        soldByWeight: false,
+        type: 'stockable',
+      }),
+    ).resolves.toMatchObject({ type: 'stockable' });
   });
 });
 

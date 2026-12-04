@@ -3,6 +3,8 @@ import { CATALOG_ERROR_CODES, CATALOG_ERROR_MESSAGES, type FieldError } from '@m
 import { ApiErrorException } from '../../../platform/http/api-error.exception';
 import { VALIDATION_ERROR, describeStatus } from '../../../platform/http/error-envelope';
 import {
+  BarcodeVariantNotAllowedError,
+  BarcodeVariantRequiredError,
   CatalogForbiddenError,
   CatalogUnauthenticatedError,
   CatalogValidationError,
@@ -12,13 +14,18 @@ import {
   DuplicateSkuError,
   DuplicateUnitConversionError,
   DuplicateUnitError,
+  DuplicateVariantCombinationError,
   InvalidQuantityError,
+  ProductKindTrackingModeError,
+  ProductTypeChangeError,
   UnitConversionInUseError,
   UnknownBarcodeError,
   UnknownCategoryError,
   UnknownConversionError,
   UnknownProductError,
   UnknownUnitError,
+  UnknownVariantError,
+  VariantRequiresStockableProductError,
 } from '../domain/catalog-errors';
 
 /**
@@ -66,6 +73,10 @@ export function unknownUnit(): ApiErrorException {
 
 export function unknownProduct(): ApiErrorException {
   return notFound(CATALOG_ERROR_MESSAGES.unknownProduct);
+}
+
+export function unknownVariant(): ApiErrorException {
+  return notFound(CATALOG_ERROR_MESSAGES.unknownVariant);
 }
 
 export function unknownBarcode(): ApiErrorException {
@@ -124,6 +135,30 @@ export function throwCatalogError(error: unknown): never {
   }
   if (error instanceof UnknownProductError) {
     throw notFound(error.message);
+  }
+  if (error instanceof UnknownVariantError) {
+    throw notFound(error.message);
+  }
+  // S14: the kind is chosen at creation; naming another one is the 409 of the row.
+  if (error instanceof ProductTypeChangeError) {
+    throw conflict(error.message, error.field);
+  }
+  if (error instanceof DuplicateVariantCombinationError) {
+    throw conflict(error.message, 'attributes');
+  }
+  // S29, S30, S31: the kind, the product and the variant of a refused body are
+  // validation errors of the field that produced them.
+  if (error instanceof ProductKindTrackingModeError) {
+    throw invalidField('trackingMode', error.message);
+  }
+  if (error instanceof VariantRequiresStockableProductError) {
+    throw invalidField('type', error.message);
+  }
+  if (error instanceof BarcodeVariantRequiredError) {
+    throw invalidField(error.field, error.message);
+  }
+  if (error instanceof BarcodeVariantNotAllowedError) {
+    throw invalidField(error.field, error.message);
   }
   if (error instanceof UnknownBarcodeError) {
     throw notFound(error.message);

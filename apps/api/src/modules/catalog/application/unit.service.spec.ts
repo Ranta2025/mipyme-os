@@ -276,6 +276,7 @@ describe('conversions (S9)', () => {
       name: 'Arroz',
       categoryId: null,
       baseUnitId: unidad.id,
+      type: 'stockable',
       soldByWeight: false,
     });
     // `numeric(18,8)` comes back padded as `12.00000000`; the request carries the
@@ -309,6 +310,7 @@ describe('conversions (S9)', () => {
       name: 'Arroz',
       categoryId: null,
       baseUnitId: unidad.id,
+      type: 'stockable',
       soldByWeight: false,
     });
 
@@ -334,12 +336,14 @@ describe('conversions (S9)', () => {
       name: 'Arroz',
       categoryId: null,
       baseUnitId: unidad.id,
+      type: 'stockable',
       soldByWeight: false,
     });
     await barcodes.create({
       businessId: session.businessId,
       productId: created.product.id,
       code: '7501234567890',
+      variantId: null,
       unitId: caja.id,
     });
 

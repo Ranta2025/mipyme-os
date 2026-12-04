@@ -38,14 +38,30 @@ import type {
   UnitLockStrength,
   UnitRepository,
 } from '../application/ports/unit.repository';
-import type { Barcode, Category, Product, Unit, UnitConversion } from '../domain/catalog-types';
+import type {
+  NewVariant,
+  VariantActiveChange,
+  VariantEdit,
+  VariantReference,
+  VariantRepository,
+} from '../application/ports/variant.repository';
+import type {
+  Barcode,
+  Category,
+  Product,
+  Unit,
+  UnitConversion,
+  Variant,
+} from '../domain/catalog-types';
 import {
   DuplicateBarcodeError,
   DuplicateCategoryNameError,
   DuplicateSkuError,
   DuplicateUnitConversionError,
   DuplicateUnitError,
+  DuplicateVariantCombinationError,
 } from '../domain/catalog-errors';
+import { variantAttributesKey } from '../domain/variant';
 import type { Clock } from '../domain/ports/clock.port';
 
 /**
@@ -69,6 +85,7 @@ export class FakeCatalogStore {
   units: Unit[] = [];
   conversions: UnitConversion[] = [];
   products: Product[] = [];
+  variants: Variant[] = [];
   barcodes: Barcode[] = [];
   audit: NewCatalogAuditEntry[] = [];
   actors: CatalogActor[] = [];
@@ -78,6 +95,7 @@ export class FakeCatalogStore {
     readonly units: readonly Unit[];
     readonly conversions: readonly UnitConversion[];
     readonly products: readonly Product[];
+    readonly variants: readonly Variant[];
     readonly barcodes: readonly Barcode[];
     readonly audit: readonly NewCatalogAuditEntry[];
   } {
@@ -86,6 +104,7 @@ export class FakeCatalogStore {
       units: [...this.units],
       conversions: [...this.conversions],
       products: [...this.products],
+      variants: [...this.variants],
       barcodes: [...this.barcodes],
       audit: [...this.audit],
     };
@@ -96,6 +115,7 @@ export class FakeCatalogStore {
     this.units = [...snapshot.units];
     this.conversions = [...snapshot.conversions];
     this.products = [...snapshot.products];
+    this.variants = [...snapshot.variants];
     this.barcodes = [...snapshot.barcodes];
     this.audit = [...snapshot.audit];
   }
@@ -479,8 +499,8 @@ export class FakeProductRepository implements ProductRepository {
       name: input.name,
       categoryId: input.categoryId,
       baseUnitId: input.baseUnitId,
-      type: 'stockable',
-      trackingMode: 'none',
+      type: input.type,
+      trackingMode: input.trackingMode ?? 'none',
       soldByWeight: input.soldByWeight,
       isActive: true,
     };
@@ -535,12 +555,164 @@ export class FakeProductRepository implements ProductRepository {
   }
 
   private assertSku(businessId: string, sku: string, exceptId?: string): void {
-    const clash = this.store.products.some(
-      (product) =>
-        product.businessId === businessId && product.id !== exceptId && sameName(product.sku, sku),
-    );
+    // S30: variants share one SKU namespace with the products of the business, so
+    // the fake checks both tables exactly like the trigger of migration 0007.
+    const clash =
+      this.store.products.some(
+        (product) =>
+          product.businessId === businessId &&
+          product.id !== exceptId &&
+          sameName(product.sku, sku),
+      ) ||
+      this.store.variants.some(
+        (variant) => variant.businessId === businessId && sameName(variant.sku, sku),
+      );
     if (clash) {
       throw new DuplicateSkuError();
+    }
+  }
+}
+
+export class FakeVariantRepository implements VariantRepository {
+  readonly locked: string[] = [];
+  readonly referenced: VariantReference[] = [];
+
+  constructor(private readonly store: FakeCatalogStore) {}
+
+  listForProduct(businessId: string, productId: string): Promise<readonly Variant[]> {
+    return Promise.resolve(
+      this.store.variants
+        .filter((variant) => variant.businessId === businessId && variant.productId === productId)
+        .sort(
+          (left, right) =>
+            left.name.toLowerCase().localeCompare(right.name.toLowerCase()) ||
+            left.id.localeCompare(right.id),
+        ),
+    );
+  }
+
+  findInBusiness(id: string, businessId: string): Promise<Variant | undefined> {
+    return Promise.resolve(
+      this.store.variants.find((variant) => variant.id === id && variant.businessId === businessId),
+    );
+  }
+
+  lockInBusiness(id: string, businessId: string): Promise<Variant | undefined> {
+    this.locked.push(id);
+    return this.findInBusiness(id, businessId);
+  }
+
+  lockInProduct(input: VariantReference): Promise<Variant | undefined> {
+    this.referenced.push(input);
+    this.locked.push(input.id);
+    return Promise.resolve(
+      this.store.variants.find(
+        (variant) =>
+          variant.id === input.id &&
+          variant.businessId === input.businessId &&
+          variant.productId === input.productId,
+      ),
+    );
+  }
+
+  countForProduct(businessId: string, productId: string): Promise<number> {
+    return Promise.resolve(
+      this.store.variants.filter(
+        (variant) => variant.businessId === businessId && variant.productId === productId,
+      ).length,
+    );
+  }
+
+  create(input: NewVariant): Promise<Variant> {
+    try {
+      this.assertFree(input.businessId, input.productId, input.sku, input.attributesKey);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    const variant: Variant = {
+      id: randomUUID(),
+      businessId: input.businessId,
+      productId: input.productId,
+      sku: input.sku,
+      name: input.name,
+      attributes: { ...input.attributes },
+      attributesKey: input.attributesKey,
+      isActive: true,
+    };
+    this.store.variants.push(variant);
+    return Promise.resolve(variant);
+  }
+
+  update(input: VariantEdit): Promise<Variant | undefined> {
+    const variant = this.store.variants.find(
+      (row) => row.id === input.id && row.businessId === input.businessId,
+    );
+    if (variant === undefined) {
+      return Promise.resolve(undefined);
+    }
+    try {
+      this.assertFree(
+        input.businessId,
+        variant.productId,
+        input.sku,
+        input.attributesKey,
+        input.id,
+      );
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    const updated: Variant = {
+      ...variant,
+      sku: input.sku,
+      name: input.name,
+      attributes: { ...input.attributes },
+      attributesKey: input.attributesKey,
+    };
+    this.store.variants = this.store.variants.map((row) => (row.id === updated.id ? updated : row));
+    return Promise.resolve(updated);
+  }
+
+  setActive(input: VariantActiveChange): Promise<Variant | undefined> {
+    const variant = this.store.variants.find(
+      (row) => row.id === input.id && row.businessId === input.businessId,
+    );
+    if (variant === undefined) {
+      return Promise.resolve(undefined);
+    }
+    const updated: Variant = { ...variant, isActive: input.isActive };
+    this.store.variants = this.store.variants.map((row) => (row.id === updated.id ? updated : row));
+    return Promise.resolve(updated);
+  }
+
+  private assertFree(
+    businessId: string,
+    productId: string,
+    sku: string,
+    attributesKey: string,
+    exceptId?: string,
+  ): void {
+    const skuTaken =
+      this.store.products.some(
+        (product) => product.businessId === businessId && sameName(product.sku, sku),
+      ) ||
+      this.store.variants.some(
+        (variant) =>
+          variant.businessId === businessId &&
+          variant.id !== exceptId &&
+          sameName(variant.sku, sku),
+      );
+    if (skuTaken) {
+      throw new DuplicateSkuError();
+    }
+    const combinationTaken = this.store.variants.some(
+      (variant) =>
+        variant.businessId === businessId &&
+        variant.productId === productId &&
+        variant.id !== exceptId &&
+        variantAttributesKey(variant.attributes) === attributesKey,
+    );
+    if (combinationTaken) {
+      throw new DuplicateVariantCombinationError();
     }
   }
 }
@@ -577,7 +749,7 @@ export class FakeBarcodeRepository implements BarcodeRepository {
     if (clash) {
       return Promise.reject(new DuplicateBarcodeError());
     }
-    const barcode: Barcode = { id: randomUUID(), isActive: true, variantId: null, ...input };
+    const barcode: Barcode = { id: randomUUID(), isActive: true, ...input };
     this.store.barcodes.push(barcode);
     return Promise.resolve(barcode);
   }

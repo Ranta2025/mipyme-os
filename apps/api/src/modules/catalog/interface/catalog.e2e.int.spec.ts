@@ -546,6 +546,8 @@ describe('products over HTTP (S10)', () => {
           name: 'Café molido',
           categoryId: category.id,
           baseUnitId: unidad.id,
+          type: 'stockable',
+          trackingMode: 'none',
           soldByWeight: true,
         },
       },
@@ -664,7 +666,7 @@ describe('products over HTTP (S10)', () => {
     expect((on.body as ProductResponse).product.isActive).toBe(true);
   });
 
-  it('answers an unknown product with 404 and refuses a kind this block does not have', async () => {
+  it('answers an unknown product with 404 and creates a service tracked as none (S14, S29)', async () => {
     const owner = await setup();
     const unidad = await createUnit(owner, 'Unidad', 'u');
 
@@ -672,6 +674,8 @@ describe('products over HTTP (S10)', () => {
     expect(missing.status).toBe(404);
     expect(errorOf(missing).message).toBe(CATALOG_ERROR_MESSAGES.unknownProduct);
 
+    // C1 refused `service` because the kind was not stored yet. T11 lifts that:
+    // the kind is stored at creation and a service is always tracked as `none`.
     const service = await request('POST', CATALOG_PATHS.products, {
       cookie: owner,
       body: {
@@ -683,11 +687,29 @@ describe('products over HTTP (S10)', () => {
         soldByWeight: false,
       },
     });
-    expect(service.status).toBe(400);
-    expect(errorOf(service).fieldErrors).toEqual([
+    expect(service.status).toBe(201);
+    expect((service.body as ProductResponse).product).toMatchObject({
+      type: 'service',
+      trackingMode: 'none',
+    });
+    expect((await counts()).products).toBe(1);
+
+    const unknownKind = await request('POST', CATALOG_PATHS.products, {
+      cookie: owner,
+      body: {
+        sku: 'REF-2',
+        name: 'Otro',
+        categoryId: null,
+        baseUnitId: unidad.id,
+        type: 'bundle',
+        soldByWeight: false,
+      },
+    });
+    expect(unknownKind.status).toBe(400);
+    expect(errorOf(unknownKind).fieldErrors).toEqual([
       { field: 'type', message: CATALOG_VALIDATION_MESSAGES.productTypeInvalid },
     ]);
-    expect((await counts()).products).toBe(0);
+    expect((await counts()).products).toBe(1);
   });
 });
 

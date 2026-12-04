@@ -15,11 +15,13 @@ import {
   parseCreateProductRequest,
   parseCreateUnitConversionRequest,
   parseCreateUnitRequest,
+  parseCreateVariantRequest,
   parseProductListQuery,
   parseUpdateCategoryRequest,
   parseUpdateProductRequest,
   parseUpdateUnitConversionRequest,
   parseUpdateUnitRequest,
+  parseUpdateVariantRequest,
 } from './catalog.dto';
 
 /**
@@ -189,18 +191,13 @@ describe('product bodies (S10)', () => {
     expect(parseCreateProductRequest({ ...valid, categoryId: null }).categoryId).toBeNull();
   });
 
-  it('refuses a kind the contract does not list and one this block cannot create yet (S14)', () => {
+  it('accepts the three kinds of the contract and refuses one it does not list (S14)', () => {
+    for (const type of ['stockable', 'service', 'combo'] as const) {
+      expect(parseCreateProductRequest({ ...valid, type })).toMatchObject({ type });
+    }
     expect(
       rejected(() => parseCreateProductRequest({ ...valid, type: 'bundle' })).fieldErrors,
     ).toEqual([{ field: 'type', message: CATALOG_VALIDATION_MESSAGES.productTypeInvalid }]);
-    // S14 lists `service` and `combo`, but the create path does not carry the
-    // kind to the row yet, so accepting one here would store a stockable product
-    // under another name. T11 lifts this together with S29 and S32.
-    for (const type of ['service', 'combo']) {
-      expect(rejected(() => parseCreateProductRequest({ ...valid, type })).fieldErrors).toEqual([
-        { field: 'type', message: CATALOG_VALIDATION_MESSAGES.productTypeInvalid },
-      ]);
-    }
     // The tracking mode is not part of the body: it is set by I1/I2.
     expect(parseCreateProductRequest({ ...valid, trackingMode: 'serial' })).not.toHaveProperty(
       'trackingMode',
@@ -235,6 +232,93 @@ describe('product bodies (S10)', () => {
       baseUnitId: UNIT_ID,
       soldByWeight: true,
     });
+  });
+
+  it('reads a kind the edit names, so the use case can refuse the change (S14)', () => {
+    // The contract does not send the kind on an edit; a body that names one is
+    // still read, and naming another kind is the 409 of the stored row.
+    expect(
+      parseUpdateProductRequest({
+        sku: 'REF-001',
+        name: 'Café',
+        categoryId: null,
+        baseUnitId: UNIT_ID,
+        soldByWeight: false,
+        type: 'service',
+      }),
+    ).toMatchObject({ type: 'service' });
+    expect(
+      rejected(() =>
+        parseUpdateProductRequest({
+          sku: 'REF-001',
+          name: 'Café',
+          categoryId: null,
+          baseUnitId: UNIT_ID,
+          soldByWeight: false,
+          type: 'bundle',
+        }),
+      ).fieldErrors,
+    ).toEqual([{ field: 'type', message: CATALOG_VALIDATION_MESSAGES.productTypeInvalid }]);
+  });
+});
+
+describe('variant bodies (S30)', () => {
+  const valid = {
+    sku: ' CAM-M ',
+    name: ' M / Rojo ',
+    attributes: { ' Talla ': ' M ', Color: ' Rojo ' },
+  };
+
+  it('trims the SKU, the name and every attribute', () => {
+    expect(parseCreateVariantRequest(valid)).toEqual({
+      sku: 'CAM-M',
+      name: 'M / Rojo',
+      attributes: { Talla: 'M', Color: 'Rojo' },
+    });
+    expect(parseUpdateVariantRequest(valid)).toEqual({
+      sku: 'CAM-M',
+      name: 'M / Rojo',
+      attributes: { Talla: 'M', Color: 'Rojo' },
+    });
+  });
+
+  it('refuses an empty map, six attributes and a repeated attribute', () => {
+    expect(
+      rejected(() => parseCreateVariantRequest({ ...valid, attributes: {} })).fieldErrors,
+    ).toEqual([
+      { field: 'attributes', message: CATALOG_VALIDATION_MESSAGES.variantAttributesRequired },
+    ]);
+    expect(
+      rejected(() =>
+        parseCreateVariantRequest({
+          ...valid,
+          attributes: { a: '1', b: '2', c: '3', d: '4', e: '5', f: '6' },
+        }),
+      ).fieldErrors,
+    ).toEqual([
+      { field: 'attributes', message: CATALOG_VALIDATION_MESSAGES.variantAttributesTooMany },
+    ]);
+    expect(
+      rejected(() =>
+        parseCreateVariantRequest({ ...valid, attributes: { Talla: 'M', talla: 'L' } }),
+      ).fieldErrors,
+    ).toEqual([
+      { field: 'attributes', message: CATALOG_VALIDATION_MESSAGES.variantAttributeDuplicate },
+    ]);
+  });
+
+  it('refuses a missing name and a SKU with a space', () => {
+    expect(rejected(() => parseCreateVariantRequest({ ...valid, name: ' ' })).fieldErrors).toEqual([
+      { field: 'name', message: CATALOG_VALIDATION_MESSAGES.variantNameRequired },
+    ]);
+    expect(
+      rejected(() => parseCreateVariantRequest({ ...valid, sku: 'CAM M' })).fieldErrors,
+    ).toEqual([{ field: 'sku', message: CATALOG_VALIDATION_MESSAGES.productSkuInvalid }]);
+    expect(
+      rejected(() => parseCreateVariantRequest({ ...valid, attributes: 'Talla=M' })).fieldErrors,
+    ).toEqual([
+      { field: 'attributes', message: CATALOG_VALIDATION_MESSAGES.variantAttributesInvalid },
+    ]);
   });
 });
 

@@ -5,6 +5,7 @@ import {
   unknownConversion,
   unknownProduct,
   unknownUnit,
+  unknownVariant,
 } from './catalog-http-errors';
 
 /**
@@ -51,6 +52,14 @@ export function conversionIdOf(value: string): string {
   const id = normalizeCatalogUuid(value);
   if (id === undefined) {
     throw unknownConversion();
+  }
+  return id;
+}
+
+export function variantIdOf(value: string): string {
+  const id = normalizeCatalogUuid(value);
+  if (id === undefined) {
+    throw unknownVariant();
   }
   return id;
 }

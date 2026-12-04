@@ -13,13 +13,13 @@ import type { ProductRepository } from './application/ports/product.repository';
 import { PRODUCT_REPOSITORY } from './application/ports/product.repository';
 import type { UnitRepository } from './application/ports/unit.repository';
 import { UNIT_REPOSITORY } from './application/ports/unit.repository';
-import {
-  BARCODE_SERVICE,
-  BarcodeService,
-} from './application/barcode.service';
+import type { VariantRepository } from './application/ports/variant.repository';
+import { VARIANT_REPOSITORY } from './application/ports/variant.repository';
+import { BARCODE_SERVICE, BarcodeService } from './application/barcode.service';
 import { CATEGORY_SERVICE, CategoryService } from './application/category.service';
 import { PRODUCT_SERVICE, ProductService } from './application/product.service';
 import { UNIT_SERVICE, UnitService } from './application/unit.service';
+import { VARIANT_SERVICE, VariantService } from './application/variant.service';
 import { CLOCK, type Clock } from './domain/ports/clock.port';
 import { PostgresBarcodeRepository } from './infrastructure/postgres-barcode.repository';
 import { PostgresCatalogActorRepository } from './infrastructure/postgres-catalog-actor.repository';
@@ -27,16 +27,18 @@ import { PostgresCatalogAuditRepository } from './infrastructure/postgres-catalo
 import { PostgresCategoryRepository } from './infrastructure/postgres-category.repository';
 import { PostgresProductRepository } from './infrastructure/postgres-product.repository';
 import { PostgresUnitRepository } from './infrastructure/postgres-unit.repository';
+import { PostgresVariantRepository } from './infrastructure/postgres-variant.repository';
 import { SystemClock } from './infrastructure/system-clock';
 import { BarcodesController } from './interface/barcodes.controller';
 import { CatalogNoStoreMiddleware } from './interface/catalog-no-store.middleware';
 import { CategoriesController } from './interface/categories.controller';
 import { ProductsController } from './interface/products.controller';
 import { UnitsController } from './interface/units.controller';
+import { ProductVariantsController, VariantsController } from './interface/variants.controller';
 
 /**
  * The catalog module: categories, units and conversions, products and barcodes
- * (S8-S12).
+ * (S8-S12), and the variants of a stockable product (S30, S31).
  *
  * The wiring is the hexagonal shape of the project: ports are class tokens the
  * application declares, adapters live in `infrastructure/`, controllers in
@@ -54,7 +56,14 @@ import { UnitsController } from './interface/units.controller';
  * router's syntax, and a route that lost the header must be a visible omission.
  */
 @Module({
-  controllers: [CategoriesController, UnitsController, ProductsController, BarcodesController],
+  controllers: [
+    CategoriesController,
+    UnitsController,
+    ProductsController,
+    BarcodesController,
+    ProductVariantsController,
+    VariantsController,
+  ],
   providers: [
     { provide: CLOCK, useFactory: (): Clock => new SystemClock() },
     {
@@ -85,6 +94,12 @@ import { UnitsController } from './interface/units.controller';
       provide: BARCODE_REPOSITORY,
       useFactory: (unitOfWork: PostgresUnitOfWork): BarcodeRepository =>
         new PostgresBarcodeRepository(unitOfWork),
+      inject: [PostgresUnitOfWork],
+    },
+    {
+      provide: VARIANT_REPOSITORY,
+      useFactory: (unitOfWork: PostgresUnitOfWork): VariantRepository =>
+        new PostgresVariantRepository(unitOfWork),
       inject: [PostgresUnitOfWork],
     },
     {
@@ -150,22 +165,53 @@ import { UnitsController } from './interface/units.controller';
       ],
     },
     {
+      provide: VARIANT_SERVICE,
+      useFactory: (
+        unitOfWork: PostgresUnitOfWork,
+        actors: CatalogActorRepository,
+        products: ProductRepository,
+        variants: VariantRepository,
+        audit: CatalogAuditRepository,
+        clock: Clock,
+      ): VariantService =>
+        new VariantService({ unitOfWork, actors, products, variants, audit, clock }),
+      inject: [
+        PostgresUnitOfWork,
+        CATALOG_ACTOR_REPOSITORY,
+        PRODUCT_REPOSITORY,
+        VARIANT_REPOSITORY,
+        CATALOG_AUDIT_REPOSITORY,
+        CLOCK,
+      ],
+    },
+    {
       provide: BARCODE_SERVICE,
       useFactory: (
         unitOfWork: PostgresUnitOfWork,
         actors: CatalogActorRepository,
         barcodes: BarcodeRepository,
         products: ProductRepository,
+        variants: VariantRepository,
         units: UnitRepository,
         audit: CatalogAuditRepository,
         clock: Clock,
       ): BarcodeService =>
-        new BarcodeService({ unitOfWork, actors, barcodes, products, units, audit, clock }),
+        new BarcodeService({
+          unitOfWork,
+          actors,
+          barcodes,
+          products,
+          variants,
+          units,
+          audit,
+          clock,
+        }),
       inject: [
         PostgresUnitOfWork,
         CATALOG_ACTOR_REPOSITORY,
         BARCODE_REPOSITORY,
         PRODUCT_REPOSITORY,
+        VARIANT_REPOSITORY,
         UNIT_REPOSITORY,
         CATALOG_AUDIT_REPOSITORY,
         CLOCK,
@@ -195,6 +241,10 @@ export class CatalogModule implements NestModule {
         'catalog/products/:productId/deactivate',
         'catalog/products/:productId/reactivate',
         'catalog/products/:productId/barcodes',
+        'catalog/products/:productId/variants',
+        'catalog/variants/:variantId',
+        'catalog/variants/:variantId/deactivate',
+        'catalog/variants/:variantId/reactivate',
         'catalog/barcodes/lookup',
         'catalog/barcodes/:barcodeId',
         'catalog/barcodes/:barcodeId/deactivate',

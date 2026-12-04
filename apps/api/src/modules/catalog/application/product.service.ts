@@ -22,8 +22,12 @@ import {
 } from '../domain/catalog-errors';
 import { assertProductName, assertProductSku } from '../domain/catalog-values';
 import { isCatalogProductType } from '../domain/catalog-types';
+import {
+  assertProductTypeUnchanged,
+  assertTrackingModeForProductKind,
+} from '../domain/product-type';
 import { encodeProductCursor } from '../domain/product-cursor';
-import type { Product } from '../domain/catalog-types';
+import type { Product, ProductType, TrackingMode } from '../domain/catalog-types';
 import type { Clock } from '../domain/ports/clock.port';
 
 /**
@@ -43,10 +47,28 @@ import type { Clock } from '../domain/ports/clock.port';
  * change and writes nothing.
  *
  * The kind of product is checked again here even though the interface validates
- * it: `stockable` is the only kind this block implements, and a service call from
- * a future feature must not be able to store a kind nobody implemented.
+ * it, and it is the kind stored at creation, never a later edit: S14 chooses it
+ * once, so `assertProductTypeUnchanged` turns an edit that names another one into
+ * the `409` of the contract. A service and a combo have no stock, so
+ * `assertTrackingModeForProductKind` keeps their tracking mode at `none` even when
+ * a future request (I1/I2) starts sending the field (S29, S32).
  */
 export const PRODUCT_SERVICE = Symbol('ProductService');
+
+/** The body of a create plus the reserved tracking mode I1/I2 will send (S29). */
+export interface CreateProductInput extends CreateProductRequest {
+  /** Absent means `none`; the guard refuses a mode the kind cannot have. */
+  readonly trackingMode?: TrackingMode;
+}
+
+/**
+ * The body of an edit. `type` is not part of `UpdateProductRequest`: the contract
+ * never sends it, and a body that names one is read only so the change can be
+ * refused with the `409` of S14 instead of silently ignored.
+ */
+export interface UpdateProductInput extends UpdateProductRequest {
+  readonly type?: ProductType;
+}
 
 export interface ProductServiceDependencies {
   readonly unitOfWork: UnitOfWork;
@@ -90,14 +112,17 @@ export class ProductService {
     });
   }
 
-  /** `POST /catalog/products` (S10). */
-  async create(session: CatalogSession, input: CreateProductRequest): Promise<ProductSummary> {
+  /** `POST /catalog/products` (S10, S14). */
+  async create(session: CatalogSession, input: CreateProductInput): Promise<ProductSummary> {
     return await this.deps.unitOfWork.run(async () => {
       const now = this.deps.clock.now();
       const actor = await requireCatalogManager(this.deps.actors, session);
       if (!isCatalogProductType(input.type)) {
         throw new CatalogValidationError(CATALOG_VALIDATION_MESSAGES.productTypeInvalid, 'type');
       }
+      const trackingMode = input.trackingMode ?? 'none';
+      // S29, S32: a service and a combo are always `none`.
+      assertTrackingModeForProductKind({ type: input.type, trackingMode });
       const sku = assertProductSku(input.sku);
       const name = assertProductName(input.name);
       const categoryId = await this.requireCategory(input.categoryId, actor.businessId);
@@ -109,6 +134,8 @@ export class ProductService {
         name,
         categoryId,
         baseUnitId,
+        type: input.type,
+        trackingMode,
         soldByWeight: input.soldByWeight,
       });
       await this.deps.audit.append({
@@ -123,6 +150,8 @@ export class ProductService {
           name: created.product.name,
           categoryId: created.product.categoryId,
           baseUnitId: created.product.baseUnitId,
+          type: created.product.type,
+          trackingMode: created.product.trackingMode,
           soldByWeight: created.product.soldByWeight,
         },
         occurredAt: now,
@@ -135,7 +164,7 @@ export class ProductService {
   async update(
     session: CatalogSession,
     productId: string,
-    input: UpdateProductRequest,
+    input: UpdateProductInput,
   ): Promise<ProductSummary> {
     return await this.deps.unitOfWork.run(async () => {
       const now = this.deps.clock.now();
@@ -144,6 +173,9 @@ export class ProductService {
       if (current === undefined) {
         throw new UnknownProductError();
       }
+      // S14: the kind is chosen at creation; an edit that names another one is a
+      // conflict with the stored row, and nothing is written.
+      assertProductTypeUnchanged({ stored: current.product.type, requested: input.type });
       const sku = assertProductSku(input.sku);
       const name = assertProductName(input.name);
       const categoryId = await this.requireCategory(input.categoryId, actor.businessId);

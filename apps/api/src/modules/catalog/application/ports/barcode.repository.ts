@@ -11,6 +11,10 @@ import type { Barcode } from '../../domain/catalog-types';
  *
  * `findByCode` answers an **active** code only: a deactivated barcode is history,
  * and a scan of it must not find a product any more.
+ *
+ * The nullable `variantId` is the variant the code stands for (S31). The use case
+ * decides which combinations are legal; the composite key of the column keeps the
+ * variant inside the business.
  */
 export const BARCODE_REPOSITORY = Symbol('BarcodeRepository');
 
@@ -19,6 +23,12 @@ export interface NewBarcode {
   readonly productId: string;
   /** Already trimmed; unique per business on the exact value. */
   readonly code: string;
+  /**
+   * The variant the code stands for (S31): required when the product has
+   * variants, refused when it has none. The use case validated it inside the
+   * product before this row is written.
+   */
+  readonly variantId: string | null;
   /** The unit the code stands for; `null` means the base unit of the product. */
   readonly unitId: string | null;
 }

@@ -30,6 +30,11 @@ import { isUniqueViolation } from './postgres-catalog-errors';
  * Every read joins the base unit, which is what a quantity of the product is
  * counted in (S9); a write locks only the product row, so two edits of the same
  * product serialise on it and nothing else waits.
+ *
+ * The kind and the tracking mode are written once, at creation (S14, S29); the
+ * update statement does not touch them, so an edit cannot change either. The SKU
+ * is now guarded by the trigger that shares the namespace with the variants
+ * (S30), and its `23505` is the same `DuplicateSkuError` as the index would give.
  */
 const productColumns = {
   id: catalogProduct.id,
@@ -130,6 +135,8 @@ export class PostgresProductRepository implements ProductRepository {
           name: input.name,
           categoryId: input.categoryId,
           baseUnitId: input.baseUnitId,
+          type: input.type,
+          trackingMode: input.trackingMode ?? 'none',
           soldByWeight: input.soldByWeight,
         })
         .returning(productColumns);
@@ -177,9 +184,7 @@ export class PostgresProductRepository implements ProductRepository {
       .currentTransaction()
       .update(catalogProduct)
       .set({ isActive: input.isActive })
-      .where(
-        and(eq(catalogProduct.id, input.id), eq(catalogProduct.businessId, input.businessId)),
-      )
+      .where(and(eq(catalogProduct.id, input.id), eq(catalogProduct.businessId, input.businessId)))
       .returning(productColumns);
     const row = rows[0];
     return row === undefined ? undefined : await this.withUnit(row, input.businessId);

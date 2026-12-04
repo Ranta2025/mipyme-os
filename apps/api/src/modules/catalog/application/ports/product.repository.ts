@@ -1,4 +1,4 @@
-import type { Product, Unit } from '../../domain/catalog-types';
+import type { Product, ProductType, TrackingMode, Unit } from '../../domain/catalog-types';
 import type { ProductCursor } from '../../domain/product-cursor';
 
 /**
@@ -44,6 +44,14 @@ export interface NewProduct {
   readonly name: string;
   readonly categoryId: string | null;
   readonly baseUnitId: string;
+  /** Chosen at creation and immutable afterwards (S14). */
+  readonly type: ProductType;
+  /**
+   * Reserved for I1/I2; absent means `none`. The service passes the mode it
+   * guarded with `assertTrackingModeForProductKind`, so a service or a combo can
+   * only ever store `none` (S29, S32).
+   */
+  readonly trackingMode?: TrackingMode;
   readonly soldByWeight: boolean;
 }
 

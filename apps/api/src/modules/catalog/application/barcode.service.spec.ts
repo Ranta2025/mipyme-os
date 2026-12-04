@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BarcodeVariantNotAllowedError,
+  BarcodeVariantRequiredError,
   CatalogForbiddenError,
   DuplicateBarcodeError,
   UnknownBarcodeError,
   UnknownProductError,
   UnknownUnitError,
+  UnknownVariantError,
 } from '../domain/catalog-errors';
 import { BARCODE_SERVICE, BarcodeService } from './barcode.service';
 import {
@@ -16,6 +19,7 @@ import {
   FakeProductRepository,
   FakeUnitOfWork,
   FakeUnitRepository,
+  FakeVariantRepository,
 } from '../testing/catalog-fakes.test-support';
 
 /**
@@ -31,6 +35,7 @@ function build() {
   const actors = new FakeCatalogActorRepository(store);
   const units = new FakeUnitRepository(store);
   const products = new FakeProductRepository(store);
+  const variants = new FakeVariantRepository(store);
   const barcodes = new FakeBarcodeRepository(store);
   const audit = new FakeCatalogAuditRepository(store);
   const service = new BarcodeService({
@@ -38,6 +43,7 @@ function build() {
     actors,
     barcodes,
     products,
+    variants,
     units,
     audit,
     clock,
@@ -51,6 +57,7 @@ function build() {
     service,
     units,
     products,
+    variants,
     session: { userId: fixture.owner.id, businessId: fixture.owner.businessId },
     otherSession: { userId: fixture.otherOwner.id, businessId: fixture.otherOwner.businessId },
   };
@@ -68,6 +75,7 @@ async function withProduct() {
     name: 'Café molido',
     categoryId: null,
     baseUnitId: unidad.id,
+    type: 'stockable',
     soldByWeight: false,
   });
   return { ...harness, unidad, caja, productId: created.product.id };
@@ -97,7 +105,7 @@ describe('adding a barcode (S11)', () => {
       targetKind: 'barcode',
       targetId: barcode.id,
       oldValues: null,
-      newValues: { code: '7501234567890', productId, unitId: caja.id },
+      newValues: { code: '7501234567890', productId, variantId: null, unitId: caja.id },
       occurredAt: clock.now(),
     });
   });
@@ -253,6 +261,166 @@ describe('deactivating a barcode (S11)', () => {
     await expect(
       service.deactivate(session, '00000000-0000-4000-8000-000000000000'),
     ).rejects.toBeInstanceOf(UnknownBarcodeError);
+  });
+});
+
+describe('barcodes and variants (S31)', () => {
+  /** Two stockable products with a variant each, and one product without variants. */
+  async function withVariants() {
+    const harness = await withProduct();
+    const businessId = harness.fixture.businessId;
+    const variant = await harness.variants.create({
+      businessId,
+      productId: harness.productId,
+      sku: 'CAM-M',
+      name: 'M',
+      attributes: { Talla: 'M' },
+      attributesKey: '[["talla","m"]]',
+    });
+    const other = await harness.products.create({
+      businessId,
+      sku: 'PANT-001',
+      name: 'Pantalón',
+      categoryId: null,
+      baseUnitId: harness.unidad.id,
+      type: 'stockable',
+      soldByWeight: false,
+    });
+    const foreignVariant = await harness.variants.create({
+      businessId,
+      productId: other.product.id,
+      sku: 'PANT-M',
+      name: 'M',
+      attributes: { Talla: 'M' },
+      attributesKey: '[["talla","m"]]',
+    });
+    const plain = await harness.products.create({
+      businessId,
+      sku: 'GORRA-001',
+      name: 'Gorra',
+      categoryId: null,
+      baseUnitId: harness.unidad.id,
+      type: 'stockable',
+      soldByWeight: false,
+    });
+    return {
+      ...harness,
+      variant,
+      otherProductId: other.product.id,
+      foreignVariant,
+      plainProductId: plain.product.id,
+    };
+  }
+
+  it('stores the variant the code stands for and locks it inside its product', async () => {
+    const { service, session, store, fixture, productId, variant, variants, clock } =
+      await withVariants();
+
+    const barcode = await service.create(session, productId, {
+      code: 'CAM-M-CODE',
+      variantId: variant.id,
+      unitId: null,
+    });
+
+    expect(barcode.variantId).toBe(variant.id);
+    expect(variants.referenced).toContainEqual({
+      id: variant.id,
+      businessId: fixture.businessId,
+      productId,
+      strength: 'share',
+    });
+    expect(store.audit).toContainEqual({
+      businessId: fixture.businessId,
+      event: 'barcode_created',
+      actorUserId: fixture.owner.id,
+      targetKind: 'barcode',
+      targetId: barcode.id,
+      oldValues: null,
+      newValues: {
+        code: 'CAM-M-CODE',
+        productId,
+        variantId: variant.id,
+        unitId: null,
+      },
+      occurredAt: clock.now(),
+    });
+  });
+
+  it('requires a variant for a product that has variants, writing nothing', async () => {
+    const { service, session, store, productId } = await withVariants();
+    const auditBefore = store.audit.length;
+
+    await expect(
+      service.create(session, productId, { code: 'CAM-SIN', variantId: null, unitId: null }),
+    ).rejects.toBeInstanceOf(BarcodeVariantRequiredError);
+    expect(store.barcodes).toEqual([]);
+    expect(store.audit).toHaveLength(auditBefore);
+  });
+
+  it('answers a variant of another product or an unknown one as missing', async () => {
+    const { service, session, store, productId, foreignVariant } = await withVariants();
+
+    await expect(
+      service.create(session, productId, {
+        code: 'CAM-AJENA',
+        variantId: foreignVariant.id,
+        unitId: null,
+      }),
+    ).rejects.toBeInstanceOf(UnknownVariantError);
+    await expect(
+      service.create(session, productId, {
+        code: 'CAM-NADA',
+        variantId: '00000000-0000-4000-8000-000000000000',
+        unitId: null,
+      }),
+    ).rejects.toBeInstanceOf(UnknownVariantError);
+    expect(store.barcodes).toEqual([]);
+  });
+
+  it('refuses a variant on a product that has none', async () => {
+    const { service, session, store, plainProductId, foreignVariant } = await withVariants();
+
+    await expect(
+      service.create(session, plainProductId, {
+        code: 'GORRA-CODE',
+        variantId: foreignVariant.id,
+        unitId: null,
+      }),
+    ).rejects.toBeInstanceOf(BarcodeVariantNotAllowedError);
+    expect(store.barcodes).toEqual([]);
+
+    await expect(
+      service.create(session, plainProductId, {
+        code: 'GORRA-CODE',
+        variantId: null,
+        unitId: null,
+      }),
+    ).resolves.toMatchObject({ variantId: null });
+  });
+
+  it('answers the variant of the code in the lookup, even when it is inactive', async () => {
+    const { service, session, fixture, variants, productId, variant, caja } = await withVariants();
+    await service.create(session, productId, {
+      code: 'CAM-M-CODE',
+      variantId: variant.id,
+      unitId: caja.id,
+    });
+
+    await expect(service.lookup(session, 'CAM-M-CODE')).resolves.toMatchObject({
+      product: { id: productId },
+      variant: { id: variant.id, sku: 'CAM-M', attributes: { Talla: 'M' }, isActive: true },
+      unit: { id: caja.id },
+    });
+
+    // S31: a deactivated variant still resolves, flagged by `isActive`.
+    await variants.setActive({
+      id: variant.id,
+      businessId: fixture.businessId,
+      isActive: false,
+    });
+    await expect(service.lookup(session, 'CAM-M-CODE')).resolves.toMatchObject({
+      variant: { id: variant.id, isActive: false },
+    });
   });
 });
 

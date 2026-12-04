@@ -1,4 +1,5 @@
 import {
+  API_V1_BASE_PATH,
   CATALOG_ERROR_MESSAGES,
   CATALOG_PATHS,
   IDENTITY_PATHS,
@@ -403,5 +404,122 @@ describe('concurrent factor update and unit reference (S9)', () => {
         changed.status === 200 ? `${factor}.00000000` : '12.00000000',
       );
     }
+  });
+});
+
+/** The variants of one product (S30); the contract has no path helper for them. */
+function productVariantsPath(productId: string): string {
+  return `${API_V1_BASE_PATH}/catalog/products/${encodeURIComponent(productId)}/variants`;
+}
+
+describe('concurrent creation over the shared SKU namespace (S30)', () => {
+  it('leaves exactly one winner between a product and a variant with the same SKU', async () => {
+    const owner = await setup();
+    const unidad = await createUnit(owner, 'Unidad', 'u');
+    const host = await request('POST', CATALOG_PATHS.products, {
+      cookie: owner,
+      body: {
+        sku: 'CAM-001',
+        name: 'Camisa',
+        categoryId: null,
+        baseUnitId: unidad,
+        type: 'stockable',
+        soldByWeight: false,
+      },
+    });
+    expect(host.status).toBe(201);
+    const hostId = (host.body as ProductResponse).product.id;
+
+    // The trigger of migration 0007 takes the same advisory lock for both
+    // writers of one (business, sku), so they serialise and one of them loses.
+    const [product, variant] = await Promise.all([
+      request('POST', CATALOG_PATHS.products, {
+        cookie: owner,
+        body: {
+          sku: 'REF-RACE',
+          name: 'Producto',
+          categoryId: null,
+          baseUnitId: unidad,
+          type: 'stockable',
+          soldByWeight: false,
+        },
+      }),
+      request('POST', productVariantsPath(hostId), {
+        cookie: owner,
+        body: { sku: 'ref-race', name: 'L', attributes: { Talla: 'L' } },
+      }),
+    ]);
+
+    expect([product.status, variant.status].sort()).toEqual([201, 409]);
+    const loser = product.status === 409 ? product : variant;
+    expect(errorOf(loser).message).toBe(CATALOG_ERROR_MESSAGES.duplicateSku);
+    expect(errorOf(loser).fieldErrors).toEqual([
+      { field: 'sku', message: CATALOG_ERROR_MESSAGES.duplicateSku },
+    ]);
+
+    const rows = await target?.query<{ total: number }>(
+      `select ((select count(*) from catalog_product where lower(sku) = 'ref-race')
+             + (select count(*) from catalog_variant where lower(sku) = 'ref-race'))::int as total`,
+    );
+    expect(rows?.rows[0]?.total).toBe(1);
+  });
+});
+
+describe('concurrent creation of the same variant combination (S30)', () => {
+  it('leaves exactly one variant of that combination', async () => {
+    const owner = await setup();
+    const unidad = await createUnit(owner, 'Unidad', 'u');
+    const product = await request('POST', CATALOG_PATHS.products, {
+      cookie: owner,
+      body: {
+        sku: 'CAM-001',
+        name: 'Camisa',
+        categoryId: null,
+        baseUnitId: unidad,
+        type: 'stockable',
+        soldByWeight: false,
+      },
+    });
+    const productId = (product.body as ProductResponse).product.id;
+
+    // The two bodies name the same combination in another case and another order,
+    // so the canonical key is equal and the unique index of the product decides.
+    const [first, second] = await Promise.all([
+      request('POST', productVariantsPath(productId), {
+        cookie: owner,
+        body: {
+          sku: 'CAM-M-ROJO',
+          name: 'M / Rojo',
+          attributes: { Talla: 'M', Color: 'Rojo' },
+        },
+      }),
+      request('POST', productVariantsPath(productId), {
+        cookie: owner,
+        body: {
+          sku: 'CAM-M-ROJO-2',
+          name: 'Rojo / M',
+          attributes: { color: 'rojo', talla: 'm' },
+        },
+      }),
+    ]);
+
+    expect([first.status, second.status].sort()).toEqual([201, 409]);
+    const loser = first.status === 409 ? first : second;
+    expect(errorOf(loser).message).toBe(CATALOG_ERROR_MESSAGES.duplicateVariantCombination);
+    expect(errorOf(loser).fieldErrors).toEqual([
+      { field: 'attributes', message: CATALOG_ERROR_MESSAGES.duplicateVariantCombination },
+    ]);
+
+    const rows = await target?.query<{ total: number }>(
+      'select count(*)::int as total from catalog_variant where product_id = $1',
+      [productId],
+    );
+    expect(rows?.rows[0]?.total).toBe(1);
+    // The winner's state is the one stored: the loser wrote nothing.
+    const stored = await target?.query<{ sku: string }>(
+      'select sku from catalog_variant where product_id = $1',
+      [productId],
+    );
+    expect(['CAM-M-ROJO', 'CAM-M-ROJO-2']).toContain(stored?.rows[0]?.sku);
   });
 });

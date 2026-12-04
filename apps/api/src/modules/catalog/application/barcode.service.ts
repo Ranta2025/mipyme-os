@@ -3,6 +3,7 @@ import type {
   BarcodeSummary,
   CreateBarcodeRequest,
   UnitSummary,
+  VariantSummary,
 } from '@mipyme-os/contracts';
 import type { UnitOfWork } from '../../../kernel/unit-of-work';
 import type { CatalogActorRepository } from './ports/catalog-actor.repository';
@@ -10,15 +11,22 @@ import type { CatalogAuditRepository } from './ports/catalog-audit.repository';
 import type { BarcodeRepository } from './ports/barcode.repository';
 import type { ProductRepository } from './ports/product.repository';
 import type { UnitRepository } from './ports/unit.repository';
+import type { VariantRepository } from './ports/variant.repository';
 import type { CatalogSession } from './catalog-actor';
 import { requireCatalogManager, requireCatalogViewer } from './catalog-actor';
-import { toBarcodeSummary, toProductSummary, toUnitSummary } from './catalog-views';
+import {
+  toBarcodeSummary,
+  toProductSummary,
+  toUnitSummary,
+  toVariantSummary,
+} from './catalog-views';
 import {
   UnknownBarcodeError,
   UnknownProductError,
   UnknownUnitError,
 } from '../domain/catalog-errors';
 import { assertBarcodeCode } from '../domain/catalog-values';
+import { assertBarcodeVariant } from '../domain/variant';
 import type { Clock } from '../domain/ports/clock.port';
 
 /**
@@ -29,10 +37,12 @@ import type { Clock } from '../domain/ports/clock.port';
  * may name the unit it stands for, so a box code sells a box even though stock is
  * counted in the base unit.
  *
- * The lookup is the read a sale performs: it answers the product and the unit the
- * code stands for, and only an **active** code of the session's business is found,
- * so a deactivated code stops selling. Looking a code up needs `viewCatalog`,
- * which every role carries; adding and deactivating need `manageCatalog`.
+ * The lookup is the read a sale performs: it answers the product, the variant the
+ * code stands for (or `null`, S31) and the unit the code stands for, and only an
+ * **active** code of the session's business is found, so a deactivated code stops
+ * selling. A code that names a deactivated variant still resolves and says so
+ * through `variant.isActive`. Looking a code up needs `viewCatalog`, which every
+ * role carries; adding and deactivating need `manageCatalog`.
  *
  * Every change appends its audit row in the same unit, and repeating a
  * deactivation writes nothing (S12).
@@ -44,6 +54,7 @@ export interface BarcodeServiceDependencies {
   readonly actors: CatalogActorRepository;
   readonly barcodes: BarcodeRepository;
   readonly products: ProductRepository;
+  readonly variants: VariantRepository;
   readonly units: UnitRepository;
   readonly audit: CatalogAuditRepository;
   readonly clock: Clock;
@@ -68,7 +79,7 @@ export class BarcodeService {
     });
   }
 
-  /** `POST /catalog/products/:productId/barcodes` (S11). */
+  /** `POST /catalog/products/:productId/barcodes` (S11, S31). */
   async create(
     session: CatalogSession,
     productId: string,
@@ -81,6 +92,24 @@ export class BarcodeService {
       if (product === undefined) {
         throw new UnknownProductError();
       }
+      // S31: a product with variants needs a variant, one without them refuses it.
+      // The variant is looked up inside the product and locked, so a variant of
+      // another product is not a variant of this one and a deactivation cannot
+      // slip between the check and the insert.
+      let variantExists = false;
+      if (input.variantId !== null) {
+        const variant = await this.deps.variants.lockInProduct({
+          id: input.variantId,
+          businessId: actor.businessId,
+          productId: product.product.id,
+          strength: 'share',
+        });
+        variantExists = variant !== undefined;
+      }
+      const productHasVariants =
+        (await this.deps.variants.countForProduct(actor.businessId, product.product.id)) > 0;
+      assertBarcodeVariant({ variantId: input.variantId, productHasVariants, variantExists });
+
       let unitId: string | null = null;
       if (input.unitId !== null) {
         // `share` first: a factor update of the pair takes the same rows `update`,
@@ -91,14 +120,11 @@ export class BarcodeService {
         }
         unitId = unit.id;
       }
-      // S31 arrives with T11: until the create path carries the variant of the
-      // code, the nullable column stays `null` even if the body names one, so no
-      // unvalidated variant id is ever written. The body is already read as a
-      // reference, so the shape of the request does not change again.
       const created = await this.deps.barcodes.create({
         businessId: actor.businessId,
         productId: product.product.id,
         code: assertBarcodeCode(input.code),
+        variantId: input.variantId,
         unitId,
       });
       await this.deps.audit.append({
@@ -111,6 +137,7 @@ export class BarcodeService {
         newValues: {
           code: created.code,
           productId: created.productId,
+          variantId: created.variantId,
           unitId: created.unitId,
         },
         occurredAt: now,
@@ -183,7 +210,14 @@ export class BarcodeService {
         const row = await this.deps.units.findInBusiness(barcode.unitId, actor.businessId);
         unit = row === undefined ? null : toUnitSummary(row);
       }
-      return { product: toProductSummary(product), variant: null, unit };
+      // S31: the variant the code stands for, with its active state, so a sale
+      // knows which one it is selling and a deactivated one is reported.
+      let variant: VariantSummary | null = null;
+      if (barcode.variantId !== null) {
+        const row = await this.deps.variants.findInBusiness(barcode.variantId, actor.businessId);
+        variant = row === undefined ? null : toVariantSummary(row);
+      }
+      return { product: toProductSummary(product), variant, unit };
     });
   }
 }

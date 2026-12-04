@@ -80,10 +80,7 @@ export class PostgresBarcodeRepository implements BarcodeRepository {
           businessId: input.businessId,
           productId: input.productId,
           code: input.code,
-          // S31: the variant a code names, with the rules that validate it, comes
-          // with T11; the nullable column is written explicitly as `null` until
-          // then so no unvalidated variant id reaches the table.
-          variantId: null,
+          variantId: input.variantId,
           unitId: input.unitId,
         })
         .returning(columns);

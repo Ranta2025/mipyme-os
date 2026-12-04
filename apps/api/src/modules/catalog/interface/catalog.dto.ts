@@ -9,11 +9,13 @@ import {
   type CreateProductRequest,
   type CreateUnitConversionRequest,
   type CreateUnitRequest,
+  type CreateVariantRequest,
   type FieldError,
   type UpdateCategoryRequest,
   type UpdateProductRequest,
   type UpdateUnitConversionRequest,
   type UpdateUnitRequest,
+  type UpdateVariantRequest,
 } from '@mipyme-os/contracts';
 import { ApiErrorException } from '../../../platform/http/api-error.exception';
 import { VALIDATION_ERROR } from '../../../platform/http/error-envelope';
@@ -30,6 +32,7 @@ import {
 } from '../domain/catalog-values';
 import { isCatalogProductType, type ProductType } from '../domain/catalog-types';
 import { assertPositiveFactor } from '../domain/quantity';
+import { assertVariantName, assertVariantSku, normalizeVariantAttributes } from '../domain/variant';
 
 /**
  * Bodies and query strings of the catalog endpoints (S8-S11).
@@ -233,27 +236,16 @@ export function parseUpdateUnitConversionRequest(body: unknown): UpdateUnitConve
 }
 
 /**
- * Kinds of product a request may create in this block (S10). S14 lists
- * `stockable`, `service` and `combo`, but the create path does not carry the kind
- * to the row yet: accepting the other two would store a stockable product under
- * another name. T11 lifts this together with S29 and S32.
+ * `POST /catalog/products` (S10, S14): the kind is one of the three the contract
+ * lists. A `combo` is created here with no components yet; T11b replaces them.
  */
-const CREATABLE_PRODUCT_TYPES: readonly ProductType[] = ['stockable'];
-
-/** `POST /catalog/products` (S10). */
 export function parseCreateProductRequest(body: unknown): CreateProductRequest {
   const values = source(body);
   const { sku, name, categoryId, baseUnitId, soldByWeight } = parseProductBody(values);
   const issues: Issue[] = [];
   let type = '';
   const rawType = text(values, 'type');
-  // Two different reasons answer the same message: a kind the contract does not
-  // list at all, and one it lists but this block cannot create yet.
-  if (
-    typeof rawType !== 'string' ||
-    !isCatalogProductType(rawType) ||
-    !CREATABLE_PRODUCT_TYPES.includes(rawType)
-  ) {
+  if (typeof rawType !== 'string' || !isCatalogProductType(rawType)) {
     issues.push({ field: 'type', message: CATALOG_VALIDATION_MESSAGES.productTypeInvalid });
   } else {
     type = rawType;
@@ -269,9 +261,33 @@ export function parseCreateProductRequest(body: unknown): CreateProductRequest {
   };
 }
 
-/** `PATCH /catalog/products/:productId` (S10): the kind of product is not editable here. */
-export function parseUpdateProductRequest(body: unknown): UpdateProductRequest {
-  return parseProductBody(source(body));
+/**
+ * The body of an edit: the editable fields, sent whole (S10).
+ *
+ * The kind is **not** editable (S14). It is read when the body names one, only so
+ * the use case can refuse the change with the `409` of the contract instead of
+ * ignoring a field the client sent; `UpdateProductRequest` does not carry it.
+ */
+export interface UpdateProductBody extends UpdateProductRequest {
+  readonly type?: ProductType;
+}
+
+export function parseUpdateProductRequest(body: unknown): UpdateProductBody {
+  const values = source(body);
+  const parsed = parseProductBody(values);
+  if (!('type' in values)) {
+    return parsed;
+  }
+  const issues: Issue[] = [];
+  let type: ProductType | undefined;
+  const rawType = text(values, 'type');
+  if (typeof rawType !== 'string' || !isCatalogProductType(rawType)) {
+    issues.push({ field: 'type', message: CATALOG_VALIDATION_MESSAGES.productTypeInvalid });
+  } else {
+    type = rawType;
+  }
+  reject(issues);
+  return type === undefined ? parsed : { ...parsed, type };
 }
 
 interface ParsedProductBody {
@@ -362,4 +378,41 @@ export function parseProductListQuery(query: unknown): ProductListQuery {
     reject([{ field: 'cursor', message: CATALOG_QUERY_MESSAGES.cursorInvalid }]);
   }
   return { limit, cursor };
+}
+
+/** `POST /catalog/products/:productId/variants` (S30). */
+export function parseCreateVariantRequest(body: unknown): CreateVariantRequest {
+  return parseVariantBody(body);
+}
+
+/** `PATCH /catalog/variants/:variantId` (S30): both fields, sent whole. */
+export function parseUpdateVariantRequest(body: unknown): UpdateVariantRequest {
+  return parseVariantBody(body);
+}
+
+/**
+ * The body of a variant: its own SKU (same rules and namespace as a product SKU),
+ * its name and the attribute map.
+ *
+ * The map is validated and trimmed here as well as in the use case, like the SKU
+ * and the name of a product: the form gets the Spanish message next to the
+ * `attributes` input instead of one neutral sentence for the whole body.
+ */
+function parseVariantBody(body: unknown): CreateVariantRequest {
+  const values = source(body);
+  const issues: Issue[] = [];
+  let sku = '';
+  let name = '';
+  let attributes: Record<string, string> = {};
+  collect(issues, () => {
+    sku = assertVariantSku(text(values, 'sku'));
+  });
+  collect(issues, () => {
+    name = assertVariantName(text(values, 'name'));
+  });
+  collect(issues, () => {
+    attributes = { ...normalizeVariantAttributes(values['attributes']) };
+  });
+  reject(issues);
+  return { sku, name, attributes };
 }

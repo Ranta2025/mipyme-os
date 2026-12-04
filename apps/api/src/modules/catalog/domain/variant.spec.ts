@@ -15,6 +15,7 @@ import {
   assertVariantsAllowed,
   normalizeVariantAttributes,
   variantAttributesKey,
+  variantAttributesText,
 } from './variant';
 
 /**
@@ -186,5 +187,21 @@ describe('the variant of a barcode (S31)', () => {
     expect(() =>
       assertBarcodeVariant({ variantId: 'v9', productHasVariants: true, variantExists: false }),
     ).toThrow(/variante/i);
+  });
+});
+
+describe('the deterministic text of the attributes (S30, S33)', () => {
+  it('sorts the names, so the same map is the same text in any order', () => {
+    const one = { ' Talla ': 'M', Color: 'Rojo' };
+    expect(variantAttributesText(normalizeVariantAttributes(one))).toBe(
+      '{"Color":"Rojo","Talla":"M"}',
+    );
+    expect(variantAttributesText({ Color: 'Rojo', Talla: 'M' })).toBe(
+      variantAttributesText({ Talla: 'M', Color: 'Rojo' }),
+    );
+    // The case of the names is kept: the trail shows what the person wrote.
+    expect(variantAttributesText({ talla: 'M', Color: 'Rojo' })).toBe(
+      '{"Color":"Rojo","talla":"M"}',
+    );
   });
 });
