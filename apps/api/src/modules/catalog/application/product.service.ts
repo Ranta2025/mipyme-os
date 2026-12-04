@@ -10,7 +10,7 @@ import type { CatalogActorRepository } from './ports/catalog-actor.repository';
 import type { CatalogAuditRepository } from './ports/catalog-audit.repository';
 import type { CategoryRepository } from './ports/category.repository';
 import type { ProductRepository, ProductWithUnit } from './ports/product.repository';
-import type { UnitRepository } from './ports/unit.repository';
+import type { UnitLockStrength, UnitRepository } from './ports/unit.repository';
 import type { CatalogSession } from './catalog-actor';
 import { requireCatalogManager, requireCatalogViewer } from './catalog-actor';
 import { toProductSummary } from './catalog-views';
@@ -101,7 +101,7 @@ export class ProductService {
       const sku = assertProductSku(input.sku);
       const name = assertProductName(input.name);
       const categoryId = await this.requireCategory(input.categoryId, actor.businessId);
-      const baseUnitId = await this.requireUnit(input.baseUnitId, actor.businessId);
+      const baseUnitId = await this.requireUnit(input.baseUnitId, actor.businessId, 'share');
 
       const created = await this.deps.products.create({
         businessId: actor.businessId,
@@ -147,7 +147,7 @@ export class ProductService {
       const sku = assertProductSku(input.sku);
       const name = assertProductName(input.name);
       const categoryId = await this.requireCategory(input.categoryId, actor.businessId);
-      const baseUnitId = await this.requireUnit(input.baseUnitId, actor.businessId);
+      const baseUnitId = await this.requireUnit(input.baseUnitId, actor.businessId, 'share');
 
       const changes = changedFields(current.product, {
         sku,
@@ -248,9 +248,20 @@ export class ProductService {
     return category.id;
   }
 
-  /** The base unit of the product, inside the session's business (S9, S10). */
-  private async requireUnit(unitId: string, businessId: string): Promise<string> {
-    const unit = await this.deps.units.findInBusiness(unitId, businessId);
+  /**
+   * The base unit of the product, inside the session's business (S9, S10).
+   *
+   * A write takes the row `share` before the product row is written: a factor
+   * update takes the same rows `update` first, so the factor cannot change after
+   * this product's base unit is already committed (S9, decisions 0007/0013).
+   */
+  private async requireUnit(
+    unitId: string,
+    businessId: string,
+    strength: UnitLockStrength,
+  ): Promise<string> {
+    const units = await this.deps.units.lockRows(businessId, [unitId], strength);
+    const unit = units[0];
     if (unit === undefined) {
       throw new UnknownUnitError();
     }

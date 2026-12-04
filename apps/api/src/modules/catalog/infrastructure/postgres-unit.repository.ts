@@ -1,4 +1,4 @@
-import { and, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, eq, inArray, sql } from 'drizzle-orm';
 import { alias } from 'drizzle-orm/pg-core';
 import type { Unit, UnitConversion } from '../domain/catalog-types';
 import type {
@@ -7,11 +7,17 @@ import type {
   UnitActiveChange,
   UnitConversionFactorChange,
   UnitEdit,
+  UnitLockStrength,
   UnitRepository,
 } from '../application/ports/unit.repository';
 import type { PostgresUnitOfWork } from '../../../platform/database/postgres-unit-of-work';
 import { DuplicateUnitConversionError, DuplicateUnitError } from '../domain/catalog-errors';
-import { catalogBarcode, catalogProduct, catalogUnit, catalogUnitConversion } from './catalog.schema';
+import {
+  catalogBarcode,
+  catalogProduct,
+  catalogUnit,
+  catalogUnitConversion,
+} from './catalog.schema';
 import { isUniqueViolation } from './postgres-catalog-errors';
 
 /**
@@ -67,6 +73,26 @@ export class PostgresUnitRepository implements UnitRepository {
       .where(and(eq(catalogUnit.id, id), eq(catalogUnit.businessId, businessId)))
       .limit(1);
     return rows[0];
+  }
+
+  async lockRows(
+    businessId: string,
+    unitIds: readonly string[],
+    strength: UnitLockStrength,
+  ): Promise<readonly Unit[]> {
+    const ids = [...new Set(unitIds)].sort();
+    if (ids.length === 0) {
+      return [];
+    }
+    return await this.unitOfWork
+      .currentTransaction()
+      .select(unitColumns)
+      .from(catalogUnit)
+      .where(and(eq(catalogUnit.businessId, businessId), inArray(catalogUnit.id, ids)))
+      // The fixed order of decisions 0007/0013: `id` ascending, so two paths that
+      // need the same rows never wait on each other in a cycle.
+      .orderBy(asc(catalogUnit.id))
+      .for(strength);
   }
 
   async create(input: NewUnit): Promise<Unit> {
@@ -149,10 +175,7 @@ export class PostgresUnitRepository implements UnitRepository {
       .select(conversionColumns)
       .from(catalogUnitConversion)
       .where(
-        and(
-          eq(catalogUnitConversion.id, id),
-          eq(catalogUnitConversion.businessId, businessId),
-        ),
+        and(eq(catalogUnitConversion.id, id), eq(catalogUnitConversion.businessId, businessId)),
       )
       .limit(1);
     return rows[0];
@@ -211,10 +234,7 @@ export class PostgresUnitRepository implements UnitRepository {
       .select({ id: catalogProduct.id })
       .from(catalogProduct)
       .where(
-        and(
-          eq(catalogProduct.businessId, businessId),
-          inArray(catalogProduct.baseUnitId, pair),
-        ),
+        and(eq(catalogProduct.businessId, businessId), inArray(catalogProduct.baseUnitId, pair)),
       )
       .limit(1);
     if (product.length > 0) {
@@ -224,9 +244,7 @@ export class PostgresUnitRepository implements UnitRepository {
       .currentTransaction()
       .select({ id: catalogBarcode.id })
       .from(catalogBarcode)
-      .where(
-        and(eq(catalogBarcode.businessId, businessId), inArray(catalogBarcode.unitId, pair)),
-      )
+      .where(and(eq(catalogBarcode.businessId, businessId), inArray(catalogBarcode.unitId, pair)))
       .limit(1);
     return barcode.length > 0;
   }

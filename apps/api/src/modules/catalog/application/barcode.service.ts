@@ -83,7 +83,9 @@ export class BarcodeService {
       }
       let unitId: string | null = null;
       if (input.unitId !== null) {
-        const unit = await this.deps.units.findInBusiness(input.unitId, actor.businessId);
+        // `share` first: a factor update of the pair takes the same rows `update`,
+        // so the code cannot stand for a factor that changed after it (S9).
+        const [unit] = await this.deps.units.lockRows(actor.businessId, [input.unitId], 'share');
         if (unit === undefined) {
           throw new UnknownUnitError();
         }
@@ -167,10 +169,7 @@ export class BarcodeService {
       if (barcode === undefined) {
         throw new UnknownBarcodeError();
       }
-      const product = await this.deps.products.findInBusiness(
-        barcode.productId,
-        actor.businessId,
-      );
+      const product = await this.deps.products.findInBusiness(barcode.productId, actor.businessId);
       if (product === undefined) {
         throw new UnknownProductError();
       }

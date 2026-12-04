@@ -271,7 +271,9 @@ describe('categories over HTTP (S8)', () => {
     const a = await createCategory(owner, 'A');
     const b = await createCategory(owner, 'B', a.id);
     const c = await createCategory(owner, 'C', b.id);
-    const before = await target?.query('select id, parent_id, name from catalog_category order by id');
+    const before = await target?.query(
+      'select id, parent_id, name from catalog_category order by id',
+    );
 
     const response = await request('PATCH', catalogCategoryPath(a.id), {
       cookie: owner,
@@ -280,7 +282,9 @@ describe('categories over HTTP (S8)', () => {
 
     expect(response.status).toBe(409);
     expect(errorOf(response).message).toBe(CATALOG_ERROR_MESSAGES.categoryCycle);
-    const after = await target?.query('select id, parent_id, name from catalog_category order by id');
+    const after = await target?.query(
+      'select id, parent_id, name from catalog_category order by id',
+    );
     expect(after?.rows).toEqual(before?.rows);
   });
 
@@ -433,11 +437,10 @@ describe('units and conversions over HTTP (S9)', () => {
     });
     const freeId = (free.body as UnitConversionResponse).conversion.id;
 
-    const changed = await request(
-      'PATCH',
-      `${catalogUnitConversionsPath(caja.id)}/${freeId}`,
-      { cookie: owner, body: { factor: '2.5' } },
-    );
+    const changed = await request('PATCH', `${catalogUnitConversionsPath(caja.id)}/${freeId}`, {
+      cookie: owner,
+      body: { factor: '2.5' },
+    });
     expect(changed.status).toBe(200);
     expect((changed.body as UnitConversionResponse).conversion.factor).toBe('2.5');
 
@@ -449,13 +452,22 @@ describe('units and conversions over HTTP (S9)', () => {
     });
     const before = await counts();
 
-    const frozen = await request(
-      'PATCH',
-      `${catalogUnitConversionsPath(caja.id)}/${usedId}`,
-      { cookie: owner, body: { factor: '10' } },
-    );
+    const frozen = await request('PATCH', `${catalogUnitConversionsPath(caja.id)}/${usedId}`, {
+      cookie: owner,
+      body: { factor: '10' },
+    });
     expect(frozen.status).toBe(409);
     expect(errorOf(frozen).message).toBe(CATALOG_ERROR_MESSAGES.conversionInUse);
+    expect(await counts()).toMatchObject({ conversions: before.conversions, audit: before.audit });
+
+    // Repeating the stored factor (`12.00000000` in the column) is not a change:
+    // no 409 for the in-use pair, no update and no audit row (S9, S12).
+    const repeated = await request('PATCH', `${catalogUnitConversionsPath(caja.id)}/${usedId}`, {
+      cookie: owner,
+      body: { factor: '12' },
+    });
+    expect(repeated.status).toBe(200);
+    expect((repeated.body as UnitConversionResponse).conversion.factor).toBe('12');
     expect(await counts()).toMatchObject({ conversions: before.conversions, audit: before.audit });
 
     const stored = await target?.query<{ factor: string }>(
@@ -697,7 +709,11 @@ describe('barcodes over HTTP (S11)', () => {
     });
     expect(added.status).toBe(201);
     const barcode = (added.body as BarcodeResponse).barcode;
-    expect(barcode).toMatchObject({ code: '7501234567890', productId: product.id, unitId: caja.id });
+    expect(barcode).toMatchObject({
+      code: '7501234567890',
+      productId: product.id,
+      unitId: caja.id,
+    });
 
     const lookup = await request('GET', catalogBarcodeLookupPath('7501234567890'), {
       cookie: owner,

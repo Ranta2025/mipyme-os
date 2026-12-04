@@ -22,7 +22,7 @@ import {
   UnitConversionInUseError,
 } from '../domain/catalog-errors';
 import { assertUnitName, assertUnitSymbol } from '../domain/catalog-values';
-import { assertPositiveFactor } from '../domain/quantity';
+import { assertPositiveFactor, sameDecimal } from '../domain/quantity';
 import type { Clock } from '../domain/ports/clock.port';
 
 /**
@@ -38,6 +38,9 @@ import type { Clock } from '../domain/ports/clock.port';
  * use" means in this block, and freezing the factor is what keeps a quantity
  * already interpreted under it from being rewritten. After that, a new conversion
  * is added and the old one stays for history — there is no deletion path at all.
+ * The pair is locked in `id` ascending order and the writers that create those
+ * references lock their unit `share` first, so the check and the change are one
+ * step against a reference created by another manager (decisions 0007/0013).
  *
  * Every change appends its audit row in the same unit (S12). The closed set of
  * S12 has no `unit_conversion_updated` event, so a factor change is recorded under
@@ -198,7 +201,11 @@ export class UnitService {
         targetKind: 'unit_conversion',
         targetId: created.id,
         oldValues: null,
-        newValues: { fromUnitId: created.fromUnitId, toUnitId: created.toUnitId, factor: created.factor },
+        newValues: {
+          fromUnitId: created.fromUnitId,
+          toUnitId: created.toUnitId,
+          factor: created.factor,
+        },
         occurredAt: now,
       });
       return toUnitConversionSummary(created);
@@ -222,20 +229,36 @@ export class UnitService {
       if (conversion === undefined || conversion.fromUnitId !== unitId) {
         throw new UnknownConversionError();
       }
+      // The two rows of the pair, in `id` ascending order (decisions 0007/0013):
+      // a manager who creates a reference to either unit takes the same rows
+      // `share` first, so the in-use check and the write below cannot be split.
+      await this.deps.units.lockRows(
+        actor.businessId,
+        [conversion.fromUnitId, conversion.toUnitId],
+        'update',
+      );
+      // The lock serialises two updates of the same conversion, so the decision
+      // uses the committed state, not the one read before waiting.
+      const locked = await this.deps.units.findConversionInBusiness(conversionId, actor.businessId);
+      if (locked === undefined || locked.fromUnitId !== unitId) {
+        throw new UnknownConversionError();
+      }
       const factor = assertPositiveFactor(input.factor);
-      if (conversion.factor === factor) {
-        return toUnitConversionSummary(conversion);
+      // The column pads the decimal (`12.00000000`); comparing it as an exact
+      // decimal keeps repeating the stored factor a no-op (S9, S12).
+      if (sameDecimal(locked.factor, factor)) {
+        return toUnitConversionSummary(locked);
       }
       const inUse = await this.deps.units.isConversionInUse(
         actor.businessId,
-        conversion.fromUnitId,
-        conversion.toUnitId,
+        locked.fromUnitId,
+        locked.toUnitId,
       );
       if (inUse) {
         throw new UnitConversionInUseError();
       }
       const updated = await this.deps.units.updateConversionFactor({
-        id: conversion.id,
+        id: locked.id,
         businessId: actor.businessId,
         factor,
       });
@@ -248,7 +271,7 @@ export class UnitService {
         actorUserId: actor.id,
         targetKind: 'unit_conversion',
         targetId: updated.id,
-        oldValues: { factor: conversion.factor },
+        oldValues: { factor: locked.factor },
         newValues: { factor: updated.factor },
         occurredAt: now,
       });

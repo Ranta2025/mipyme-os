@@ -1,7 +1,10 @@
 import { randomUUID } from 'node:crypto';
 import type { UserRole } from '@mipyme-os/contracts';
 import { UnitOfWork } from '../../../kernel/unit-of-work';
-import type { CatalogActor, CatalogActorRepository } from '../application/ports/catalog-actor.repository';
+import type {
+  CatalogActor,
+  CatalogActorRepository,
+} from '../application/ports/catalog-actor.repository';
 import type {
   CatalogAuditRepository,
   NewCatalogAuditEntry,
@@ -32,15 +35,10 @@ import type {
   UnitActiveChange,
   UnitConversionFactorChange,
   UnitEdit,
+  UnitLockStrength,
   UnitRepository,
 } from '../application/ports/unit.repository';
-import type {
-  Barcode,
-  Category,
-  Product,
-  Unit,
-  UnitConversion,
-} from '../domain/catalog-types';
+import type { Barcode, Category, Product, Unit, UnitConversion } from '../domain/catalog-types';
 import {
   DuplicateBarcodeError,
   DuplicateCategoryNameError,
@@ -147,9 +145,7 @@ export class FakeCatalogActorRepository implements CatalogActorRepository {
 
   findInBusiness(userId: string, businessId: string): Promise<CatalogActor | undefined> {
     return Promise.resolve(
-      this.store.actors.find(
-        (actor) => actor.id === userId && actor.businessId === businessId,
-      ),
+      this.store.actors.find((actor) => actor.id === userId && actor.businessId === businessId),
     );
   }
 
@@ -180,8 +176,7 @@ export class FakeCategoryRepository implements CategoryRepository {
       this.store.categories
         .filter((category) => category.businessId === businessId)
         .sort(
-          (left, right) =>
-            left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
+          (left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
         ),
     );
   }
@@ -268,19 +263,41 @@ export class FakeCategoryRepository implements CategoryRepository {
 }
 
 export class FakeUnitRepository implements UnitRepository {
+  readonly locked: {
+    businessId: string;
+    unitIds: readonly string[];
+    strength: UnitLockStrength;
+  }[] = [];
+
   constructor(private readonly store: FakeCatalogStore) {}
 
   list(businessId: string): Promise<readonly Unit[]> {
     return Promise.resolve(
       this.store.units
         .filter((unit) => unit.businessId === businessId)
-        .sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id)),
+        .sort(
+          (left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id),
+        ),
     );
   }
 
   findInBusiness(id: string, businessId: string): Promise<Unit | undefined> {
     return Promise.resolve(
       this.store.units.find((unit) => unit.id === id && unit.businessId === businessId),
+    );
+  }
+
+  lockRows(
+    businessId: string,
+    unitIds: readonly string[],
+    strength: UnitLockStrength,
+  ): Promise<readonly Unit[]> {
+    this.locked.push({ businessId, unitIds: [...unitIds], strength });
+    const ids = [...unitIds].sort();
+    return Promise.resolve(
+      this.store.units
+        .filter((unit) => unit.businessId === businessId && ids.includes(unit.id))
+        .sort((left, right) => left.id.localeCompare(right.id)),
     );
   }
 
@@ -362,9 +379,7 @@ export class FakeUnitRepository implements UnitRepository {
     return Promise.resolve(conversion);
   }
 
-  updateConversionFactor(
-    input: UnitConversionFactorChange,
-  ): Promise<UnitConversion | undefined> {
+  updateConversionFactor(input: UnitConversionFactorChange): Promise<UnitConversion | undefined> {
     const conversion = this.store.conversions.find(
       (row) => row.id === input.id && row.businessId === input.businessId,
     );
@@ -378,11 +393,7 @@ export class FakeUnitRepository implements UnitRepository {
     return Promise.resolve(updated);
   }
 
-  isConversionInUse(
-    businessId: string,
-    fromUnitId: string,
-    toUnitId: string,
-  ): Promise<boolean> {
+  isConversionInUse(businessId: string, fromUnitId: string, toUnitId: string): Promise<boolean> {
     const pair = [fromUnitId, toUnitId];
     const productUses = this.store.products.some(
       (product) => product.businessId === businessId && pair.includes(product.baseUnitId),
@@ -497,9 +508,7 @@ export class FakeProductRepository implements ProductRepository {
       baseUnitId: input.baseUnitId,
       soldByWeight: input.soldByWeight,
     };
-    this.store.products = this.store.products.map((row) =>
-      row.id === updated.id ? updated : row,
-    );
+    this.store.products = this.store.products.map((row) => (row.id === updated.id ? updated : row));
     return Promise.resolve(this.withUnit(updated));
   }
 
@@ -511,9 +520,7 @@ export class FakeProductRepository implements ProductRepository {
       return Promise.resolve(undefined);
     }
     const updated: Product = { ...product, isActive: input.isActive };
-    this.store.products = this.store.products.map((row) =>
-      row.id === updated.id ? updated : row,
-    );
+    this.store.products = this.store.products.map((row) => (row.id === updated.id ? updated : row));
     return Promise.resolve(this.withUnit(updated));
   }
 
@@ -551,17 +558,14 @@ export class FakeBarcodeRepository implements BarcodeRepository {
 
   findInBusiness(id: string, businessId: string): Promise<Barcode | undefined> {
     return Promise.resolve(
-      this.store.barcodes.find(
-        (barcode) => barcode.id === id && barcode.businessId === businessId,
-      ),
+      this.store.barcodes.find((barcode) => barcode.id === id && barcode.businessId === businessId),
     );
   }
 
   findByCode(businessId: string, code: string): Promise<Barcode | undefined> {
     return Promise.resolve(
       this.store.barcodes.find(
-        (barcode) =>
-          barcode.businessId === businessId && barcode.code === code && barcode.isActive,
+        (barcode) => barcode.businessId === businessId && barcode.code === code && barcode.isActive,
       ),
     );
   }
@@ -586,9 +590,7 @@ export class FakeBarcodeRepository implements BarcodeRepository {
       return Promise.resolve(undefined);
     }
     const updated: Barcode = { ...barcode, isActive: input.isActive };
-    this.store.barcodes = this.store.barcodes.map((row) =>
-      row.id === updated.id ? updated : row,
-    );
+    this.store.barcodes = this.store.barcodes.map((row) => (row.id === updated.id ? updated : row));
     return Promise.resolve(updated);
   }
 }

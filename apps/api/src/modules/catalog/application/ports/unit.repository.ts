@@ -52,10 +52,27 @@ export interface UnitConversionFactorChange {
   readonly factor: string;
 }
 
+/** How strong the row lock a write takes on the units it references is (S9). */
+export type UnitLockStrength = 'share' | 'update';
+
 export interface UnitRepository {
   /** The units of the business, ordered by name (S9). */
   list(businessId: string): Promise<readonly Unit[]>;
   findInBusiness(id: string, businessId: string): Promise<Unit | undefined>;
+  /**
+   * Locks the given unit rows of the business in `id` ascending order (S9,
+   * decisions 0007/0013) and returns them.
+   *
+   * A factor update takes its pair `update` before asking whether the pair is in
+   * use; a writer that creates a reference to a unit takes that unit `share`
+   * first. The two orders make the reference and the factor it depends on one
+   * step, and the ascending order keeps two writers from waiting in a cycle.
+   */
+  lockRows(
+    businessId: string,
+    unitIds: readonly string[],
+    strength: UnitLockStrength,
+  ): Promise<readonly Unit[]>;
   /** @throws DuplicateUnitError when the name or the symbol is taken. */
   create(input: NewUnit): Promise<Unit>;
   /** @throws DuplicateUnitError when the name or the symbol is taken. */
@@ -66,9 +83,7 @@ export interface UnitRepository {
   findConversionInBusiness(id: string, businessId: string): Promise<UnitConversion | undefined>;
   /** @throws DuplicateUnitConversionError when the pair already has a factor. */
   createConversion(input: NewUnitConversion): Promise<UnitConversion>;
-  updateConversionFactor(
-    input: UnitConversionFactorChange,
-  ): Promise<UnitConversion | undefined>;
+  updateConversionFactor(input: UnitConversionFactorChange): Promise<UnitConversion | undefined>;
   /**
    * Whether a product's base unit or a barcode's unit is one of the pair (S9).
    *
@@ -77,9 +92,5 @@ export interface UnitRepository {
    * a product is counted in, or that a barcode stands for, already has a meaning
    * outside the conversion and freezing the factor cannot rewrite it.
    */
-  isConversionInUse(
-    businessId: string,
-    fromUnitId: string,
-    toUnitId: string,
-  ): Promise<boolean>;
+  isConversionInUse(businessId: string, fromUnitId: string, toUnitId: string): Promise<boolean>;
 }

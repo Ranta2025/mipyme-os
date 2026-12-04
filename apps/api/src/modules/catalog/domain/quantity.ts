@@ -86,6 +86,14 @@ function readDecimal(input: unknown, field: CatalogField): Decimal {
   return new DECIMAL(parseCatalogDecimal(input, field));
 }
 
+/**
+ * Whether two exact decimals are the same value: `12.00000000` (the padded
+ * `numeric(18,8)` the column returns) and `12` (the plain request) are equal.
+ */
+export function sameDecimal(left: string, right: string): boolean {
+  return new DECIMAL(left).eq(new DECIMAL(right));
+}
+
 function assertScale(value: Decimal, field: CatalogField, maxScale: number): void {
   if (value.decimalPlaces() > maxScale) {
     throw new CatalogValidationError(

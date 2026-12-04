@@ -127,9 +127,9 @@ describe('units (S9)', () => {
     const { service, session, otherSession } = build();
     const foreign = await service.create(otherSession, { name: 'Caja', symbol: 'cj' });
 
-    await expect(service.update(session, foreign.id, { name: 'X', symbol: 'x' })).rejects.toBeInstanceOf(
-      UnknownUnitError,
-    );
+    await expect(
+      service.update(session, foreign.id, { name: 'X', symbol: 'x' }),
+    ).rejects.toBeInstanceOf(UnknownUnitError);
     await expect(service.listConversions(session, foreign.id)).rejects.toBeInstanceOf(
       UnknownUnitError,
     );
@@ -258,6 +258,39 @@ describe('conversions (S9)', () => {
 
     const auditBefore = store.audit.length;
     await service.updateConversion(session, caja.id, conversion.id, { factor: '10.5' });
+    expect(store.audit).toHaveLength(auditBefore);
+  });
+
+  it('treats the stored factor repeated as no change, even when the column pads it', async () => {
+    const { service, session, store, products } = build();
+    const caja = await service.create(session, { name: 'Caja', symbol: 'cj' });
+    const unidad = await service.create(session, { name: 'Unidad', symbol: 'u' });
+    const conversion = await service.addConversion(session, caja.id, {
+      fromUnitId: caja.id,
+      toUnitId: unidad.id,
+      factor: '12',
+    });
+    await products.create({
+      businessId: session.businessId,
+      sku: 'REF-1',
+      name: 'Arroz',
+      categoryId: null,
+      baseUnitId: unidad.id,
+      soldByWeight: false,
+    });
+    // `numeric(18,8)` comes back padded as `12.00000000`; the request carries the
+    // plain `12`. The two are the same exact decimal, so this is not a change.
+    store.conversions = store.conversions.map((row) =>
+      row.id === conversion.id ? { ...row, factor: '12.00000000' } : row,
+    );
+    const auditBefore = store.audit.length;
+
+    const repeated = await service.updateConversion(session, caja.id, conversion.id, {
+      factor: '12',
+    });
+
+    expect(repeated.factor).toBe('12');
+    expect(store.conversions[0]?.factor).toBe('12.00000000');
     expect(store.audit).toHaveLength(auditBefore);
   });
 
