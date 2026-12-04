@@ -952,3 +952,8 @@ resultado en un archivo de estado que la API lee de un volumen de solo lectura; 
 muestra ese estado con la capacidad `viewBackups` y restaurar sigue siendo un procedimiento
 a mano con el panel y la API detenidos
 ([0012](docs/decisiones/0012-respaldos-restauracion.md)).
+
+Fase 1, catálogo (bloque C1): categorías en árbol, unidades con conversiones exactas,
+productos con SKU único y códigos de barras, con las capacidades `viewCatalog` y
+`manageCatalog` y una auditoría que no se puede reescribir
+([0013](docs/decisiones/0013-catalogo-nucleo.md)). Aún sin pantallas: primero las maquetas.
