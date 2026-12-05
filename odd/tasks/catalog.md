@@ -69,8 +69,8 @@ Objective: phase 1, Catalog and Inventory (one document, blocks C1-C3, I1-I2, th
 - T5 (S28) UI mockups for the module, validated with the user before any web task. Also closes foundation T5.
 - C3 (S15, S16, S35-S40) price lists. Pending.
   - T13 (S35-S40 data model) done e5cca76, shared first: migration 0008, schema, contracts (capability `managePrices` owner only, DTOs, error codes, audit events), domain (validity ranges, price rules, resolution order), privilege map.
-  - T14 (S35-S39) API: lists, prices, resolution (public API in the module index and HTTP), audit, tests, after T13. Done (commit recorded in the Log).
-  - T15 (S15-S16, S35-S40) docs: decision 0015 and README, after T14.
+  - T14 (S35-S39) API: lists, prices, resolution (public API in the module index and HTTP), audit, tests, after T13. Done 4c23c9a.
+  - T15 (S15-S16, S35-S40) docs: decision 0015 and README, after T14. Done (commit recorded in the Log).
 - T7 (S17-S22) I1 warehouses, lots, kardex, concurrency proofs.
 - T8 (S23-S27) I2 transfers, counts, shrinkage, lots, serials.
 - T9 (S28) web writers after T5.

@@ -19,6 +19,7 @@ alternativa descartada y la consecuencia conocida.
 - [0012 — Respaldos: un contenedor que copia y se prueba solo, y una restauración que se hace a mano](0012-respaldos-restauracion.md)
 - [0013 — Catálogo: un módulo que copia la vertical de Identidad y deja la puerta abierta al inventario](0013-catalogo-nucleo.md)
 - [0014 — Catálogo: variantes, servicios y combos](0014-catalogo-variantes-combos.md)
+- [0015 — Catálogo: listas de precios con vigencia y sin solapes](0015-catalogo-listas-de-precios.md)
 
 ## 0002 — Vitest como único ejecutor de pruebas
 

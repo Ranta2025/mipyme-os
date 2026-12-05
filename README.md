@@ -961,3 +961,10 @@ productos con SKU único y códigos de barras, con las capacidades `viewCatalog`
 Catálogo, bloque C2: variantes con SKU propio y atributos, productos de tipo servicio y
 combos con componentes (que pueden ser variantes), con un único espacio de SKU garantizado
 por la base ([0014](docs/decisiones/0014-catalogo-variantes-combos.md)).
+
+Catálogo, bloque C3: listas de precios (una predeterminada) con precios fijos por moneda y
+vigencia. La base impide que dos precios de la misma clave se solapen en el tiempo (restricción
+de exclusión con `btree_gist`), un precio nuevo cierra el abierto en una sola transacción y
+nada se borra. Solo el propietario edita precios (`managePrices`) y cada cambio queda
+auditado; el catálogo expone `resolveCatalogPrice` y `GET /api/v1/catalog/prices/resolve` para
+el punto de venta ([0015](docs/decisiones/0015-catalogo-listas-de-precios.md)).
