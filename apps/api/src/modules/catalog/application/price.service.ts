@@ -23,6 +23,7 @@ import {
   assertPriceUnitConvertible,
   assertPriceValidity,
   closeOpenPriceAt,
+  isRepeatOfOpenPrice,
   parsePriceInstant,
   samePriceAmount,
 } from '../domain/price';
@@ -46,7 +47,10 @@ import { UnknownPriceError, UnknownPriceListError } from '../domain/price-errors
  * twice).
  *
  * Repeating the current open amount — the padded `10.00000000` and a request of
- * `10` are the same amount — is a **no-op**: no row, no audit row (S37).
+ * `10` are the same amount — is a **no-op**: no row, no audit row (S37). The no-op
+ * covers the repeat of that price only, meaning the same key and amount with no
+ * end and a start that says "from now" (or repeats the stored start); a bounded
+ * end or a start that moves the price is a new price and takes the path below.
  *
  * Lock order of a price write (S6, S35, S36), documented here because it is what
  * makes two parallel writes serialise instead of deadlocking: the **actor row**
@@ -208,9 +212,12 @@ export class PriceService {
         samePriceAmount(
           { amount: open.amount, currency: open.currency },
           { amount: money.amount, currency: money.currency },
-        )
+        ) &&
+        isRepeatOfOpenPrice({ validFrom, validTo }, open, now)
       ) {
-        // S37: repeating the current amount is a no-op — no row and no trail row.
+        // S37: repeating the current open price is a no-op — no row and no trail
+        // row. A bounded end or a start that moves the price is not a repeat: it
+        // takes the normal path below, so its range is stored instead of ignored.
         return toPriceSummary(open);
       }
       if (open !== undefined) {

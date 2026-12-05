@@ -40,8 +40,11 @@ import {
  * 3. **the range cannot start in the past** and cannot end before it starts or in
  *    the past (S37). Setting a new price closes the open one of the same key at
  *    the new start (`closeOpenPriceAt`), which is the only way a price changes.
- * 4. **repeating the current amount is a no-op** (S37), compared as exact
+ * 4. **repeating the current open amount is a no-op** (S37), compared as exact
  *    decimals: the padded `10.00000000` of the column equals a request of `10`.
+ *    Only a real repeat counts — no end and a start that says "from now" (or
+ *    repeats the stored one); a bounded end or a start that moves the price is a
+ *    new price (`isRepeatOfOpenPrice`).
  *
  * The unit and the variant of the key are checked by `assertPriceTarget` and
  * `assertPriceUnitConvertible`, with the facts the use case read under its locks.
@@ -244,6 +247,34 @@ export function priceIsOpenAt(range: PriceRange, at: Date): boolean {
  */
 export function samePriceAmount(left: PriceAmountRecord, right: PriceAmountRecord): boolean {
   return assertPriceAmount(left).equals(assertPriceAmount(right));
+}
+
+/**
+ * Whether a request with the amount of the open price is that same price (S37),
+ * which is the only case the no-op covers.
+ *
+ * A repeat asks for the price **from now, open ended**: no end and a start that is
+ * not later than the clock. A bounded `validTo` (a scheduled end) or a start that
+ * moves the price is a different price, so it takes the normal path and its range
+ * is stored instead of silently dropped.
+ *
+ * A start equal to the one already stored is the repeat of the very row the
+ * request describes, so it stays a no-op too: without it, sending the same
+ * scheduled creation twice would refuse the second one (`PriceEndBeforeStartError`)
+ * instead of answering the price that exists.
+ *
+ * An absent `validFrom` never reaches this question: the body of `POST /catalog/prices`
+ * requires it and the use case refuses it. It means "from now" all the same, which
+ * is the case the clock comparison covers.
+ */
+export function isRepeatOfOpenPrice(request: PriceRange, open: PriceRange, now: Date): boolean {
+  if (request.validTo !== null) {
+    return false;
+  }
+  if (request.validFrom.getTime() <= now.getTime()) {
+    return true;
+  }
+  return request.validFrom.getTime() === open.validFrom.getTime();
 }
 
 /**

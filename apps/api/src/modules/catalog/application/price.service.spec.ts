@@ -249,14 +249,135 @@ describe('setting a price (S36, S37)', () => {
     });
     const before = store.snapshot();
 
-    const repeated = await service.set(session, {
+    // S37: an open-ended request that starts now describes the price already
+    // stored, so it writes nothing and leaves no trail row.
+    const fromNow = await service.set(session, {
+      ...keyOf(list.id, productId, unidad.id),
+      amount: '10',
+      validFrom: NOW,
+      validTo: null,
+    });
+    expect(fromNow.id).toBe(first.id);
+
+    // The same request again, the scheduled start included, is the repeat of the
+    // very row it describes.
+    const scheduled = await service.set(session, {
+      ...keyOf(list.id, productId, unidad.id),
+      amount: '10',
+      validFrom: LATER,
+      validTo: null,
+    });
+    expect(scheduled.id).toBe(first.id);
+    expect(store.prices).toEqual(before.prices);
+    expect(store.audit).toEqual(before.audit);
+  });
+
+  it('closes the open price and stores the bounded one when the amount repeats (S37)', async () => {
+    const harness = await withCatalog();
+    const { service, session, store, list, productId, unidad } = harness;
+    const end = '2026-12-06T10:00:00.000Z';
+
+    const first = await service.set(session, {
+      ...keyOf(list.id, productId, unidad.id),
+      amount: '10.00000000',
+      validFrom: LATER,
+      validTo: null,
+    });
+
+    // The amount does not change but the request schedules an end: the argument is
+    // stored, never dropped by the no-op of a repeated amount.
+    const bounded = await service.set(session, {
+      ...keyOf(list.id, productId, unidad.id),
+      amount: '10',
+      validFrom: LATER_STILL,
+      validTo: end,
+    });
+
+    expect(bounded).toMatchObject({
+      amount: '10.00000000',
+      validFrom: LATER_STILL,
+      validTo: end,
+    });
+    expect(store.prices).toContainEqual(
+      expect.objectContaining({
+        id: first.id,
+        amount: '10.00000000',
+        validTo: new Date(LATER_STILL),
+      }),
+    );
+    expect(store.prices).toHaveLength(2);
+    expect(store.audit).toContainEqual({
+      businessId: session.businessId,
+      event: 'price_set',
+      actorUserId: session.userId,
+      targetKind: 'price',
+      targetId: bounded.id,
+      oldValues: { amount: '10.00000000', currency: 'CUP' },
+      newValues: { amount: '10.00000000', currency: 'CUP', validFrom: LATER_STILL },
+      occurredAt: new Date(NOW),
+    });
+  });
+
+  it('moves the start of a repeated amount when the request starts later (S37)', async () => {
+    const harness = await withCatalog();
+    const { service, session, store, list, productId, unidad } = harness;
+
+    const first = await service.set(session, {
+      ...keyOf(list.id, productId, unidad.id),
+      amount: '10.00000000',
+      validFrom: LATER,
+      validTo: null,
+    });
+
+    const moved = await service.set(session, {
       ...keyOf(list.id, productId, unidad.id),
       amount: '10',
       validFrom: LATER_STILL,
       validTo: null,
     });
 
-    expect(repeated.id).toBe(first.id);
+    expect(moved).toMatchObject({ amount: '10.00000000', validFrom: LATER_STILL, validTo: null });
+    expect(moved.id).not.toBe(first.id);
+    expect(store.prices).toContainEqual(
+      expect.objectContaining({
+        id: first.id,
+        amount: '10.00000000',
+        validTo: new Date(LATER_STILL),
+      }),
+    );
+    expect(store.prices).toHaveLength(2);
+  });
+
+  it('refuses a start earlier than the open price instead of inverting its range (S37)', async () => {
+    const harness = await withCatalog();
+    const { service, session, store, list, productId, unidad } = harness;
+
+    await service.set(session, {
+      ...keyOf(list.id, productId, unidad.id),
+      amount: '10.00000000',
+      validFrom: LATER_STILL,
+      validTo: null,
+    });
+    const before = store.snapshot();
+
+    // A scheduled open price can only be followed by a price that starts after it:
+    // closing it at an earlier instant would invert its range.
+    await expect(
+      service.set(session, {
+        ...keyOf(list.id, productId, unidad.id),
+        amount: '10',
+        validFrom: LATER,
+        validTo: null,
+      }),
+    ).rejects.toBeInstanceOf(PriceEndBeforeStartError);
+    await expect(
+      service.set(session, {
+        ...keyOf(list.id, productId, unidad.id),
+        amount: '24.50',
+        validFrom: LATER,
+        validTo: null,
+      }),
+    ).rejects.toThrow(PRICE_ERROR_MESSAGES.priceEndBeforeStart);
     expect(store.prices).toEqual(before.prices);
     expect(store.audit).toEqual(before.audit);
   });

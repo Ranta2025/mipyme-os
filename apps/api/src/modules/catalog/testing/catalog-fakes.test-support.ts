@@ -1244,8 +1244,10 @@ export class FakePriceRepository implements PriceRepository {
   }
 
   closeAt(input: PriceClose): Promise<Price | undefined> {
+    // Only an open price is closed, like the `is null` of the real adapter's
+    // `update`: a row that already ended keeps the end it has (S37).
     const price = this.store.prices.find(
-      (row) => row.id === input.id && row.businessId === input.businessId,
+      (row) => row.id === input.id && row.businessId === input.businessId && row.validTo === null,
     );
     if (price === undefined) {
       return Promise.resolve(undefined);

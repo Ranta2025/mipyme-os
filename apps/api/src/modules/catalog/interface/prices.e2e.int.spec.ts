@@ -645,17 +645,74 @@ describe('prices over HTTP (S36, S37)', () => {
   it('treats a repeated amount as a no-op, padded decimals included', async () => {
     const owner = await setup();
     const catalog = await withCatalog(owner);
-    const first = await setPrice(owner, priceBody(catalog, { amount: '10.00000000' }));
+    const validFrom = soon(1);
+    const first = await setPrice(owner, priceBody(catalog, { amount: '10.00000000', validFrom }));
     const before = await counts();
 
+    // The very same open-ended request again: same key, same amount, no end and
+    // the start it already has, so it answers the stored price and writes nothing.
     const repeated = await request('POST', CATALOG_PATHS.prices, {
       cookie: owner,
-      body: priceBody(catalog, { amount: '10', validFrom: soon(2) }),
+      body: priceBody(catalog, { amount: '10', validFrom }),
     });
 
     expect(repeated.status).toBe(201);
     expect((repeated.body as PriceResponse).price.id).toBe(first.id);
     expect(await counts()).toEqual(before);
+    expect(await auditRows(first.id)).toEqual([
+      {
+        event: 'price_set',
+        old_values: null,
+        new_values: { amount: '10.00000000', currency: 'CUP', validFrom },
+      },
+    ]);
+  });
+
+  it('stores the bounded end of a repeated amount instead of dropping it (S37)', async () => {
+    const owner = await setup();
+    const catalog = await withCatalog(owner);
+    const start = soon(1);
+    const moved = soon(2);
+    const end = soon(3);
+
+    const first = await setPrice(
+      owner,
+      priceBody(catalog, { amount: '10.00000000', validFrom: start }),
+    );
+    const before = await counts();
+
+    // Same amount, but the request bounds the end: it is a new price, so the old
+    // one is closed at its start and the bounded one is stored with it.
+    const response = await request('POST', CATALOG_PATHS.prices, {
+      cookie: owner,
+      body: priceBody(catalog, { amount: '10', validFrom: moved, validTo: end }),
+    });
+
+    expect(response.status).toBe(201);
+    const bounded = (response.body as PriceResponse).price;
+    expect(bounded).toMatchObject({ amount: '10.00000000', validFrom: moved, validTo: end });
+    expect(bounded.id).not.toBe(first.id);
+
+    const closed = await storedPrice(first.id);
+    expect(closed?.amount).toBe('10.00000000');
+    expect(new Date(closed?.valid_to ?? 0).toISOString()).toBe(moved);
+
+    expect((await counts()).prices).toBe(before.prices + 1);
+    expect((await counts()).audit).toBe(before.audit + 1);
+    expect(await auditRows(first.id)).toEqual([
+      {
+        event: 'price_set',
+        old_values: null,
+        new_values: { amount: '10.00000000', currency: 'CUP', validFrom: start },
+      },
+    ]);
+    expect(await auditRows(bounded.id)).toEqual([
+      {
+        event: 'price_set',
+        old_values: { amount: '10.00000000', currency: 'CUP' },
+        new_values: { amount: '10.00000000', currency: 'CUP', validFrom: moved },
+      },
+    ]);
   });
 
   it('refuses a start in the past and an end that is not after the start', async () => {
