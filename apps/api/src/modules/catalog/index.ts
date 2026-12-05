@@ -20,6 +20,8 @@ export {
   findCatalogStockFacts,
   type CatalogStockFacts,
   type CatalogStockFactsInput,
+  type CatalogStockFactsLock,
+  type CatalogStockFactsOptions,
   type CatalogVariantFacts,
 } from './infrastructure/catalog-stock-facts';
 export type { PriceResolutionInput } from './application/price-resolution.service';

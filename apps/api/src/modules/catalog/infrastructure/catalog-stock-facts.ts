@@ -16,6 +16,12 @@ import { catalogProduct, catalogVariant } from './catalog.schema';
  * catalog module, so no schema type, no drizzle row and no use case crosses the
  * boundary. Reading it is two statements (the product and its variants) and a
  * third only when the request named a variant that is not among them.
+ *
+ * The optional `'share'` lock is what makes the facts of a **movement** the ones the
+ * transaction commits with (S23): the statement that returns the row is the one that
+ * takes `FOR SHARE`, so the row it returns is the latest committed version at lock
+ * time — an edit still in flight makes the reader wait, and an edit committed before
+ * is what it reads. A caller that only validates a body keeps the plain read.
  */
 export interface CatalogVariantFacts {
   readonly id: string;
@@ -51,6 +57,19 @@ export interface CatalogStockFactsInput {
   readonly variantId?: string | null;
 }
 
+/** The lock strengths of the stock facts read: none, or the product row `FOR SHARE`. */
+export type CatalogStockFactsLock = 'share';
+
+export interface CatalogStockFactsOptions {
+  /**
+   * `'share'` takes `FOR SHARE` on the product row (and on the variant row when one is
+   * named) in the statement that reads it, so the facts are the ones committed when the
+   * lock was granted (S23). The lock belongs to the caller's transaction, which is how a
+   * stock movement keeps an edit of the frozen fields away until it commits.
+   */
+  readonly lock?: CatalogStockFactsLock;
+}
+
 /**
  * The stock facts of one product of the business (S18), or `undefined` when the
  * business has no such product — the `404` the inventory endpoints answer.
@@ -58,10 +77,12 @@ export interface CatalogStockFactsInput {
 export async function findCatalogStockFacts(
   unitOfWork: PostgresUnitOfWork,
   input: CatalogStockFactsInput,
+  options: CatalogStockFactsOptions = {},
 ): Promise<CatalogStockFacts | undefined> {
   const transaction = unitOfWork.currentTransaction();
+  const share = options.lock === 'share';
 
-  const products = await transaction
+  const productQuery = transaction
     .select({
       id: catalogProduct.id,
       type: catalogProduct.type,
@@ -74,12 +95,13 @@ export async function findCatalogStockFacts(
       and(eq(catalogProduct.id, input.productId), eq(catalogProduct.businessId, input.businessId)),
     )
     .limit(1);
+  const products = share ? await productQuery.for('share') : await productQuery;
   const product = products[0];
   if (product === undefined) {
     return undefined;
   }
 
-  const variants = await transaction
+  const variantsQuery = transaction
     .select({
       id: catalogVariant.id,
       productId: catalogVariant.productId,
@@ -93,6 +115,7 @@ export async function findCatalogStockFacts(
       ),
     )
     .orderBy(asc(catalogVariant.id));
+  const variants = share ? await variantsQuery.for('share') : await variantsQuery;
 
   let variant: CatalogVariantFacts | null = null;
   if (input.variantId !== undefined && input.variantId !== null) {
@@ -100,7 +123,7 @@ export async function findCatalogStockFacts(
     if (variant === null) {
       // A variant of another product is not listed here; it still exists in the
       // business and the line naming it is a refusal of the contract, not a 404.
-      const others = await transaction
+      const othersQuery = transaction
         .select({
           id: catalogVariant.id,
           productId: catalogVariant.productId,
@@ -114,6 +137,7 @@ export async function findCatalogStockFacts(
           ),
         )
         .limit(1);
+      const others = share ? await othersQuery.for('share') : await othersQuery;
       variant = others[0] ?? null;
     }
   }

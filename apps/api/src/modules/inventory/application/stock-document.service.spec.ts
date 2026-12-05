@@ -201,6 +201,37 @@ describe('posting a receipt (S21, S19, S18, S22)', () => {
     expect(store.audit).toEqual([]);
   });
 
+  it('locks the product rows share, in id order, before the counter and the balances (S23)', async () => {
+    const fixtureOf = fixture();
+    const { store, service, session } = fixtureOf;
+    const warehouseId = await seedWarehouse(fixtureOf);
+    stockable(store, 'p2');
+    stockable(store, 'p9');
+    store.calls.length = 0;
+
+    // The body names the products in the opposite order on purpose: the posting takes
+    // the locks of the catalog in `id` order, so an edit of the product and a movement
+    // of another post cannot wait for each other in a cycle (S23, S20).
+    await service.post(
+      session,
+      body(warehouseId, {
+        lines: [
+          { productId: 'p9', variantId: null, quantity: '1', unitCost: '10', currency: 'CUP' },
+          { productId: 'p2', variantId: null, quantity: '1', unitCost: '10', currency: 'CUP' },
+        ],
+      }),
+    );
+
+    expect(store.calls).toEqual([
+      'warehouse',
+      'facts:share:p2',
+      'facts:share:p9',
+      'counter',
+      `balance:p2`,
+      `balance:p9`,
+    ]);
+  });
+
   it('numbers the documents per business and type, and adds the quantities', async () => {
     const fixtureOf = fixture();
     const { store, service, session } = fixtureOf;

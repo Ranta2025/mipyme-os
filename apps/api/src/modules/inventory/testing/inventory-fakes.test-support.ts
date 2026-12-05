@@ -109,6 +109,14 @@ function matchesKey(layer: StockLayerRow, key: StockKey): boolean {
 }
 
 export class FakeInventoryStore {
+  /**
+   * The locks and reads the posting takes, in the order it takes them.
+   *
+   * It lives outside `snapshot()` on purpose: a rolled-back posting still took its
+   * locks in that order, and the tests that check the fixed order of S20 and S23 read
+   * the log of the attempt, not of the commit.
+   */
+  readonly calls: string[] = [];
   actors: InventoryActor[] = [];
   branches: BranchReference[] = [];
   warehouses: Mutable<Warehouse>[] = [];
@@ -298,6 +306,7 @@ export class FakeWarehouseRepository implements WarehouseRepository {
   }
 
   lockInBusiness(id: string, businessId: string): Promise<Warehouse | undefined> {
+    this.store.calls.push('warehouse');
     const row = this.store.warehouses.find(
       (warehouse) => warehouse.id === id && warehouse.businessId === businessId,
     );
@@ -395,6 +404,7 @@ export class FakeStockBalanceRepository implements StockBalanceRepository {
 
   lockOrCreate(key: StockKey): Promise<StockBalance> {
     this.locked.push(`${key.warehouseId}|${key.productId}|${key.variantId ?? ''}`);
+    this.store.calls.push(`balance:${key.productId}`);
     const existing = this.store.balanceOf(key);
     if (existing !== undefined) {
       return Promise.resolve({ ...existing });
@@ -627,6 +637,7 @@ export class FakeInventoryDocumentRepository implements InventoryDocumentReposit
   constructor(private readonly store: FakeInventoryStore) {}
 
   lockCounter(businessId: string, type: InventoryDocumentType): Promise<number> {
+    this.store.calls.push('counter');
     const counter = this.store.counters.find(
       (candidate) => candidate.businessId === businessId && candidate.type === type,
     );
@@ -812,6 +823,7 @@ export class FakeStockFactsReader implements StockFactsReader {
   constructor(private readonly store: FakeInventoryStore) {}
 
   find(input: StockFactsInput): Promise<StockFacts | undefined> {
+    this.store.calls.push(`facts:${input.lock ?? 'none'}:${input.productId}`);
     const facts = this.store.facts.find((candidate) => candidate.productId === input.productId);
     if (facts === undefined) {
       return Promise.resolve(undefined);

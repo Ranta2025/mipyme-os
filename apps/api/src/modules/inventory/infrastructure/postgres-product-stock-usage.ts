@@ -18,7 +18,10 @@ import type { PostgresUnitOfWork } from '../../../platform/database/postgres-uni
  * exactly what S23 freezes — its base unit and its weight rule.
  *
  * The read happens inside the caller's transaction, so the product edit and the answer
- * are decided on the same state of the inventory.
+ * are decided on the same state of the inventory. It takes **no lock of the inventory
+ * tables** on purpose: what serialises the answer with a movement is the product row, held
+ * `update` by the edit and `share` by the posting (S23), and a lock here would be a cycle
+ * between the two blocks instead.
  */
 export class PostgresProductStockUsage implements ProductStockUsage {
   constructor(private readonly unitOfWork: PostgresUnitOfWork) {}

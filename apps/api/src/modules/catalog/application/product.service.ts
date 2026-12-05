@@ -61,6 +61,13 @@ import type { Clock } from '../domain/ports/clock.port';
  * `ProductStockUsage` port, which this module declares and never imports from. When
  * both changes arrive together, the base unit is the one the refusal names.
  *
+ * The guard is only as good as the row it runs under, so the edit takes its writes in
+ * one fixed order: the actor row, the **product row `update`** (and only then the
+ * question of S23), the units and the combo components it may need. A stock movement
+ * takes the product row `share` before it validates its own lines and holds it until it
+ * commits (see `stock-document.service.ts`), so a first movement and this edit serialise
+ * on the product: whichever comes second sees what the first committed.
+ *
  * The kind of product is checked again here even though the interface validates
  * it, and it is the kind stored at creation, never a later edit: S14 chooses it
  * once, so `assertProductTypeUnchanged` turns an edit that names another one into
@@ -214,7 +221,10 @@ export class ProductService {
       }
       // S23: stock freezes the base unit and the weight rule of the product. The
       // inventory module answers inside this unit of work, so the movements it sees are
-      // the ones this transaction commits with.
+      // the ones this transaction commits with; the product row is already held `update`
+      // (a stock movement takes it `share` and holds it until it commits), so a first
+      // receipt and this edit cannot both pass: one of them waits and then sees the
+      // other's rows.
       const changesBaseUnit = current.product.baseUnitId !== baseUnitId;
       const stopsSellingByWeight = current.product.soldByWeight && !input.soldByWeight;
       if (changesBaseUnit || stopsSellingByWeight) {

@@ -12,7 +12,14 @@ import type { CatalogProductType } from '@mipyme-os/contracts';
  * `assertDocumentLines`.
  *
  * The read happens **inside the caller's transaction**, so the product cannot turn
- * into a service or gain a variant between the check and the movement.
+ * into a service or gain a variant between the check and the movement. With
+ * `lock: 'share'` the read takes the product row `FOR SHARE` in the statement that
+ * returns the fields, so the movement holds the row until it commits (S23).
+ *
+ * Lock order of a posting: actor, warehouse, the product rows `share` in `id` ascending
+ * order, the document counter, the balances and then the layers of each key. The catalog
+ * takes the actor and the product row `update`, in that order, so the two blocks never
+ * wait for each other in a cycle.
  */
 export const STOCK_FACTS_READER = Symbol('StockFactsReader');
 
@@ -40,7 +47,18 @@ export interface StockFactsInput {
   readonly businessId: string;
   readonly productId: string;
   readonly variantId: string | null;
+  /**
+   * The row lock the catalog takes before it answers (S23). `'share'` reads the
+   * product row (and the variant row, when one is named) with `FOR SHARE` in the
+   * statement that returns the facts, so the posting holds the product until it
+   * commits and an edit of the frozen fields waits for it. A plain read without the
+   * lock is the answer a caller that only validates a body uses.
+   */
+  readonly lock?: StockFactsLock;
 }
+
+/** The lock strengths of the stock facts read: none, or the product row `FOR SHARE`. */
+export type StockFactsLock = 'share';
 
 export interface StockFactsReader {
   /** `undefined` when the business has no such product: the `404` of the contract. */

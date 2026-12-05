@@ -16,12 +16,22 @@ import type {
  *
  * The catalog answers inside the caller's transaction, so the facts the posting
  * validates are the ones the transaction commits with.
+ *
+ * `lock: 'share'` is the product row lock of S23: the catalog reads the product (and the
+ * variant the line names) `FOR SHARE` in the statement that returns the fields, so a
+ * movement of the first stock of a product serialises against an edit of its base unit
+ * or its weight rule instead of validating fields that a concurrent edit is about to
+ * change. See `stock-document.service.ts` for the place it takes in the lock order.
  */
 export class CatalogStockFactsReader implements StockFactsReader {
   constructor(private readonly unitOfWork: PostgresUnitOfWork) {}
 
   async find(input: StockFactsInput): Promise<StockFacts | undefined> {
-    const facts = await findCatalogStockFacts(this.unitOfWork, input);
+    const facts = await findCatalogStockFacts(
+      this.unitOfWork,
+      input,
+      input.lock === undefined ? {} : { lock: input.lock },
+    );
     return facts === undefined ? undefined : toStockFacts(facts);
   }
 }

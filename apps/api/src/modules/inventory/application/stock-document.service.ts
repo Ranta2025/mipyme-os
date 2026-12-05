@@ -19,7 +19,7 @@ import type { InventorySettingsRepository } from './ports/inventory-settings.rep
 import type { KardexRepository } from './ports/kardex.repository';
 import type { OutboxRepository } from './ports/outbox.repository';
 import type { StockBalance, StockBalanceRepository } from './ports/stock-balance.repository';
-import type { StockFactsReader } from './ports/stock-facts.reader';
+import type { StockFacts, StockFactsReader } from './ports/stock-facts.reader';
 import type { StockLayerRepository, StockLayerRow } from './ports/stock-layer.repository';
 import type { WarehouseRepository } from './ports/warehouse.repository';
 import type { InventorySession } from './inventory-actor';
@@ -63,11 +63,13 @@ import {
  *
  * 1. the actor row is locked and its permission read from the database (S24);
  * 2. the warehouse is locked and must be active: a movement needs a usable warehouse;
- * 3. every line resolves the catalog facts of its product through the catalog's public
- *    port, inside this transaction, so the product cannot change under the check;
- *    `assertDocumentLines` then applies the rules of S18, S19 and S21 (stockable only,
- *    the variant rule, the weight rule, the cost pair — an entry carries it and an exit
- *    never does — and no duplicate key);
+ * 3. the catalog facts of every product of the document are read **under `FOR SHARE` on
+ *    the product row**, product ids ascending, inside this transaction, so the product
+ *    cannot change under the check: an edit of the frozen fields of S23 waits for this
+ *    posting to commit, and a posting that starts after such an edit reads the committed
+ *    fields and refuses what they no longer allow. `assertDocumentLines` then applies the
+ *    rules of S18, S19 and S21 (stockable only, the variant rule, the weight rule, the
+ *    cost pair — an entry carries it and an exit never does — and no duplicate key);
  * 4. the counter of `(business, type)` is locked and the number is the next one, so two
  *    concurrent receipts get 1 and 2 (S21);
  * 5. the balance rows are locked in the fixed order of `lock-order.ts` — warehouse,
@@ -85,8 +87,11 @@ import {
  * 8. one `outbox_event` announces the posting in the same transaction (S22), and the
  *    answer is the document with its lines and what it cost per currency (S19).
  *
- * Lock order: actor, warehouse, counter, balances, then the layers of each key. Every
- * write of this block takes the same classes in the same order.
+ * Lock order: actor, warehouse, the product rows of the catalog `share` in `id`
+ * ascending order, counter, balances, then the layers of each key. Every write of this
+ * block takes the same classes in the same order, and the catalog takes the actor, then
+ * the product row `update`, so the two blocks never wait in a cycle: the guard of S23 is
+ * a plain read of the inventory tables and holds no row of them.
  */
 export const STOCK_DOCUMENT_SERVICE = Symbol('StockDocumentService');
 
@@ -193,7 +198,38 @@ export class StockDocumentService {
         throw new InventoryValidationError(INVENTORY_ERROR_MESSAGES.validation, 'warehouseId');
       }
 
-      // The facts of every product, resolved inside this transaction (S18). The
+      // S23: the product rows of the whole document are read **and locked `share`** before
+      // anything else that a concurrent request could wait for, in `id` ascending order,
+      // so the facts this posting validates are the ones committed at lock time and an
+      // edit of the product (which takes its row `update`) either waits for this posting
+      // or is what this posting reads. Two postings never wait for each other on these
+      // rows, so the order is only there to keep a cycle out against the catalog.
+      const productIds = [
+        ...new Set(
+          input.lines.map((line) =>
+            assertRequiredId(
+              line.productId,
+              INVENTORY_VALIDATION_MESSAGES.documentLineProductRequired,
+              'productId',
+            ),
+          ),
+        ),
+      ].sort();
+      const factsOfProduct = new Map<string, StockFacts>();
+      for (const productId of productIds) {
+        const facts = await this.deps.stockFacts.find({
+          businessId: actor.businessId,
+          productId,
+          variantId: null,
+          lock: 'share',
+        });
+        if (facts === undefined) {
+          throw new UnknownProductError();
+        }
+        factsOfProduct.set(productId, facts);
+      }
+
+      // The facts of the product of every line, as the domain takes them (S18). The
       // domain receives plain data and never imports the catalog module.
       const resolved: ResolvedDocumentLine[] = [];
       for (const line of input.lines) {
@@ -203,18 +239,23 @@ export class StockDocumentService {
           'productId',
         );
         const variantId = line.variantId ?? null;
-        const facts = await this.deps.stockFacts.find({
-          businessId: actor.businessId,
-          productId,
-          variantId,
-        });
+        const facts = factsOfProduct.get(productId);
         if (facts === undefined) {
-          throw new UnknownProductError();
+          throw new Error(`Las existencias del producto ${productId} no se leyeron bajo bloqueo.`);
         }
         // A variant id that is no row of the business is a 404; one that belongs to
-        // another product is the 400 the domain refuses.
-        if (variantId !== null && facts.variant === null) {
-          throw new UnknownVariantError();
+        // another product is the 400 the domain refuses. Only a refusal needs the
+        // second read, and it takes the same share lock.
+        if (variantId !== null && !facts.variantIds.includes(variantId)) {
+          const named = await this.deps.stockFacts.find({
+            businessId: actor.businessId,
+            productId,
+            variantId,
+            lock: 'share',
+          });
+          if (named === undefined || named.variant === null) {
+            throw new UnknownVariantError();
+          }
         }
         resolved.push({
           line: {
