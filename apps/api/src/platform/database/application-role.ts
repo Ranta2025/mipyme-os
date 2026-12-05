@@ -130,6 +130,19 @@ export const APPLICATION_ROLE_PRIVILEGES: ApplicationPrivilegeMap = {
    * map has no `TRUNCATE` and `REVOKE ALL` runs before every grant.
    */
   catalog_combo_component: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
+  /**
+   * Block C3 (S15, S16, S35-S40): a list is created, listed, renamed, moved to
+   * default and deactivated/reactivated, so `SELECT`, `INSERT` and `UPDATE` — the
+   * last one is also the grant `SELECT ... FOR UPDATE` needs, and that is the lock
+   * of "make default" and of the first list of a business.
+   */
+  catalog_price_list: ['SELECT', 'INSERT', 'UPDATE'],
+  /**
+   * A price is inserted and read; `UPDATE` exists for one statement only: ending
+   * a price writes its `valid_to` (S37). The amount is never updated in place —
+   * a new price is a new row — and nothing is ever deleted.
+   */
+  catalog_price: ['SELECT', 'INSERT', 'UPDATE'],
   catalog_audit_log: ['SELECT', 'INSERT'],
 };
 

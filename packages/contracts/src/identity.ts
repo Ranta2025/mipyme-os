@@ -131,6 +131,15 @@ export interface RolePermissions {
    */
   readonly viewCatalog: boolean;
   readonly manageCatalog: boolean;
+  /**
+   * The price lists of block C3 (S16, S39): the only capability that creates,
+   * renames, deactivates and reactivates a list and sets or ends a price. It is
+   * **owner only**: S16 says only an authorized role edits prices and S39 takes
+   * that as the owner alone, so an `admin` may create a product but not price it.
+   * Reading prices needs `viewCatalog`, which every role already carries, because
+   * a cashier resolves the price of a sale.
+   */
+  readonly managePrices: boolean;
 }
 
 /**
@@ -152,6 +161,7 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     viewBackups: true,
     viewCatalog: true,
     manageCatalog: true,
+    managePrices: true,
   },
   admin: {
     viewUserList: true,
@@ -165,6 +175,7 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     viewBackups: true,
     viewCatalog: true,
     manageCatalog: true,
+    managePrices: false,
   },
   cashier: {
     viewUserList: false,
@@ -178,6 +189,7 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     viewBackups: false,
     viewCatalog: true,
     manageCatalog: false,
+    managePrices: false,
   },
   warehouse: {
     viewUserList: false,
@@ -191,6 +203,7 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     viewBackups: false,
     viewCatalog: true,
     manageCatalog: false,
+    managePrices: false,
   },
 };
 

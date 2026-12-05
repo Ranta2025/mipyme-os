@@ -60,6 +60,12 @@ const FIELD_LABELS: Readonly<Record<CatalogField, string>> = {
   variantId: 'variante',
   components: 'componentes',
   trackingMode: 'modo de rastreo',
+  amount: 'importe',
+  currency: 'moneda',
+  validFrom: 'fecha de inicio',
+  validTo: 'fecha de fin',
+  priceListId: 'lista de precios',
+  priceId: 'precio',
 };
 
 /** A decimal the caller tried to pass as a `number` or as a non-decimal text. */

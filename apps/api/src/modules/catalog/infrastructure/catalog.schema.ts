@@ -19,6 +19,7 @@ import {
   CATALOG_PRODUCT_TYPES,
   CATALOG_TRACKING_MODES,
 } from '@mipyme-os/contracts';
+import { SUPPORTED_CURRENCIES } from '../../../kernel/money';
 import type {
   CatalogAuditEvent,
   CatalogProductType,
@@ -26,7 +27,7 @@ import type {
 } from '@mipyme-os/contracts';
 
 /**
- * Schema of the catalog block (S8-S12, S14, S29-S34).
+ * Schema of the catalog block (S8-S12, S14, S29-S34 and S15, S16, S35-S40).
  *
  * `drizzle-kit generate` turns this file into versioned SQL under
  * `apps/api/drizzle`; the SQL is what runs and it is reviewed like code. What a
@@ -81,6 +82,16 @@ import type {
  *   `(business_id, lower(sku))` and refuses a collision with the other table with
  *   the same `23505` two concurrent creations produce. See the comment there for
  *   why that shape is race-safe.
+ * - **Block C3 adds `catalog_price_list` and `catalog_price`** (S15, S16, S35-S40,
+ *   migration 0008). A list is never deleted, exactly one is the default (partial
+ *   unique index) and the default must be active. A price is the amount of one
+ *   (list, product, variant, unit, currency) key for a half-open validity range:
+ *   it is never updated in place nor deleted, the database refuses an overlap of
+ *   two ranges of the same key (an `EXCLUDE USING gist` constraint that needs
+ *   `btree_gist`, hand-written in the migration because `drizzle-kit` has no
+ *   `EXCLUDE`), and the variant is tied to the product with a three-column key,
+ *   which is why `catalog_variant` carries the unique index
+ *   `(business_id, product_id, id)`.
  */
 
 const createdAt = timestamp('created_at', { withTimezone: true, mode: 'date' })
@@ -332,6 +343,16 @@ export const catalogVariant = pgTable(
   (table) => [
     /** Target of the composite keys of a component and of a barcode (S6). */
     uniqueIndex('catalog_variant_business_id_id_unique').on(table.businessId, table.id),
+    /**
+     * Target of the price key that names the product and the variant together
+     * (S40): migration 0008 references `(business_id, product_id, id)` so the
+     * database, not only the use case, refuses a variant of another product.
+     */
+    uniqueIndex('catalog_variant_business_product_id_id_unique').on(
+      table.businessId,
+      table.productId,
+      table.id,
+    ),
     /** S30: one variant SKU per business, ignoring case, also after deactivation. */
     uniqueIndex('catalog_variant_business_sku_lower_unique').on(
       table.businessId,
@@ -500,6 +521,158 @@ export const catalogComboComponent = pgTable(
     check('catalog_combo_component_position_check', sql`${table.position} >= 0`),
     index('catalog_combo_component_combo_idx').on(table.businessId, table.comboProductId),
     index('catalog_combo_component_product_idx').on(table.businessId, table.componentProductId),
+  ],
+);
+
+/**
+ * Price lists of the business (S15, S35).
+ *
+ * A list is a name, a default flag and an active state; it is never deleted, it is
+ * deactivated and reactivated. The name is unique per business **ignoring case**,
+ * so two concurrent creations leave one winner and the loser gets `23505`, which
+ * the adapter turns into the 409 of the contract.
+ *
+ * **Exactly one default** once any list exists (S35): a partial unique index on
+ * `(business_id) where is_default` is what a check constraint cannot express, and
+ * the check `default implies active` keeps the flag on a list that can be used.
+ * The first list a business creates becomes the default in the same transaction
+ * that inserts it; moving the flag is one transaction that clears the old one and
+ * sets the new one, so the index never sees two.
+ */
+export const catalogPriceList = pgTable(
+  'catalog_price_list',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    businessId: uuid('business_id').notNull(),
+    /** Trimmed; compared through `lower(name)` (S35). */
+    name: text('name').notNull(),
+    /** The list the API uses when a request names none (S35). */
+    isDefault: boolean('is_default').notNull().default(false),
+    /** A list is deactivated, never deleted, and the default cannot be (S35). */
+    isActive: boolean('is_active').notNull().default(true),
+    createdAt,
+  },
+  (table) => [
+    /** Target of the composite keys of the prices of the list (S6). */
+    uniqueIndex('catalog_price_list_business_id_id_unique').on(table.businessId, table.id),
+    /** S35: one name per business, ignoring case, also after deactivation. */
+    uniqueIndex('catalog_price_list_business_name_lower_unique').on(
+      table.businessId,
+      sql`lower(${table.name})`,
+    ),
+    /**
+     * S35: one default per business. Partial, because a check constraint cannot
+     * count rows and a plain unique index would allow only one row at all.
+     */
+    uniqueIndex('catalog_price_list_single_default_unique')
+      .on(table.businessId)
+      .where(sql`${table.isDefault}`),
+    check('catalog_price_list_name_length_check', sql`char_length(${table.name}) between 1 and 80`),
+    /** S35: the default is a list that can be used. */
+    check(
+      'catalog_price_list_default_active_check',
+      sql`not ${table.isDefault} or ${table.isActive}`,
+    ),
+    index('catalog_price_list_business_idx').on(table.businessId),
+  ],
+);
+
+/**
+ * The history of prices (S15, S36, S37).
+ *
+ * One row is the amount of one (list, product, variant, unit, currency) key for
+ * the half-open range [`valid_from`, `valid_to`); `valid_to` `null` means the
+ * price is still open. A price is **never updated in place and never deleted**:
+ * setting a new one closes the open price of the key at the new start and inserts
+ * the new row in one transaction, and ending a price only writes `valid_to`.
+ *
+ * The keys that keep the history honest:
+ *
+ * - **no overlap in time** for the same key, enforced by an exclusion constraint
+ *   hand-written in migration 0008, so two concurrent writes leave one winner
+ *   (the loser gets `23P01`, the 409 of `overlappingPrice`). The key folds a
+ *   missing variant into a fixed uuid, because `null` never equals `null` in an
+ *   index: two product-level prices of a key cannot overlap either, and a
+ *   variant price does not collide with the product-level one (S36).
+ * - **the variant belongs to the product**: the composite foreign key names
+ *   `(business_id, product_id, variant_id)` against
+ *   `catalog_variant (business_id, product_id, id)` — the reason migration 0008
+ *   adds that unique index — so a variant of another product is impossible, not
+ *   only refused by the use case (S40).
+ * - **the amount is exact**: `numeric(24,8)` greater than or equal to zero, never
+ *   a `float` (S6, S36), and the currency is one of the kernel set.
+ * - **the range is ordered**: `valid_to` is `null` or later than `valid_from`.
+ *
+ * `actor_user_id` records who set the price (S16); the audit trail records the
+ * old and new amount and currency as well.
+ */
+export const catalogPrice = pgTable(
+  'catalog_price',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    businessId: uuid('business_id').notNull(),
+    priceListId: uuid('price_list_id').notNull(),
+    productId: uuid('product_id').notNull(),
+    /** `null` is a product-level price: it applies to every variant (S36). */
+    variantId: uuid('variant_id'),
+    /** The base unit of the product or a unit with a conversion to it (S36). */
+    unitId: uuid('unit_id').notNull(),
+    /** One of the kernel currencies (S4, S36); nothing is converted. */
+    currency: text('currency').notNull(),
+    /** Exact decimal >= 0, `numeric(24,8)`, never a `number` (S6, S36). */
+    amount: numeric('amount', { precision: 24, scale: 8 }).notNull(),
+    /** Start of the range, inclusive (S36). */
+    validFrom: timestamp('valid_from', { withTimezone: true, mode: 'date' }).notNull(),
+    /** End of the range, exclusive; `null` while the price is open (S36). */
+    validTo: timestamp('valid_to', { withTimezone: true, mode: 'date' }),
+    createdAt,
+    /** The user that set the price (S16); the FK is in the migration. */
+    actorUserId: uuid('actor_user_id').notNull(),
+  },
+  (table) => [
+    uniqueIndex('catalog_price_business_id_id_unique').on(table.businessId, table.id),
+    /** S6: the list belongs to the same business (S35). */
+    foreignKey({
+      name: 'catalog_price_price_list_fk',
+      columns: [table.businessId, table.priceListId],
+      foreignColumns: [catalogPriceList.businessId, catalogPriceList.id],
+    }).onDelete('restrict'),
+    /** S6: so does the product. */
+    foreignKey({
+      name: 'catalog_price_product_fk',
+      columns: [table.businessId, table.productId],
+      foreignColumns: [catalogProduct.businessId, catalogProduct.id],
+    }).onDelete('restrict'),
+    /**
+     * S36, S40: the variant belongs to the product of the price. `null` skips the
+     * check, which is what a product-level price needs.
+     */
+    foreignKey({
+      name: 'catalog_price_variant_fk',
+      columns: [table.businessId, table.productId, table.variantId],
+      foreignColumns: [catalogVariant.businessId, catalogVariant.productId, catalogVariant.id],
+    }).onDelete('restrict'),
+    /** S6: so does the unit. */
+    foreignKey({
+      name: 'catalog_price_unit_fk',
+      columns: [table.businessId, table.unitId],
+      foreignColumns: [catalogUnit.businessId, catalogUnit.id],
+    }).onDelete('restrict'),
+    /** S36: only a currency of the kernel set is a price. */
+    check(
+      'catalog_price_currency_check',
+      sql`${table.currency} in (${sql.raw(sqlLiteralList(SUPPORTED_CURRENCIES))})`,
+    ),
+    /** S36: a price is never negative. */
+    check('catalog_price_amount_check', sql`${table.amount} >= 0`),
+    /** S36: the range is ordered; an open price has no end. */
+    check(
+      'catalog_price_validity_check',
+      sql`${table.validTo} is null or ${table.validTo} > ${table.validFrom}`,
+    ),
+    /** The prices of one list and the resolution of a product read these. */
+    index('catalog_price_business_list_idx').on(table.businessId, table.priceListId),
+    index('catalog_price_product_idx').on(table.businessId, table.productId),
   ],
 );
 

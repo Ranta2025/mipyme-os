@@ -46,6 +46,8 @@ const EXPECTED_PRIVILEGES: Readonly<Record<string, readonly string[]>> = {
   catalog_barcode: ['SELECT', 'INSERT', 'UPDATE'],
   catalog_variant: ['SELECT', 'INSERT', 'UPDATE'],
   catalog_combo_component: ['SELECT', 'INSERT', 'UPDATE', 'DELETE'],
+  catalog_price_list: ['SELECT', 'INSERT', 'UPDATE'],
+  catalog_price: ['SELECT', 'INSERT', 'UPDATE'],
   catalog_audit_log: ['SELECT', 'INSERT'],
 };
 

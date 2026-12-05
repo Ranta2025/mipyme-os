@@ -43,6 +43,7 @@ describe('permission matrix (S11)', () => {
         viewBackups: true,
         viewCatalog: true,
         manageCatalog: true,
+        managePrices: true,
       },
       admin: {
         viewUserList: true,
@@ -56,6 +57,7 @@ describe('permission matrix (S11)', () => {
         viewBackups: true,
         viewCatalog: true,
         manageCatalog: true,
+        managePrices: false,
       },
       cashier: {
         viewUserList: false,
@@ -69,6 +71,7 @@ describe('permission matrix (S11)', () => {
         viewBackups: false,
         viewCatalog: true,
         manageCatalog: false,
+        managePrices: false,
       },
       warehouse: {
         viewUserList: false,
@@ -82,6 +85,7 @@ describe('permission matrix (S11)', () => {
         viewBackups: false,
         viewCatalog: true,
         manageCatalog: false,
+        managePrices: false,
       },
     });
   });
@@ -121,6 +125,20 @@ describe('permission matrix (S11)', () => {
     }
     expect(IDENTITY_ROLE_PERMISSIONS.cashier.manageCatalog).toBe(false);
     expect(IDENTITY_ROLE_PERMISSIONS.warehouse.manageCatalog).toBe(false);
+  });
+
+  it('keeps the price lists to the owner alone (S39 of the catalog)', () => {
+    // S16 and S39: only `managePrices` edits prices, and C3 takes the assumption
+    // of the specification literally: the owner, and nobody else — not even the
+    // administrator, who may create products.
+    expect(IDENTITY_ROLE_PERMISSIONS.owner.managePrices).toBe(true);
+    for (const role of ['admin', 'cashier', 'warehouse'] as const) {
+      expect(IDENTITY_ROLE_PERMISSIONS[role].managePrices, role).toBe(false);
+    }
+    // Reading prices stays behind the catalog read every role already carries.
+    for (const role of ROLES) {
+      expect(IDENTITY_ROLE_PERMISSIONS[role].viewCatalog, role).toBe(true);
+    }
   });
 
   it('never assigns the owner role (S11: it is created only by setup)', () => {

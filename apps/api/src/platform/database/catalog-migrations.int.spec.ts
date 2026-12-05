@@ -1,3 +1,4 @@
+import pg from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   type IntegrationDatabase,
@@ -139,6 +140,8 @@ describe('catalog migration 0007 (S34)', () => {
       'catalog_barcode',
       'catalog_category',
       'catalog_combo_component',
+      'catalog_price',
+      'catalog_price_list',
       'catalog_product',
       'catalog_unit',
       'catalog_unit_conversion',
@@ -428,5 +431,359 @@ describe('the variant of a barcode (S31)', () => {
         insert({ product: productId, code: '7590000000003', variant: foreignVariant }),
       ),
     ).toBe('23503');
+  });
+});
+
+/**
+ * Migration 0008 against a real PostgreSQL (S40).
+ *
+ * The rules a later use case must not be able to bypass are the ones the database
+ * can answer alone: the single default list, a default that is active, the
+ * non-overlap of two prices of the same key in time (an exclusion constraint over
+ * `btree_gist`), the composite keys that keep a list, a product, a variant and a
+ * unit inside one business, and the least-privilege grants of `mipyme_app`.
+ */
+
+interface PriceSeed {
+  readonly listId: string;
+  readonly productId: string;
+  readonly unitId: string;
+}
+
+async function allowPriceSeeds(seed: Seed): Promise<PriceSeed> {
+  const listId = await seedPriceList(seed);
+  const productId = await seedProduct(seed, 'REF-PRICE');
+
+  return { listId, productId, unitId: seed.unitId };
+}
+
+async function seedPriceList(
+  seed: Seed,
+  name = 'Minorista',
+  options: { readonly isDefault?: boolean; readonly isActive?: boolean } = {},
+): Promise<string> {
+  const list = await db().query<{ id: string }>(
+    `insert into catalog_price_list (business_id, name, is_default, is_active)
+     values ($1, $2, $3, $4) returning id`,
+    [seed.businessId, name, options.isDefault ?? false, options.isActive ?? true],
+  );
+
+  return list.rows[0]?.id as string;
+}
+
+/** One price row of the key; `from` and `to` are ISO instants. */
+async function seedPrice(options: {
+  readonly seed: Seed;
+  readonly key: PriceSeed;
+  readonly from: string;
+  readonly to?: string | null;
+  readonly currency?: string;
+  readonly amount?: string;
+  readonly variantId?: string | null;
+  readonly listId?: string;
+  readonly productId?: string;
+  readonly unitId?: string;
+}): Promise<string> {
+  const price = await db().query<{ id: string }>(
+    `insert into catalog_price
+       (business_id, price_list_id, product_id, variant_id, unit_id, currency, amount,
+        valid_from, valid_to, actor_user_id)
+     values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10) returning id`,
+    [
+      options.seed.businessId,
+      options.listId ?? options.key.listId,
+      options.productId ?? options.key.productId,
+      options.variantId ?? null,
+      options.unitId ?? options.key.unitId,
+      options.currency ?? 'CUP',
+      options.amount ?? '10',
+      options.from,
+      options.to ?? null,
+      await seedActor(options.seed),
+    ],
+  );
+
+  return price.rows[0]?.id as string;
+}
+
+/** The actor of a price: the identity user that sets it (S16). */
+async function seedActor(seed: Seed): Promise<string> {
+  const user = await db().query<{ id: string }>(
+    `insert into identity_user (business_id, full_name, username, password_hash, role)
+     values ($1, 'Ana', 'ana-' || gen_random_uuid(), 'hash', 'cashier') returning id`,
+    [seed.businessId],
+  );
+
+  return user.rows[0]?.id as string;
+}
+
+describe('catalog migration 0008 (S40)', () => {
+  it('adds the two tables of block C3 with their columns', async () => {
+    target = await migrated();
+
+    const columns = await db().query<{ table_name: string; column_name: string; data_type: string }>(
+      `select table_name, column_name, data_type from information_schema.columns
+        where table_schema = $1 and table_name in ('catalog_price', 'catalog_price_list')
+        order by table_name, ordinal_position`,
+      [db().schema],
+    );
+    const shape = columns.rows.map((row) => `${row.table_name}.${row.column_name}:${row.data_type}`);
+
+    expect(shape).toEqual([
+      'catalog_price.id:uuid',
+      'catalog_price.business_id:uuid',
+      'catalog_price.price_list_id:uuid',
+      'catalog_price.product_id:uuid',
+      'catalog_price.variant_id:uuid',
+      'catalog_price.unit_id:uuid',
+      'catalog_price.currency:text',
+      'catalog_price.amount:numeric',
+      'catalog_price.valid_from:timestamp with time zone',
+      'catalog_price.valid_to:timestamp with time zone',
+      'catalog_price.created_at:timestamp with time zone',
+      'catalog_price.actor_user_id:uuid',
+      'catalog_price_list.id:uuid',
+      'catalog_price_list.business_id:uuid',
+      'catalog_price_list.name:text',
+      'catalog_price_list.is_default:boolean',
+      'catalog_price_list.is_active:boolean',
+      'catalog_price_list.created_at:timestamp with time zone',
+    ]);
+  });
+
+  it('keeps exactly one default list per business', async () => {
+    target = await migrated();
+    const seed = await seedBusiness('A');
+    const first = await seedPriceList(seed, 'Minorista', { isDefault: true });
+    const second = await seedPriceList(seed, 'Mayorista');
+
+    // `23505`: the partial unique index, not the use case, is the last guard.
+    expect(
+      await failureCode(
+        db().query(`update catalog_price_list set is_default = true where id = $1`, [second]),
+      ),
+    ).toBe('23505');
+
+    // Moving the flag in one transaction clears the old one first, which is what
+    // S35 asks the use case to do: one connection, one transaction.
+    const client = new pg.Client({ connectionString: db().ownerDatabaseUrl });
+    await client.connect();
+    try {
+      await client.query('begin');
+      await client.query(`update catalog_price_list set is_default = false where id = $1`, [first]);
+      await client.query(`update catalog_price_list set is_default = true where id = $1`, [second]);
+      await client.query('commit');
+    } finally {
+      await client.end();
+    }
+
+    const defaults = await db().query<{ name: string }>(
+      `select name from catalog_price_list where business_id = $1 and is_default`,
+      [seed.businessId],
+    );
+    expect(defaults.rows.map((row) => row.name)).toEqual(['Mayorista']);
+  });
+
+  it('refuses a default list that is not active', async () => {
+    target = await migrated();
+    const seed = await seedBusiness('A');
+
+    // `23514`: the check of S35, so the default can always be used.
+    expect(
+      await failureCode(
+        db().query(
+          `insert into catalog_price_list (business_id, name, is_default, is_active)
+           values ($1, 'Minorista', true, false)`,
+          [seed.businessId],
+        ),
+      ),
+    ).toBe('23514');
+  });
+
+  it('refuses an overlapping range and accepts two ranges that touch (S36)', async () => {
+    target = await migrated();
+    const seed = await seedBusiness('A');
+    const key = await allowPriceSeeds(seed);
+
+    await expect(
+      seedPrice({ seed, key, from: '2026-01-01T00:00:00Z', to: '2026-02-01T00:00:00Z' }),
+    ).resolves.toEqual(expect.any(String));
+
+    // `23P01`: exclusion_violation, the 409 of `overlappingPrice`.
+    expect(
+      await failureCode(
+        seedPrice({ seed, key, from: '2026-01-15T00:00:00Z', to: '2026-03-01T00:00:00Z' }),
+      ),
+    ).toBe('23P01');
+    // The range is half-open: [a, b) then [b, c) touches and is accepted.
+    await expect(
+      seedPrice({ seed, key, from: '2026-02-01T00:00:00Z', to: '2026-03-01T00:00:00Z' }),
+    ).resolves.toEqual(expect.any(String));
+    // And an open price overlaps everything that starts after it.
+    await expect(
+      seedPrice({ seed, key, from: '2026-03-01T00:00:00Z' }),
+    ).resolves.toEqual(expect.any(String));
+    expect(
+      await failureCode(
+        seedPrice({ seed, key, from: '2027-01-01T00:00:00Z' }),
+      ),
+    ).toBe('23P01');
+  });
+
+  it('keeps the variant price and the product-level price apart (S36)', async () => {
+    target = await migrated();
+    const seed = await seedBusiness('A');
+    const key = await allowPriceSeeds(seed);
+    const variantId = await seedVariant({
+      seed,
+      productId: key.productId,
+      sku: 'VAR-PRICE',
+    });
+
+    // The same key differs in the variant and in the currency, so neither is a
+    // duplicate of the product-level price in another time range.
+    await expect(
+      seedPrice({ seed, key, from: '2026-01-01T00:00:00Z', to: '2026-02-01T00:00:00Z' }),
+    ).resolves.toEqual(expect.any(String));
+    await expect(
+      seedPrice({
+        seed,
+        key,
+        from: '2026-01-01T00:00:00Z',
+        to: '2026-02-01T00:00:00Z',
+        variantId,
+      }),
+    ).resolves.toEqual(expect.any(String));
+    await expect(
+      seedPrice({
+        seed,
+        key,
+        from: '2026-01-01T00:00:00Z',
+        to: '2026-02-01T00:00:00Z',
+        currency: 'USD',
+      }),
+    ).resolves.toEqual(expect.any(String));
+    expect(
+      await failureCode(
+        seedPrice({ seed, key, from: '2026-01-01T00:00:00Z', to: '2026-02-01T00:00:00Z' }),
+      ),
+    ).toBe('23P01');
+  });
+
+  it('refuses a price row whose amount is negative or whose currency is unknown', async () => {
+    target = await migrated();
+    const seed = await seedBusiness('A');
+    const key = await allowPriceSeeds(seed);
+
+    expect(
+      await failureCode(
+        seedPrice({ seed, key, from: '2026-01-01T00:00:00Z', amount: '-1' }),
+      ),
+    ).toBe('23514');
+    expect(
+      await failureCode(
+        seedPrice({ seed, key, from: '2026-01-01T00:00:00Z', currency: 'XXX' }),
+      ),
+    ).toBe('23514');
+    expect(
+      await failureCode(
+        seedPrice({
+          seed,
+          key,
+          from: '2026-02-01T00:00:00Z',
+          to: '2026-01-01T00:00:00Z',
+        }),
+      ),
+    ).toBe('23514');
+  });
+
+  it('keeps the list, the product, the variant and the unit inside the business (S6, S40)', async () => {
+    target = await migrated();
+    await allowSecondBusiness();
+    const first = await seedBusiness('A');
+    const second = await seedBusiness('B');
+    const key = await allowPriceSeeds(first);
+    const foreign = await allowPriceSeeds(second);
+    const foreignVariant = await seedVariant({
+      seed: second,
+      productId: foreign.productId,
+      sku: 'VAR-FOREIGN',
+    });
+
+    // `23503`: the composite keys, not the use case, keep the business.
+    for (const options of [
+      { listId: foreign.listId },
+      { productId: foreign.productId },
+      { unitId: foreign.unitId },
+    ]) {
+      expect(
+        await failureCode(seedPrice({ seed: first, key, from: '2026-01-01T00:00:00Z', ...options })),
+        JSON.stringify(options),
+      ).toBe('23503');
+    }
+    // A variant of another business is refused as well.
+    expect(
+      await failureCode(
+        seedPrice({ seed: first, key, from: '2026-01-01T00:00:00Z', variantId: foreignVariant }),
+      ),
+    ).toBe('23503');
+  });
+
+  it('refuses a variant of another product of the same business (S36)', async () => {
+    target = await migrated();
+    const seed = await seedBusiness('A');
+    const key = await allowPriceSeeds(seed);
+    const otherProduct = await seedProduct(seed, 'REF-OTHER');
+    const foreignVariant = await seedVariant({
+      seed,
+      productId: otherProduct,
+      sku: 'VAR-OTHER',
+    });
+
+    // The three-column key names the product and the variant together, so the
+    // use case cannot store a variant price under another product by mistake.
+    expect(
+      await failureCode(
+        seedPrice({ seed, key, from: '2026-01-01T00:00:00Z', variantId: foreignVariant }),
+      ),
+    ).toBe('23503');
+  });
+
+  it('lets mipyme_app read, insert and update both tables, and never delete', async () => {
+    target = await migrated();
+    const seed = await seedBusiness('A');
+    const key = await allowPriceSeeds(seed);
+    const actorUserId = await seedActor(seed);
+
+    const client = new pg.Client({
+      connectionString: db().databaseUrl,
+      connectionTimeoutMillis: 5_000,
+    });
+    await client.connect();
+    try {
+      // The insert proves the grants *and* that the extension-backed exclusion
+      // constraint works for the limited role without an extra grant.
+      await client.query(
+        `insert into catalog_price
+           (business_id, price_list_id, product_id, unit_id, currency, amount,
+            valid_from, actor_user_id)
+         values ($1, $2, $3, $4, 'CUP', '10', '2026-01-01T00:00:00Z', $5)`,
+        [seed.businessId, key.listId, key.productId, key.unitId, actorUserId],
+      );
+      await client.query(`update catalog_price_list set name = name where id = $1`, [key.listId]);
+      await expect(
+        client.query(`delete from catalog_price where price_list_id = $1`, [key.listId]),
+      ).rejects.toThrow();
+      await expect(
+        client.query(`delete from catalog_price_list where id = $1`, [key.listId]),
+      ).rejects.toThrow();
+      const selected = await client.query<{ amount: string }>(
+        `select amount from catalog_price where price_list_id = $1`,
+        [key.listId],
+      );
+      expect(selected.rows).toEqual([{ amount: '10.00000000' }]);
+    } finally {
+      await client.end();
+    }
   });
 });

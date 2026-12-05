@@ -182,12 +182,21 @@ describe('catalog audit events (S12)', () => {
       'variant_deactivated',
       'variant_reactivated',
       'combo_components_replaced',
+      // S16, S39: block C3 records every change of a list and of a price.
+      'price_list_created',
+      'price_list_renamed',
+      'price_list_default_changed',
+      'price_list_deactivated',
+      'price_list_reactivated',
+      'price_set',
+      'price_ended',
     ]);
   });
 
-  it('names the seven target kinds of the catalog (S12, S33)', () => {
+  it('names the nine target kinds of the catalog (S12, S33, S39)', () => {
     // S33 adds the variant and the combo as audit targets: the components of a
-    // combo are recorded against the combo product itself.
+    // combo are recorded against the combo product itself. S39 adds the price
+    // list and the price of block C3.
     expect([...CATALOG_AUDIT_TARGET_KINDS]).toEqual([
       'category',
       'unit',
@@ -196,6 +205,8 @@ describe('catalog audit events (S12)', () => {
       'barcode',
       'variant',
       'combo',
+      'price_list',
+      'price',
     ]);
   });
 });

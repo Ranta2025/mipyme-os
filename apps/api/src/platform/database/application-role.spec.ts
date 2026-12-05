@@ -121,6 +121,19 @@ describe('application role privileges (S24)', () => {
     // `UPDATE`, and the domain refuses it once inventory arrives.
   });
 
+  it('gives the price lists of C3 select, insert and update, and still no DELETE (S16, S40)', () => {
+    // S35: a list is created, renamed, moved to default, deactivated and
+    // reactivated. S37: a price is inserted, read and closed by writing its
+    // `valid_to`; the amount of a stored price never changes. Nothing is deleted.
+    for (const table of ['catalog_price_list', 'catalog_price']) {
+      expect([...(APPLICATION_ROLE_PRIVILEGES[table] ?? [])].sort(), table).toEqual([
+        'INSERT',
+        'SELECT',
+        'UPDATE',
+      ]);
+    }
+  });
+
   it('keeps the catalog trail append-only for the application (S12)', () => {
     expect([...(APPLICATION_ROLE_PRIVILEGES['catalog_audit_log'] ?? [])].sort()).toEqual([
       'INSERT',

@@ -1,6 +1,8 @@
 /**
  * Catalog contracts: categories, units and conversions, products, variants,
- * combos and barcodes (S8-S12 and S29-S32 of the catalog specification).
+ * combos and barcodes (S8-S12 and S29-S32 of the catalog specification), plus the
+ * paths, the audit events and the target kinds of the price lists of block C3
+ * (S35-S39). The price bodies themselves live in `prices.ts`.
  *
  * Shape rules that hold for every type here:
  *
@@ -67,6 +69,30 @@ export const CATALOG_PATHS = {
   barcodeLookup: `${API_V1_BASE_PATH}/catalog/barcodes/lookup`,
   /** `GET`: the catalog audit trail of the business (S12), read-only. */
   audit: `${API_V1_BASE_PATH}/catalog/audit`,
+  /** `GET` the price lists and `POST` to create one (S35); writes need `managePrices`. */
+  priceLists: `${API_V1_BASE_PATH}/catalog/price-lists`,
+  /** `PATCH`: renames one price list; its prices and its default flag stay (S35). */
+  priceList: `${API_V1_BASE_PATH}/catalog/price-lists/:priceListId`,
+  /** `POST`: moves the default flag to one list in one transaction (S35). */
+  priceListDefault: `${API_V1_BASE_PATH}/catalog/price-lists/:priceListId/default`,
+  /** `POST`: deactivates one list; the default list is refused (S35). */
+  priceListDeactivate: `${API_V1_BASE_PATH}/catalog/price-lists/:priceListId/deactivate`,
+  /** `POST`: reactivates one list; a list is never deleted (S35). */
+  priceListReactivate: `${API_V1_BASE_PATH}/catalog/price-lists/:priceListId/reactivate`,
+  /**
+   * `GET` the prices of one list and `POST` to set one (S36). A new price closes
+   * the open price of the same key; nothing is updated in place (S37).
+   */
+  prices: `${API_V1_BASE_PATH}/catalog/prices`,
+  /** `GET` one price of the session's business (S36). */
+  price: `${API_V1_BASE_PATH}/catalog/prices/:priceId`,
+  /** `POST`: closes one open price at an instant that is not in the past (S37). */
+  priceEnd: `${API_V1_BASE_PATH}/catalog/prices/:priceId/end`,
+  /**
+   * `GET` the price of a sale at an instant (S38). Static route: the API declares
+   * it before `price`, or `resolve` would be read as an id.
+   */
+  priceResolve: `${API_V1_BASE_PATH}/catalog/prices/resolve`,
 } as const;
 
 /** Any path `CATALOG_PATHS` maps to. */
@@ -108,6 +134,32 @@ export function catalogProductPath(productId: string, action?: CatalogProductAct
 /** Path of one barcode, with or without its state action. */
 export function catalogBarcodePath(barcodeId: string, action?: CatalogBarcodeAction): string {
   const base = `${API_V1_BASE_PATH}/catalog/barcodes/${encodeURIComponent(barcodeId)}`;
+  return action === undefined ? base : `${base}/${action}`;
+}
+
+/** State actions of one price list (S35). */
+export type CatalogPriceListAction = 'deactivate' | 'reactivate';
+
+/** Action of one price that is its own endpoint (S37). */
+export type CatalogPriceAction = 'end';
+
+/** Path of one price list, with or without its state action (S35). */
+export function catalogPriceListPath(
+  priceListId: string,
+  action?: CatalogPriceListAction,
+): string {
+  const base = `${API_V1_BASE_PATH}/catalog/price-lists/${encodeURIComponent(priceListId)}`;
+  return action === undefined ? base : `${base}/${action}`;
+}
+
+/** Path that moves the default flag to one list (S35). */
+export function catalogPriceListDefaultPath(priceListId: string): string {
+  return `${catalogPriceListPath(priceListId)}/default`;
+}
+
+/** Path of one price, with or without the action that closes it (S37). */
+export function catalogPricePath(priceId: string, action?: CatalogPriceAction): string {
+  const base = `${API_V1_BASE_PATH}/catalog/prices/${encodeURIComponent(priceId)}`;
   return action === undefined ? base : `${base}/${action}`;
 }
 
@@ -184,6 +236,14 @@ export const CATALOG_AUDIT_EVENTS = [
   'variant_reactivated',
   /** S32, S33: the components of a combo are replaced as a whole, old and new. */
   'combo_components_replaced',
+  /** S16, S39: block C3 records every change of a list and of a price. */
+  'price_list_created',
+  'price_list_renamed',
+  'price_list_default_changed',
+  'price_list_deactivated',
+  'price_list_reactivated',
+  'price_set',
+  'price_ended',
 ] as const;
 
 /** One event name of the closed set above. */
@@ -200,6 +260,9 @@ export const CATALOG_AUDIT_TARGET_KINDS = [
   'variant',
   /** S32: the component list of a combo, recorded against the combo product. */
   'combo',
+  /** S39: one price list, and one price row of the history. */
+  'price_list',
+  'price',
 ] as const;
 
 /** One target kind of the closed set above. */
@@ -769,7 +832,14 @@ export type CatalogField =
   | 'attributes'
   | 'variantId'
   | 'components'
-  | 'trackingMode';
+  | 'trackingMode'
+  // Block C3: the inputs of a price list and of a price (S35, S36).
+  | 'amount'
+  | 'currency'
+  | 'validFrom'
+  | 'validTo'
+  | 'priceListId'
+  | 'priceId';
 
 /**
  * Every catalog validation message, mapped to the input that produced it. A
