@@ -668,6 +668,43 @@ describe('prices over HTTP (S36, S37)', () => {
     ]);
   });
 
+  it('refuses the amount of a scheduled price asked for an earlier start (S37)', async () => {
+    const owner = await setup();
+    const catalog = await withCatalog(owner);
+    const current = soon(1);
+    const scheduled = soon(3);
+    const earlier = soon(2);
+
+    await setPrice(owner, priceBody(catalog, { amount: '5', validFrom: current }));
+    const future = await setPrice(
+      owner,
+      priceBody(catalog, { amount: '10', validFrom: scheduled }),
+    );
+    const before = await counts();
+
+    // The open price starts later than the request: it cannot be closed at the
+    // requested instant, so the answer is the refusal that says so instead of a
+    // success that answers the future row and leaves the current price in force.
+    const repeated = await request('POST', CATALOG_PATHS.prices, {
+      cookie: owner,
+      body: priceBody(catalog, { amount: '10', validFrom: earlier }),
+    });
+
+    expect(repeated.status).toBe(400);
+    expect(errorOf(repeated).details).toEqual([PRICE_ERROR_MESSAGES.priceEndBeforeStart]);
+    expect(errorOf(repeated).fieldErrors).toEqual([
+      { field: 'validTo', message: PRICE_ERROR_MESSAGES.priceEndBeforeStart },
+    ]);
+    expect(await counts()).toEqual(before);
+    expect(await auditRows(future.id)).toEqual([
+      {
+        event: 'price_set',
+        old_values: { amount: '5.00000000', currency: 'CUP' },
+        new_values: { amount: '10.00000000', currency: 'CUP', validFrom: scheduled },
+      },
+    ]);
+  });
+
   it('stores the bounded end of a repeated amount instead of dropping it (S37)', async () => {
     const owner = await setup();
     const catalog = await withCatalog(owner);

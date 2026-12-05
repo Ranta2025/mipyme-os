@@ -81,6 +81,7 @@ function build() {
     priceLists,
     prices,
     service,
+    clock,
     session: { userId: fixture.owner.id, businessId: fixture.owner.businessId },
   };
 }
@@ -239,6 +240,34 @@ describe('setting a price (S36, S37)', () => {
 
   it('treats a repeated amount as a no-op, padded decimals included', async () => {
     const harness = await withCatalog();
+    const { service, session, store, list, productId, unidad, clock } = harness;
+
+    // The price is already in force: it starts at the clock, so a later request
+    // that says "from now" repeats the amount the key holds.
+    const first = await service.set(session, {
+      ...keyOf(list.id, productId, unidad.id),
+      amount: '10.00000000',
+      validFrom: NOW,
+      validTo: null,
+    });
+    clock.advance(60 * 60 * 1000);
+    const before = store.snapshot();
+
+    // S37: an open-ended request that starts now describes the price already
+    // stored, so it writes nothing and leaves no trail row.
+    const fromNow = await service.set(session, {
+      ...keyOf(list.id, productId, unidad.id),
+      amount: '10',
+      validFrom: '2026-12-03T11:00:00.000Z',
+      validTo: null,
+    });
+    expect(fromNow.id).toBe(first.id);
+    expect(store.prices).toEqual(before.prices);
+    expect(store.audit).toEqual(before.audit);
+  });
+
+  it('treats the stored start of a scheduled price as the repeat of that row (S37)', async () => {
+    const harness = await withCatalog();
     const { service, session, store, list, productId, unidad } = harness;
 
     const first = await service.set(session, {
@@ -249,18 +278,8 @@ describe('setting a price (S36, S37)', () => {
     });
     const before = store.snapshot();
 
-    // S37: an open-ended request that starts now describes the price already
-    // stored, so it writes nothing and leaves no trail row.
-    const fromNow = await service.set(session, {
-      ...keyOf(list.id, productId, unidad.id),
-      amount: '10',
-      validFrom: NOW,
-      validTo: null,
-    });
-    expect(fromNow.id).toBe(first.id);
-
-    // The same request again, the scheduled start included, is the repeat of the
-    // very row it describes.
+    // Sending the same scheduled creation twice answers the price that exists
+    // instead of refusing the second one.
     const scheduled = await service.set(session, {
       ...keyOf(list.id, productId, unidad.id),
       amount: '10',
@@ -375,6 +394,49 @@ describe('setting a price (S36, S37)', () => {
         ...keyOf(list.id, productId, unidad.id),
         amount: '24.50',
         validFrom: LATER,
+        validTo: null,
+      }),
+    ).rejects.toThrow(PRICE_ERROR_MESSAGES.priceEndBeforeStart);
+    expect(store.prices).toEqual(before.prices);
+    expect(store.audit).toEqual(before.audit);
+  });
+
+  it('refuses a from-now request with the amount of a price that has not started (S37)', async () => {
+    const harness = await withCatalog();
+    const { service, session, store, list, productId, unidad } = harness;
+
+    // The price in force is closed at a future instant and the scheduled one
+    // starts there. Asking for its amount "from now" would need it to start
+    // earlier than it does, so the request is refused: answering the future row
+    // would silently ignore the requested start and leave the current price in
+    // force until that instant.
+    await service.set(session, {
+      ...keyOf(list.id, productId, unidad.id),
+      amount: '5',
+      validFrom: NOW,
+      validTo: null,
+    });
+    await service.set(session, {
+      ...keyOf(list.id, productId, unidad.id),
+      amount: '10',
+      validFrom: LATER,
+      validTo: null,
+    });
+    const before = store.snapshot();
+
+    await expect(
+      service.set(session, {
+        ...keyOf(list.id, productId, unidad.id),
+        amount: '10',
+        validFrom: NOW,
+        validTo: null,
+      }),
+    ).rejects.toBeInstanceOf(PriceEndBeforeStartError);
+    await expect(
+      service.set(session, {
+        ...keyOf(list.id, productId, unidad.id),
+        amount: '10',
+        validFrom: NOW,
         validTo: null,
       }),
     ).rejects.toThrow(PRICE_ERROR_MESSAGES.priceEndBeforeStart);

@@ -254,9 +254,15 @@ export function samePriceAmount(left: PriceAmountRecord, right: PriceAmountRecor
  * which is the only case the no-op covers.
  *
  * A repeat asks for the price **from now, open ended**: no end and a start that is
- * not later than the clock. A bounded `validTo` (a scheduled end) or a start that
- * moves the price is a different price, so it takes the normal path and its range
- * is stored instead of silently dropped.
+ * not later than the clock, and only while the stored row is **already in force**
+ * (its start is not later than that same clock). A scheduled row that starts later
+ * is not selected by a request that starts earlier: answering it would ignore the
+ * requested start and leave the price in force unchanged until the scheduled one
+ * begins. Such a request takes the normal path, where closing the open row at an
+ * earlier instant is refused (`PriceEndBeforeStartError`) instead of silently
+ * succeeding. A bounded `validTo` (a scheduled end) or a start that moves the price
+ * is a different price as well, so it takes the normal path and its range is stored
+ * instead of silently dropped.
  *
  * A start equal to the one already stored is the repeat of the very row the
  * request describes, so it stays a no-op too: without it, sending the same
@@ -271,7 +277,9 @@ export function isRepeatOfOpenPrice(request: PriceRange, open: PriceRange, now: 
   if (request.validTo !== null) {
     return false;
   }
-  if (request.validFrom.getTime() <= now.getTime()) {
+  const requestStartsNow = request.validFrom.getTime() <= now.getTime();
+  const openIsInForce = open.validFrom.getTime() <= now.getTime();
+  if (openIsInForce && requestStartsNow) {
     return true;
   }
   return request.validFrom.getTime() === open.validFrom.getTime();

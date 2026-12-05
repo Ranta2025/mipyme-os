@@ -22,6 +22,7 @@ import {
   assertPriceUnitConvertible,
   assertPriceValidity,
   closeOpenPriceAt,
+  isRepeatOfOpenPrice,
   parsePriceInstant,
   priceIsOpenAt,
   samePriceAmount,
@@ -79,9 +80,9 @@ describe('the amount and the currency of a price (S36)', () => {
       InvalidPriceAmountError,
     );
     // Sixteen integer digits and eight decimals still fit.
-    expect(
-      assertPriceAmount({ amount: '1234567890123456.12345678', currency: 'CUP' }).amount,
-    ).toBe('1234567890123456.12345678');
+    expect(assertPriceAmount({ amount: '1234567890123456.12345678', currency: 'CUP' }).amount).toBe(
+      '1234567890123456.12345678',
+    );
   });
 
   it('refuses a currency outside the kernel set, whatever its case', () => {
@@ -108,9 +109,7 @@ describe('the validity range of a price (S36, S37)', () => {
     expect(() =>
       assertPriceValidity({ validFrom: at('2026-12-03T11:59:59.999Z'), validTo: null }, NOW),
     ).toThrow(PriceStartsInThePastError);
-    expect(() =>
-      assertPriceValidity({ validFrom: NOW, validTo: null }, NOW),
-    ).not.toThrow();
+    expect(() => assertPriceValidity({ validFrom: NOW, validTo: null }, NOW)).not.toThrow();
     expect(() =>
       assertPriceValidity({ validFrom: at('2026-12-04T00:00:00.000Z'), validTo: null }, NOW),
     ).not.toThrow();
@@ -179,21 +178,19 @@ describe('ending a price (S37)', () => {
 
   it('ends an open price at an instant that is not in the past', () => {
     expect(() => assertPriceEndable(open, NOW, NOW)).not.toThrow();
-    expect(() =>
-      assertPriceEndable(open, at('2027-01-01T00:00:00.000Z'), NOW),
-    ).not.toThrow();
+    expect(() => assertPriceEndable(open, at('2027-01-01T00:00:00.000Z'), NOW)).not.toThrow();
   });
 
   it('refuses an end in the past', () => {
-    expect(() =>
-      assertPriceEndable(open, at('2026-12-03T11:59:59.999Z'), NOW),
-    ).toThrow(PriceEndInThePastError);
+    expect(() => assertPriceEndable(open, at('2026-12-03T11:59:59.999Z'), NOW)).toThrow(
+      PriceEndInThePastError,
+    );
   });
 
   it('refuses an end before the price starts, and a price that is already closed', () => {
-    expect(() =>
-      assertPriceEndable(open, at('2026-11-30T00:00:00.000Z'), NOW),
-    ).toThrow(PriceEndInThePastError);
+    expect(() => assertPriceEndable(open, at('2026-11-30T00:00:00.000Z'), NOW)).toThrow(
+      PriceEndInThePastError,
+    );
     expect(() =>
       assertPriceEndable(
         { validFrom: at('2027-01-01T00:00:00.000Z'), validTo: null },
@@ -237,6 +234,50 @@ describe('repeating the current open price (S37)', () => {
     expect(() =>
       samePriceAmount({ amount: '-1', currency: 'CUP' }, { amount: '10', currency: 'CUP' }),
     ).toThrow(InvalidPriceAmountError);
+  });
+
+  it('treats a from-now open-ended request as the repeat of a price already in force', () => {
+    expect(
+      isRepeatOfOpenPrice(
+        { validFrom: NOW, validTo: null },
+        { validFrom: at('2026-12-01T00:00:00.000Z'), validTo: null },
+        NOW,
+      ),
+    ).toBe(true);
+  });
+
+  it('is not a repeat when the stored open price has not started yet', () => {
+    // S37: a row that starts later than the clock is not selected by a request
+    // that starts now; answering it would ignore the requested start and leave
+    // the price in force unchanged.
+    expect(
+      isRepeatOfOpenPrice(
+        { validFrom: NOW, validTo: null },
+        { validFrom: at('2026-12-05T00:00:00.000Z'), validTo: null },
+        NOW,
+      ),
+    ).toBe(false);
+  });
+
+  it('treats the stored start of a scheduled price as the repeat of that row', () => {
+    const scheduled = at('2026-12-05T00:00:00.000Z');
+    expect(
+      isRepeatOfOpenPrice(
+        { validFrom: scheduled, validTo: null },
+        { validFrom: scheduled, validTo: null },
+        NOW,
+      ),
+    ).toBe(true);
+  });
+
+  it('is not a repeat when the request bounds the end', () => {
+    expect(
+      isRepeatOfOpenPrice(
+        { validFrom: at('2026-12-04T00:00:00.000Z'), validTo: at('2026-12-05T00:00:00.000Z') },
+        { validFrom: at('2026-12-01T00:00:00.000Z'), validTo: null },
+        NOW,
+      ),
+    ).toBe(false);
   });
 });
 
@@ -289,7 +330,12 @@ describe('the variant of a price key (S36)', () => {
 
   it('refuses a variant of another product', () => {
     expect(() =>
-      assertPriceTarget({ productId: 'p1', variantId: 'v2', product, variant: { id: 'v2', productId: 'p2' } }),
+      assertPriceTarget({
+        productId: 'p1',
+        variantId: 'v2',
+        product,
+        variant: { id: 'v2', productId: 'p2' },
+      }),
     ).toThrow(PriceVariantForeignError);
   });
 
