@@ -257,8 +257,12 @@ export class StockDocumentService {
         balances.set(keyOf(key), balance);
       }
 
-      // S23: the setting is read **under the balance locks**, inside this transaction,
-      // so the owner cannot turn negative stock off between the check and the write.
+      // S23: the setting is read at posting time with a plain statement, not under a
+      // lock, so an owner change committed while this posting is still planning does
+      // not serialise against it: it takes effect for the postings that start after it
+      // commits. Nothing is lost either way — balances and layers stay consistent, only
+      // whether this posting accepts the uncovered remainder depends on the value read
+      // here.
       const allowNegativeStock = exit
         ? ((await this.deps.settings.find(actor.businessId))?.allowNegativeStock ?? false)
         : false;

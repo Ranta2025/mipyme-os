@@ -116,6 +116,12 @@ export class PostgresWarehouseRepository implements WarehouseRepository {
   }
 
   async findNonZeroStock(warehouseId: string, businessId: string): Promise<string> {
+    // These balances are read without a lock, and that is safe only because every
+    // posting takes the warehouse row lock before its balances, and the deactivation
+    // that calls this holds that same row lock (`lockInBusiness`): the fixed order is
+    // actor, warehouse, counter, balances. So a posting and this check cannot
+    // interleave — a new balance either committed before the deactivation got its turn
+    // at the row or waits until the deactivation commits.
     const rows = await this.unitOfWork
       .currentTransaction()
       .select({ quantity: inventoryStockBalance.quantity })
