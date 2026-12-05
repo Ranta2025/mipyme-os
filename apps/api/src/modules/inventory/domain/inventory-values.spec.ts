@@ -1,13 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import {
-  INVENTORY_ERROR_MESSAGES,
-  INVENTORY_VALIDATION_MESSAGES,
-} from '@mipyme-os/contracts';
+import { INVENTORY_ERROR_MESSAGES, INVENTORY_VALIDATION_MESSAGES } from '@mipyme-os/contracts';
 import {
   assertCostCurrency,
   assertDocumentReasonValue,
   assertPositiveQuantity,
   assertRequiredId,
+  assertUnitCost,
   parseInventoryDecimal,
 } from './inventory-values';
 
@@ -43,8 +41,40 @@ describe('the exact decimals of the inventory block (S6, S18, S19)', () => {
     expect(() => assertPositiveQuantity('2.55555')).toThrow(
       INVENTORY_VALIDATION_MESSAGES.quantityScale,
     );
-    // `numeric(24,8)` keeps 16 integer digits: more would be a 500, not a refusal.
-    expect(() => assertPositiveQuantity('12345678901234567')).not.toThrow();
+  });
+
+  it('keeps a quantity inside the 14 integer digits of numeric(18,4) (S18)', () => {
+    // `numeric(18,4)` keeps 14 integer digits; a larger quantity would be a 500.
+    expect(assertPositiveQuantity('12345678901234')).toBe('12345678901234');
+    expect(assertPositiveQuantity('12345678901234.5678')).toBe('12345678901234.5678');
+    expect(() => assertPositiveQuantity('123456789012345')).toThrow(
+      INVENTORY_VALIDATION_MESSAGES.quantityInvalid,
+    );
+    expect(() => assertPositiveQuantity('1e14')).toThrow(
+      INVENTORY_VALIDATION_MESSAGES.quantityInvalid,
+    );
+  });
+
+  it('refuses a huge exponent or a long literal before building a Decimal (S6)', () => {
+    // `1e999999999` used to expand to a billion digits before any magnitude check.
+    for (const value of ['1e999999999', '1e-999999999', '1e31', '9'.repeat(41)]) {
+      expect(() => parseInventoryDecimal(value, 'quantity'), value).toThrow(
+        INVENTORY_VALIDATION_MESSAGES.quantityInvalid,
+      );
+      expect(() => parseInventoryDecimal(value, 'unitCost'), value).toThrow(
+        INVENTORY_VALIDATION_MESSAGES.unitCostInvalid,
+      );
+    }
+    // A plain decimal inside the bounds still parses, exponent included.
+    expect(parseInventoryDecimal('1e3', 'quantity')).toBe('1000');
+    expect(parseInventoryDecimal('1e-3', 'quantity')).toBe('0.001');
+  });
+
+  it('keeps a cost inside the 16 integer digits of numeric(24,8) (S19)', () => {
+    expect(assertUnitCost('1234567890123456')).toBe('1234567890123456');
+    expect(() => assertUnitCost('12345678901234567')).toThrow(
+      INVENTORY_VALIDATION_MESSAGES.unitCostInvalid,
+    );
   });
 });
 

@@ -38,8 +38,18 @@ describe('FIFO consumption (S19)', () => {
   it('consumes the oldest layer first and then the next one', () => {
     const result = consumeLayers(
       [
-        layer({ id: 'l1', receivedAt: '2026-12-01T09:00:00.000Z', quantityRemaining: '5', unitCost: '1' }),
-        layer({ id: 'l2', receivedAt: '2026-12-02T09:00:00.000Z', quantityRemaining: '5', unitCost: '2' }),
+        layer({
+          id: 'l1',
+          receivedAt: '2026-12-01T09:00:00.000Z',
+          quantityRemaining: '5',
+          unitCost: '1',
+        }),
+        layer({
+          id: 'l2',
+          receivedAt: '2026-12-02T09:00:00.000Z',
+          quantityRemaining: '5',
+          unitCost: '2',
+        }),
       ],
       '7',
     );
@@ -57,9 +67,24 @@ describe('FIFO consumption (S19)', () => {
     // The repository may return them in any order; S19 fixes the order.
     const result = consumeLayers(
       [
-        layer({ id: 'b', receivedAt: '2026-12-02T09:00:00.000Z', quantityRemaining: '1', unitCost: '2' }),
-        layer({ id: 'z', receivedAt: '2026-12-01T09:00:00.000Z', quantityRemaining: '1', unitCost: '3' }),
-        layer({ id: 'a', receivedAt: '2026-12-01T09:00:00.000Z', quantityRemaining: '1', unitCost: '4' }),
+        layer({
+          id: 'b',
+          receivedAt: '2026-12-02T09:00:00.000Z',
+          quantityRemaining: '1',
+          unitCost: '2',
+        }),
+        layer({
+          id: 'z',
+          receivedAt: '2026-12-01T09:00:00.000Z',
+          quantityRemaining: '1',
+          unitCost: '3',
+        }),
+        layer({
+          id: 'a',
+          receivedAt: '2026-12-01T09:00:00.000Z',
+          quantityRemaining: '1',
+          unitCost: '4',
+        }),
       ],
       '2',
     );
@@ -72,8 +97,20 @@ describe('FIFO consumption (S19)', () => {
   it('reports the cost of each currency separately and never adds them (S19)', () => {
     const result = consumeLayers(
       [
-        layer({ id: 'l1', receivedAt: '2026-12-01T09:00:00.000Z', quantityRemaining: '5', unitCost: '1', currency: 'CUP' }),
-        layer({ id: 'l2', receivedAt: '2026-12-02T09:00:00.000Z', quantityRemaining: '5', unitCost: '2', currency: 'USD' }),
+        layer({
+          id: 'l1',
+          receivedAt: '2026-12-01T09:00:00.000Z',
+          quantityRemaining: '5',
+          unitCost: '1',
+          currency: 'CUP',
+        }),
+        layer({
+          id: 'l2',
+          receivedAt: '2026-12-02T09:00:00.000Z',
+          quantityRemaining: '5',
+          unitCost: '2',
+          currency: 'USD',
+        }),
       ],
       '6',
     );
@@ -92,8 +129,20 @@ describe('FIFO consumption (S19)', () => {
   it('values the uncovered remainder at the most recent layer cost (S23)', () => {
     const result = consumeLayers(
       [
-        layer({ id: 'l1', receivedAt: '2026-12-01T09:00:00.000Z', quantityRemaining: '5', unitCost: '10', currency: 'CUP' }),
-        layer({ id: 'l2', receivedAt: '2026-12-02T09:00:00.000Z', quantityRemaining: '1', unitCost: '12.5', currency: 'CUP' }),
+        layer({
+          id: 'l1',
+          receivedAt: '2026-12-01T09:00:00.000Z',
+          quantityRemaining: '5',
+          unitCost: '10',
+          currency: 'CUP',
+        }),
+        layer({
+          id: 'l2',
+          receivedAt: '2026-12-02T09:00:00.000Z',
+          quantityRemaining: '1',
+          unitCost: '12.5',
+          currency: 'CUP',
+        }),
       ],
       '8',
     );
@@ -123,7 +172,12 @@ describe('FIFO consumption (S19)', () => {
     const result = consumeLayers(
       [
         layer({ id: 'empty', quantityRemaining: '0.0000', unitCost: '99' }),
-        layer({ id: 'l2', receivedAt: '2026-12-02T09:00:00.000Z', quantityRemaining: '4', unitCost: '2' }),
+        layer({
+          id: 'l2',
+          receivedAt: '2026-12-02T09:00:00.000Z',
+          quantityRemaining: '4',
+          unitCost: '2',
+        }),
       ],
       '2',
     );
@@ -137,7 +191,12 @@ describe('FIFO consumption (S19)', () => {
     const result = consumeLayers(
       [
         layer({ id: 'l1', quantityRemaining: '1.5', unitCost: '10' }),
-        layer({ id: 'l2', receivedAt: '2026-12-02T09:00:00.000Z', quantityRemaining: '2.25', unitCost: '20' }),
+        layer({
+          id: 'l2',
+          receivedAt: '2026-12-02T09:00:00.000Z',
+          quantityRemaining: '2.25',
+          unitCost: '20',
+        }),
       ],
       '3.75',
     );
@@ -149,6 +208,24 @@ describe('FIFO consumption (S19)', () => {
     // 15 + 45 exactly; a `number` would have rounded 2.25 × 20 here.
     expect(result.totalCost).toEqual([{ currency: 'CUP', amount: '60' }]);
     expect(result.uncoveredQuantity).toBe('0');
+  });
+
+  it('keeps 40 digits of precision, never the 20 of the base class (S6, S19)', () => {
+    // A high-precision product: 12345.6789 × 1234.12345678 keeps every digit and
+    // serializes as a plain decimal string, never `e` notation.
+    const high = consumeLayers(
+      [layer({ id: 'l1', quantityRemaining: '12345.6789', unitCost: '1234.12345678' })],
+      '12345.6789',
+    );
+    expect(high.totalCost).toEqual([{ currency: 'CUP', amount: '15236091.920363907942' }]);
+
+    // A tiny product: 0.001 × 0.0001 is `1e-7` in a base `Decimal`, and the kardex
+    // column would not read it.
+    const tiny = consumeLayers(
+      [layer({ id: 'l1', quantityRemaining: '0.001', unitCost: '0.0001' })],
+      '0.001',
+    );
+    expect(tiny.totalCost).toEqual([{ currency: 'CUP', amount: '0.0000001' }]);
   });
 
   it('refuses a quantity of zero or less, and a number instead of a decimal string', () => {

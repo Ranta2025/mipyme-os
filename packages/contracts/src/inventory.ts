@@ -119,7 +119,9 @@ export type StockLayerQuery = StockKeyQuery;
  * everything. `URLSearchParams` is a browser and Node API and the contract package
  * stays environment-agnostic, so the query is encoded with the standard functions.
  */
-function encodeInventoryQuery(values: Readonly<Record<string, string | number | null | undefined>>): string {
+function encodeInventoryQuery(
+  values: Readonly<Record<string, string | number | null | undefined>>,
+): string {
   const pairs: string[] = [];
   for (const [name, value] of Object.entries(values)) {
     if (value === undefined || value === null) {
@@ -188,6 +190,9 @@ export const INVENTORY_COST_MAX_SCALE = 8;
 
 /** Integer digits `numeric(24,8)` keeps for a cost, so a larger one cannot be stored (S19). */
 export const INVENTORY_COST_MAX_INTEGER_DIGITS = 16;
+
+/** Integer digits `numeric(18,4)` keeps for a quantity, so a larger one cannot be stored (S18). */
+export const INVENTORY_QUANTITY_MAX_INTEGER_DIGITS = 14;
 
 /**
  * The kind of a stock document (S21). `receipt`, `adjustment_in`, `adjustment_out`
@@ -606,7 +611,8 @@ export const INVENTORY_ERROR_MESSAGES = {
   variantNotAllowed: 'Ese producto no tiene variantes: no puedes indicar una.',
   variantForeign: 'La variante no pertenece a ese producto.',
   emptyDocument: 'El documento necesita al menos una línea.',
-  duplicateDocumentLine: 'Ese producto y esa variante están dos veces en el documento: reúnelos en una línea.',
+  duplicateDocumentLine:
+    'Ese producto y esa variante están dos veces en el documento: reúnelos en una línea.',
   invalidQuantity: 'Solo los productos que se venden por peso admiten cantidades decimales.',
   quantityNotPositive: 'La cantidad de una línea del documento debe ser mayor que cero.',
   missingUnitCost: 'Una entrada indica el costo unitario y la moneda de cada línea.',

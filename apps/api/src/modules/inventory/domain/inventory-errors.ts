@@ -1,7 +1,4 @@
-import {
-  INVENTORY_ERROR_MESSAGES,
-  type InventoryField,
-} from '@mipyme-os/contracts';
+import { INVENTORY_ERROR_MESSAGES, type InventoryField } from '@mipyme-os/contracts';
 
 /**
  * Domain failures of the inventory block (S17-S24).
@@ -224,5 +221,19 @@ export class UnknownProductError extends InventoryError {
 export class UnknownVariantError extends InventoryError {
   constructor() {
     super(INVENTORY_ERROR_MESSAGES.unknownVariant);
+  }
+}
+
+/** The session is gone or names no active user of the business (HTTP 401). */
+export class InventoryUnauthenticatedError extends InventoryError {
+  constructor() {
+    super('Necesitas iniciar sesión para continuar.');
+  }
+}
+
+/** The role does not carry the capability the endpoint needs (S24, HTTP 403). */
+export class InventoryForbiddenError extends InventoryError {
+  constructor() {
+    super(INVENTORY_ERROR_MESSAGES.forbidden);
   }
 }

@@ -2,13 +2,15 @@ import { Module } from '@nestjs/common';
 import type { DynamicModule, Type } from '@nestjs/common';
 import { CatalogModule } from './modules/catalog';
 import { IdentityModule } from './modules/identity';
+import { InventoryModule } from './modules/inventory';
 import type { AppConfig } from './platform/config/app.config';
 import type { PoolErrorReport } from './platform/database/postgres-connection';
 import { PlatformModule } from './platform/platform.module';
 
 /**
  * Composition root. Business modules are registered here as their phase arrives;
- * today the identity block (first run, login, sessions) next to the platform.
+ * today the identity block (first run, login, sessions), the catalog and the inventory
+ * block (warehouses, stock, kardex) next to the platform.
  */
 @Module({})
 export class AppModule {}
@@ -34,6 +36,7 @@ export function createAppModule(options: AppModuleOptions): DynamicModule {
       PlatformModule.forRoot(options.config, options.onPoolError),
       IdentityModule,
       CatalogModule,
+      InventoryModule,
     ],
     controllers: [...(options.extraControllers ?? [])],
   };

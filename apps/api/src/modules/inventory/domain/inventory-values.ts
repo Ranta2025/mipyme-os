@@ -4,6 +4,7 @@ import {
   INVENTORY_COST_MAX_SCALE,
   INVENTORY_DOCUMENT_REASON_MAX_LENGTH,
   INVENTORY_ERROR_MESSAGES,
+  INVENTORY_QUANTITY_MAX_INTEGER_DIGITS,
   INVENTORY_QUANTITY_MAX_SCALE,
   INVENTORY_VALIDATION_MESSAGES,
   INVENTORY_WAREHOUSE_NAME_MAX_LENGTH,
@@ -53,6 +54,23 @@ const DECIMAL = Decimal.clone({ precision: 40, toExpPos: 1e9, toExpNeg: -1e9 });
 /** Plain decimal literal: no separators, no hex, no `NaN`/`Infinity`. */
 const DECIMAL_LITERAL = /^-?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?$/;
 
+/**
+ * Longest literal accepted, in characters, and largest exponent in absolute value.
+ *
+ * Both bounds exist because a literal is turned into a `Decimal` **before** its
+ * magnitude is checked: `1e999999999` is ten characters and used to expand to a
+ * billion digits — an out-of-memory kill, not a 400. Forty characters and an
+ * exponent of ±30 sit far beyond what a quantity of `numeric(18,4)` or a cost of
+ * `numeric(24,8)` can hold, so a value refused here could never be stored.
+ */
+const DECIMAL_LITERAL_MAX_LENGTH = 40;
+const DECIMAL_EXPONENT_MAX = 30;
+
+/** The digits before the point of a value, which is what a `numeric(p,s)` bounds. */
+function integerDigits(value: Decimal): number {
+  return value.isZero() ? 0 : Math.max(0, value.abs().e + 1);
+}
+
 /** Exclusive upper bound of a cost: `numeric(24,8)` keeps 16 integer digits. */
 const COST_LIMIT = new DECIMAL(`1${'0'.repeat(INVENTORY_COST_MAX_INTEGER_DIGITS)}`);
 
@@ -83,7 +101,9 @@ function scaleError(field: DecimalField): InventoryValidationError {
 /**
  * Parses an exact decimal and returns its plain form (`0012.30` → `12.3`,
  * `1e3` → `1000`). Refuses a `number`, a separator, a bare point and the
- * `NaN`/`Infinity` literals that decimal.js would accept.
+ * `NaN`/`Infinity` literals that decimal.js would accept, and bounds the literal
+ * and its exponent **before** any `Decimal` is built (S6): the bounds are the ones
+ * the column can hold anyway.
  */
 export function parseInventoryDecimal(input: unknown, field: DecimalField): string {
   if (typeof input === 'number') {
@@ -101,7 +121,20 @@ export function parseInventoryDecimal(input: unknown, field: DecimalField): stri
     throw invalidDecimal(field);
   }
 
-  return new DECIMAL(input.trim()).toString();
+  const literal = input.trim();
+  // Bounds first, so a huge exponent never reaches `Decimal` (S6).
+  if (literal.length > DECIMAL_LITERAL_MAX_LENGTH) {
+    throw invalidDecimal(field);
+  }
+  const exponent = /[eE]([+-]?\d+)$/u.exec(literal);
+  if (exponent !== null) {
+    const value = Number(exponent[1]);
+    if (!Number.isSafeInteger(value) || Math.abs(value) > DECIMAL_EXPONENT_MAX) {
+      throw invalidDecimal(field);
+    }
+  }
+
+  return new DECIMAL(literal).toString();
 }
 
 /** A quantity greater than zero with at most 4 decimal places (S18, S21). */
@@ -114,6 +147,11 @@ export function assertPositiveQuantity(input: unknown): string {
   }
   if (value.decimalPlaces() > INVENTORY_QUANTITY_MAX_SCALE) {
     throw scaleError('quantity');
+  }
+  // `numeric(18,4)` keeps 14 integer digits: a larger quantity is a 400 of the
+  // contract, not the 500 the driver would raise.
+  if (integerDigits(value) > INVENTORY_QUANTITY_MAX_INTEGER_DIGITS) {
+    throw invalidDecimal('quantity');
   }
 
   return value.toString();
@@ -144,8 +182,13 @@ export function assertUnitCost(input: unknown): string {
     // The sentence of the contract, next to the input that produced it.
     throw new InventoryValidationError(INVENTORY_ERROR_MESSAGES.invalidUnitCost, 'unitCost');
   }
-  if (value.decimalPlaces() > INVENTORY_COST_MAX_SCALE || value.gte(COST_LIMIT)) {
+  if (value.decimalPlaces() > INVENTORY_COST_MAX_SCALE) {
     throw scaleError('unitCost');
+  }
+  // `numeric(24,8)` keeps 16 integer digits: a larger cost is a 400 of the
+  // contract, not the 500 the driver would raise.
+  if (value.gte(COST_LIMIT)) {
+    throw invalidDecimal('unitCost');
   }
 
   return value.toString();
@@ -217,11 +260,7 @@ export function assertDocumentReasonValue(value: unknown): string | null {
 }
 
 /** An id a body must carry: trimmed and non-empty (S17, S18, S21). */
-export function assertRequiredId(
-  value: unknown,
-  message: string,
-  field: InventoryField,
-): string {
+export function assertRequiredId(value: unknown, message: string, field: InventoryField): string {
   if (typeof value !== 'string' || value.trim() === '') {
     throw new InventoryValidationError(message, field);
   }

@@ -40,9 +40,10 @@ import {
  *    line twice sees the duplicate instead of a quantity they did not write.
  * 3. **only a stockable product holds stock**, with a variant exactly when the
  *    product has variants and one that belongs to it (S18).
- * 4. **a receipt carries a unit cost and a currency**, an `adjustment_in` carries
- *    both or neither, and an exit carries none: what an exit costs is what the
- *    layers it consumed cost (S19, S21).
+ * 4. **a receipt and an entrance adjustment carry a unit cost and a currency**,
+ *    and an exit carries none: what an exit costs is what the layers it consumed
+ *    cost (S19, S21). The database ties every non-uncovered kardex row to its
+ *    layer, so an entry without a cost could not be posted at all.
  */
 
 /** `+1` adds stock, `-1` removes it (S21). */
@@ -198,13 +199,10 @@ function assertLineCost(
   }
 
   if (!hasUnitCost && !hasCurrency) {
-    if (type === 'receipt') {
-      throw new MissingUnitCostError();
-    }
-
-    // An entrance adjustment may say what the stock it adds is worth; without a
-    // cost it adds no layer and the use case decides how it is valued.
-    return { unitCost: null, currency: null };
+    // S21, decision of T17: every entry adds a FIFO layer and every kardex row of
+    // an entry names the layer it added, so an `adjustment_in` is valued like a
+    // receipt and cannot arrive without a cost either.
+    throw new MissingUnitCostError();
   }
 
   return assertUnitCostAndCurrency(line.unitCost, line.currency);

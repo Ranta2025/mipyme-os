@@ -129,6 +129,20 @@ describe('every registered route declares how it is protected (S12)', () => {
         'PricesController.get',
         'PricesController.set',
         'PricesController.end',
+        'WarehousesController.list',
+        'WarehousesController.create',
+        'WarehousesController.rename',
+        'WarehousesController.makeDefault',
+        'WarehousesController.deactivate',
+        'WarehousesController.reactivate',
+        'InventorySettingsController.get',
+        'InventorySettingsController.update',
+        'StockDocumentsController.list',
+        'StockDocumentsController.post',
+        'StockDocumentsController.get',
+        'StockReadsController.balances',
+        'StockReadsController.kardex',
+        'StockReadsController.layers',
       ]),
     );
   });
@@ -217,6 +231,25 @@ describe('every registered route declares how it is protected (S12)', () => {
       'PricesController.get': { kind: 'permission', permission: 'viewCatalog' },
       'PricesController.set': { kind: 'permission', permission: 'managePrices' },
       'PricesController.end': { kind: 'permission', permission: 'managePrices' },
+      // S24: reading the stock is `viewInventory`, the warehouses and the documents are
+      // `manageInventory`, and the negative-stock setting is `manageInventorySettings`.
+      'WarehousesController.list': { kind: 'permission', permission: 'viewInventory' },
+      'WarehousesController.create': { kind: 'permission', permission: 'manageInventory' },
+      'WarehousesController.rename': { kind: 'permission', permission: 'manageInventory' },
+      'WarehousesController.makeDefault': { kind: 'permission', permission: 'manageInventory' },
+      'WarehousesController.deactivate': { kind: 'permission', permission: 'manageInventory' },
+      'WarehousesController.reactivate': { kind: 'permission', permission: 'manageInventory' },
+      'InventorySettingsController.get': { kind: 'permission', permission: 'viewInventory' },
+      'InventorySettingsController.update': {
+        kind: 'permission',
+        permission: 'manageInventorySettings',
+      },
+      'StockDocumentsController.list': { kind: 'permission', permission: 'viewInventory' },
+      'StockDocumentsController.post': { kind: 'permission', permission: 'manageInventory' },
+      'StockDocumentsController.get': { kind: 'permission', permission: 'viewInventory' },
+      'StockReadsController.balances': { kind: 'permission', permission: 'viewInventory' },
+      'StockReadsController.kardex': { kind: 'permission', permission: 'viewInventory' },
+      'StockReadsController.layers': { kind: 'permission', permission: 'viewInventory' },
       'SessionController.changePassword': { kind: 'any-signed-in' },
       'SessionController.logout': { kind: 'any-signed-in' },
       'SessionController.session': { kind: 'any-signed-in' },
@@ -338,6 +371,52 @@ describe('every registered route declares how it is protected (S12)', () => {
       expect(
         route.declaration?.kind === 'permission' &&
           ['viewCatalog', 'manageCatalog', 'managePrices'].includes(route.declaration.permission),
+        `${route.controller}.${route.handler}`,
+      ).toBe(true);
+    }
+  });
+
+  it('names the inventory actions on the paths of the contract (S17, S21, S18)', () => {
+    const byController = (controller: string): readonly string[] =>
+      routes
+        .filter((route) => route.controller === controller)
+        .map((route) => route.path)
+        .sort();
+
+    expect(byController('WarehousesController')).toEqual(
+      [
+        '/',
+        '/',
+        ':warehouseId',
+        ':warehouseId/default',
+        ':warehouseId/deactivate',
+        ':warehouseId/reactivate',
+      ].sort(),
+    );
+    expect(byController('InventorySettingsController')).toEqual(['/', '/'].sort());
+    // S21: `:documentId` is a static-free path, so the detail is the only one under it.
+    expect(byController('StockDocumentsController')).toEqual(['/', '/', ':documentId'].sort());
+    expect(byController('StockReadsController')).toEqual(['balances', 'kardex', 'layers'].sort());
+  });
+
+  it('leaves no inventory route public and gives each one of the inventory capabilities (S24)', () => {
+    const inventoryRoutes = routes.filter((route) =>
+      [
+        'WarehousesController',
+        'InventorySettingsController',
+        'StockDocumentsController',
+        'StockReadsController',
+      ].includes(route.controller),
+    );
+
+    expect(inventoryRoutes.length).toBeGreaterThanOrEqual(14);
+    for (const route of inventoryRoutes) {
+      expect(route.isPublic, `${route.controller}.${route.handler}`).toBe(false);
+      expect(
+        route.declaration?.kind === 'permission' &&
+          ['viewInventory', 'manageInventory', 'manageInventorySettings'].includes(
+            route.declaration.permission,
+          ),
         `${route.controller}.${route.handler}`,
       ).toBe(true);
     }

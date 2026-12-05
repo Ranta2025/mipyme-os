@@ -109,10 +109,7 @@ function toCurrencyAmounts(totals: Map<string, Decimal>): readonly CurrencyAmoun
  * @throws InventoryValidationError when the quantity is not an exact decimal
  *   greater than zero with at most 4 decimal places (S18, S21).
  */
-export function consumeLayers(
-  layers: readonly StockLayer[],
-  quantity: unknown,
-): FifoConsumption {
+export function consumeLayers(layers: readonly StockLayer[], quantity: unknown): FifoConsumption {
   const requested = new DECIMAL(assertPositiveQuantity(quantity));
   const ordered = [...layers].sort(compareLayers);
 
@@ -129,7 +126,9 @@ export function consumeLayers(
       continue;
     }
 
-    const taken = Decimal.min(available, missing);
+    // The 40-digit clone, never the base class: `Decimal.min` would answer a
+    // value of the default 20-digit precision.
+    const taken = DECIMAL.min(available, missing);
     missing = missing.minus(taken);
     consumptions.push({
       layerId: layer.id,
@@ -144,7 +143,8 @@ export function consumeLayers(
   const uncovered = missing.gt(0);
   // S23: the uncovered part is valued at the most recent layer of the key, or zero
   // when the key has none; nothing is uncovered unless something is missing.
-  const uncoveredUnitCost = uncovered && latest !== undefined ? new DECIMAL(latest.unitCost) : new DECIMAL(0);
+  const uncoveredUnitCost =
+    uncovered && latest !== undefined ? new DECIMAL(latest.unitCost) : new DECIMAL(0);
   const uncoveredCurrency = uncovered && latest !== undefined ? latest.currency : null;
   const uncoveredCost: readonly CurrencyAmount[] =
     uncovered && latest !== undefined

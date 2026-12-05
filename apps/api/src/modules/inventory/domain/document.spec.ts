@@ -96,7 +96,9 @@ describe('the type a request body may name (S21)', () => {
 describe('the lines of a document (S18, S21)', () => {
   it('refuses a document without lines', () => {
     expect(() => assertDocumentLines('receipt', [])).toThrow(EmptyDocumentError);
-    expect(() => assertDocumentLines('receipt', [])).toThrow(INVENTORY_ERROR_MESSAGES.emptyDocument);
+    expect(() => assertDocumentLines('receipt', [])).toThrow(
+      INVENTORY_ERROR_MESSAGES.emptyDocument,
+    );
   });
 
   it('refuses the same product and variant twice instead of merging them (S21)', () => {
@@ -123,9 +125,9 @@ describe('the lines of a document (S18, S21)', () => {
       ).toThrow(ProductNotStockableError);
     }
     // A product with variants needs one…
-    expect(() =>
-      assertDocumentLines('receipt', [resolvedLine({ variantId: null })]),
-    ).toThrow(VariantRequiredError);
+    expect(() => assertDocumentLines('receipt', [resolvedLine({ variantId: null })])).toThrow(
+      VariantRequiredError,
+    );
     // …and a product without variants refuses one.
     expect(() =>
       assertDocumentLines('receipt', [
@@ -133,9 +135,9 @@ describe('the lines of a document (S18, S21)', () => {
       ]),
     ).toThrow(VariantNotAllowedError);
     // The variant must belong to the product it names.
-    expect(() =>
-      assertDocumentLines('receipt', [resolvedLine({ variantId: 'v3' })]),
-    ).toThrow(VariantForeignError);
+    expect(() => assertDocumentLines('receipt', [resolvedLine({ variantId: 'v3' })])).toThrow(
+      VariantForeignError,
+    );
   });
 
   it('refuses a line whose catalog facts belong to another product (wiring error)', () => {
@@ -174,24 +176,22 @@ describe('the quantity of a line (S18, S21)', () => {
 
   it('refuses a decimal quantity for a product that is not sold by weight', () => {
     expect(() =>
-      assertDocumentLines(
-        'receipt',
-        [resolvedLine({ productId: 'p2', variantId: null, quantity: '1.5' }, PLAIN_FACTS)],
-      ),
+      assertDocumentLines('receipt', [
+        resolvedLine({ productId: 'p2', variantId: null, quantity: '1.5' }, PLAIN_FACTS),
+      ]),
     ).toThrow(INVENTORY_ERROR_MESSAGES.invalidQuantity);
     // The same product accepts a whole quantity written with zeros.
     expect(() =>
-      assertDocumentLines(
-        'receipt',
-        [resolvedLine({ productId: 'p2', variantId: null, quantity: '2.0000' }, PLAIN_FACTS)],
-      ),
+      assertDocumentLines('receipt', [
+        resolvedLine({ productId: 'p2', variantId: null, quantity: '2.0000' }, PLAIN_FACTS),
+      ]),
     ).not.toThrow();
   });
 
   it('refuses more than four decimal places and a number instead of a decimal string', () => {
-    expect(() =>
-      assertDocumentLines('receipt', [resolvedLine({ quantity: '1.00001' })]),
-    ).toThrow(INVENTORY_VALIDATION_MESSAGES.quantityScale);
+    expect(() => assertDocumentLines('receipt', [resolvedLine({ quantity: '1.00001' })])).toThrow(
+      INVENTORY_VALIDATION_MESSAGES.quantityScale,
+    );
     // A `number` already lost its exactness upstream, so it is refused (S6).
     expect(() =>
       assertDocumentLines('receipt', [resolvedLine({ quantity: 2 as unknown as string })]),
@@ -214,19 +214,22 @@ describe('the cost of a line (S19, S21)', () => {
 
   it('refuses a cost on an exit, because the layers decide it (S19)', () => {
     for (const type of ['issue', 'adjustment_out'] as const) {
-      expect(
-        () => assertDocumentLines(type, [resolvedLine({ unitCost: '10' })]),
-        type,
-      ).toThrow(CostNotAllowedError);
+      expect(() => assertDocumentLines(type, [resolvedLine({ unitCost: '10' })]), type).toThrow(
+        CostNotAllowedError,
+      );
     }
   });
 
-  it('accepts a cost on an entrance adjustment, both parts or neither', () => {
+  it('needs the cost pair on an entrance adjustment too, because every entry adds a layer', () => {
+    // Decision of I1/T17: the kardex row of an entry always names the layer it
+    // added, so an entrance adjustment is valued like a receipt and cannot arrive
+    // without a cost.
     expect(() =>
-      assertDocumentLines('adjustment_in', [
-        resolvedLine({ unitCost: null, currency: null }),
-      ]),
-    ).not.toThrow();
+      assertDocumentLines('adjustment_in', [resolvedLine({ unitCost: null, currency: null })]),
+    ).toThrow(MissingUnitCostError);
+    expect(() =>
+      assertDocumentLines('adjustment_in', [resolvedLine({ unitCost: null, currency: null })]),
+    ).toThrow(INVENTORY_ERROR_MESSAGES.missingUnitCost);
     expect(() =>
       assertDocumentLines('adjustment_in', [resolvedLine({ unitCost: '12.5', currency: 'USD' })]),
     ).not.toThrow();
@@ -234,9 +237,6 @@ describe('the cost of a line (S19, S21)', () => {
     expect(() =>
       assertDocumentLines('adjustment_in', [resolvedLine({ unitCost: '12.5', currency: null })]),
     ).toThrow(MissingUnitCostError);
-    expect(() =>
-      assertDocumentLines('adjustment_in', [resolvedLine({ unitCost: '12.5', currency: 'USD' })]),
-    ).not.toThrow();
   });
 
   it('refuses a cost that is not an exact decimal or a currency of the kernel set (S19)', () => {
