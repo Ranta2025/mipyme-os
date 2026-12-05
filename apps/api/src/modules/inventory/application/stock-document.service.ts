@@ -439,7 +439,9 @@ export class StockDocumentService {
     const plans: ExitPlan[] = [];
 
     // The keys arrive in the lock order of the domain, so the layers of two lines are
-    // read in that same order and opposite-order requests cannot deadlock (S20).
+    // read in that same order and opposite-order requests cannot deadlock (S20). Each
+    // key reads its layers oldest first, which with that key order is the one layer
+    // order the reversal takes a document's layers in.
     for (const key of input.keys) {
       const balance = input.balances.get(keyOf(key));
       const lineNumber = lineNumberOf.get(`${key.productId}|${key.variantId ?? ''}`);

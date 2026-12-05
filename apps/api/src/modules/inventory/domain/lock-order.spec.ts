@@ -1,5 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import { compareStockKeys, stockLockOrder, type StockLockKey } from './lock-order';
+import {
+  compareStockKeys,
+  compareStockLayers,
+  stockLockOrder,
+  type StockLockKey,
+  type StockLayerLockRow,
+} from './lock-order';
 
 /**
  * The fixed lock order of S20.
@@ -66,5 +72,73 @@ describe('the lock order of stock keys (S20)', () => {
     stockLockOrder(keys);
 
     expect(keys).toEqual([key('w2', 'p1'), key('w1', 'p1')]);
+  });
+});
+
+/**
+ * The one order of every layer lock (S20, S21).
+ *
+ * An exit locks the open layers of each of its keys and a reversal locks the layers of a
+ * document, so both classes of writer take a multi-key document in the same direction:
+ * the key of `compareStockKeys`, then the FIFO order of S19 inside the key.
+ */
+function layer(input: {
+  readonly productId: string;
+  readonly variantId: string | null;
+  readonly receivedAt: string;
+  readonly id: string;
+}): StockLayerLockRow {
+  return {
+    warehouseId: 'w1',
+    productId: input.productId,
+    variantId: input.variantId,
+    receivedAt: new Date(input.receivedAt),
+    id: input.id,
+  };
+}
+
+const layers: readonly StockLayerLockRow[] = [
+  // The ids are in the opposite order of the keys on purpose: the plan was `id` order.
+  layer({ productId: 'p2', variantId: 'v1', receivedAt: '2026-01-01T00:00:00Z', id: 'm1' }),
+  layer({ productId: 'p1', variantId: 'v1', receivedAt: '2026-01-03T00:00:00Z', id: 'a2' }),
+  layer({ productId: 'p1', variantId: null, receivedAt: '2026-01-02T00:00:00Z', id: 'z2' }),
+  layer({ productId: 'p1', variantId: 'v1', receivedAt: '2026-01-02T00:00:00Z', id: 'a1' }),
+  layer({ productId: 'p1', variantId: null, receivedAt: '2026-01-01T00:00:00Z', id: 'z1' }),
+];
+
+describe('the lock order of the layers (S20, S21)', () => {
+  it('takes a multi-key document key by key and oldest first inside the key', () => {
+    const ordered = [...layers].sort(compareStockLayers);
+
+    expect(ordered.map((row) => row.id)).toEqual(['z1', 'z2', 'a1', 'a2', 'm1']);
+  });
+
+  it('puts the key before the receipt instant of another key', () => {
+    // `m1` was received before every layer of `p1`, and still belongs to a later key.
+    const newest = layer({
+      productId: 'p1',
+      variantId: null,
+      receivedAt: '2026-02-01T00:00:00Z',
+      id: 'z9',
+    });
+    expect(compareStockLayers(newest, layers[0] as StockLayerLockRow)).toBeLessThan(0);
+  });
+
+  it('uses the id to order the layers a receipt received at the same instant', () => {
+    const first = layer({
+      productId: 'p1',
+      variantId: 'v1',
+      receivedAt: '2026-01-01T00:00:00Z',
+      id: 'b',
+    });
+    const second = layer({
+      productId: 'p1',
+      variantId: 'v1',
+      receivedAt: '2026-01-01T00:00:00Z',
+      id: 'a',
+    });
+
+    expect(compareStockLayers(first, second)).toBeGreaterThan(0);
+    expect(compareStockLayers(first, first)).toBe(0);
   });
 });

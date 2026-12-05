@@ -54,6 +54,41 @@ export function compareStockKeys(left: StockLockKey, right: StockLockKey): numbe
 }
 
 /**
+ * One stored cost layer as the layer locks see it: the key it belongs to, the instant it
+ * was received and its id (S19).
+ */
+export interface StockLayerLockRow extends StockLockKey {
+  readonly receivedAt: Date;
+  readonly id: string;
+}
+
+/**
+ * The one order of **every** layer lock of the module (S20, S21).
+ *
+ * An exit locks the open layers key by key and a reversal locks the layers of one
+ * document, or the layers its kardex rows name, so both classes of writer take a
+ * multi-key document in the same direction: the stock key of `compareStockKeys` first
+ * (warehouse, product, variant, a missing variant first) and then the FIFO order of S19
+ * inside the key (`receivedAt`, then `id`). Without one total order two writers could
+ * take two layers of the same document in opposite directions and PostgreSQL would abort
+ * one of them with `40P01`.
+ *
+ * The layers of one receipt share its instant, which is why the id tiebreak is what makes
+ * the order total.
+ */
+export function compareStockLayers(left: StockLayerLockRow, right: StockLayerLockRow): number {
+  const key = compareStockKeys(left, right);
+  if (key !== 0) {
+    return key;
+  }
+  const received = left.receivedAt.getTime() - right.receivedAt.getTime();
+  if (received !== 0) {
+    return received;
+  }
+  return compareIds(left.id, right.id);
+}
+
+/**
  * Sorts the keys of one transaction and drops the repeats, so every balance row is
  * locked exactly once and always in the same direction (S20). The list it receives is
  * left untouched.

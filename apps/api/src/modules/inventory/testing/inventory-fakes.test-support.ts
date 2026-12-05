@@ -67,6 +67,7 @@ import type {
   WarehouseRepository,
 } from '../application/ports/warehouse.repository';
 import type { Clock } from '../domain/ports/clock.port';
+import { compareStockLayers } from '../domain/lock-order';
 import {
   DuplicateWarehouseNameError,
   DocumentAlreadyReversedError,
@@ -484,11 +485,9 @@ export class FakeStockLayerRepository implements StockLayerRepository {
       this.store.layers
         .filter((layer) => matchesKey(layer, key))
         .filter((layer) => Number(layer.quantityRemaining) > 0)
-        .sort((left, right) =>
-          `${left.receivedAt.toISOString()}|${left.id}`.localeCompare(
-            `${right.receivedAt.toISOString()}|${right.id}`,
-          ),
-        )
+        // S19, S20: the FIFO order inside the key, which is the tail of the one layer
+        // lock order of `compareStockLayers`.
+        .sort(compareStockLayers)
         .map((layer) => ({ ...layer })),
     );
   }
@@ -508,7 +507,8 @@ export class FakeStockLayerRepository implements StockLayerRepository {
     return Promise.resolve(
       this.store.layers
         .filter((layer) => layer.businessId === businessId && layer.documentId === documentId)
-        .sort((left, right) => (left.id < right.id ? -1 : 1))
+        // S20, S21: the one layer lock order, key by key and oldest first.
+        .sort(compareStockLayers)
         .map((layer) => ({ ...layer })),
     );
   }
@@ -517,7 +517,8 @@ export class FakeStockLayerRepository implements StockLayerRepository {
     return Promise.resolve(
       this.store.layers
         .filter((layer) => layer.businessId === businessId && ids.includes(layer.id))
-        .sort((left, right) => (left.id < right.id ? -1 : 1))
+        // S20, S21: the very same order as `lockByDocument`.
+        .sort(compareStockLayers)
         .map((layer) => ({ ...layer })),
     );
   }

@@ -326,3 +326,81 @@ describe('concurrent reversals of one document (S21)', () => {
     expect(rows.rows[0]?.reverse).toBe(receipt.id);
   }, 90_000);
 });
+
+/**
+ * The layers of one document are what a reversal locks, and the exit and the reversal of a
+ * multi-line receipt lock the same rows of two stock keys. This is the case the one layer
+ * lock order of S20 exists for: key by key (warehouse, product, variant) and oldest first
+ * inside the key, for the by-key, by-document and by-ids reads alike. Two writers that
+ * took two layers of that document in opposite directions would make PostgreSQL abort one
+ * with `40P01`, which the API would answer as a `500`, and the movement would be lost.
+ *
+ * Each round posts two receipts of the same two keys, so every key holds two layers and the
+ * exit can consume the layer the reversal wants back whichever of them gets there first:
+ * the exit takes the oldest layer and the reversal of that older receipt needs its layers
+ * whole.
+ *
+ * The two requests use two different manager sessions on purpose (the `owner` and the
+ * `admin` user of the seed): the same actor row would serialise them and the layer locks
+ * would never be exercised together.
+ */
+describe('a reversal racing an exit over the same layers (S20, S21)', () => {
+  it('never answers a 5xx and keeps the balances equal to the kardex', async () => {
+    const { h, owner, warehouse, unit, cookies } = await seed();
+    const first = await h.createProduct(owner, { sku: 'A-001', name: 'A', baseUnitId: unit });
+    const second = await h.createProduct(owner, { sku: 'B-001', name: 'B', baseUnitId: unit });
+    const reversalSession = cookies[1] as string;
+    const exitSession = cookies[2] as string;
+
+    for (let round = 0; round < 20; round += 1) {
+      // Two layers per key: `older` is the document this round reverses, and the exit
+      // consumes its layers while the reversal wants them back.
+      const older = documentOf(
+        await h.postDocument(
+          owner,
+          receiptBody(warehouse.id, [line(first.id, '5', '10'), line(second.id, '5', '10')]),
+        ),
+      );
+      documentOf(
+        await h.postDocument(
+          owner,
+          receiptBody(warehouse.id, [line(first.id, '5', '12'), line(second.id, '5', '12')]),
+        ),
+      );
+
+      const [reversal, exit] = await Promise.all([
+        h.postReversal(reversalSession, older.id, 'Se capturó dos veces'),
+        h.postDocument(
+          exitSession,
+          exitBody(warehouse.id, [exitLine(first.id, '2'), exitLine(second.id, '2')]),
+        ),
+      ]);
+
+      // A deadlock would surface as a 500 (and lose the movement): the contract only has
+      // 201 for a posting and 409 for the legitimate refusal of the loser of the race.
+      expect([reversal.status, exit.status].filter((status) => status >= 500)).toEqual([]);
+      expect([201, 409]).toContain(reversal.status);
+      expect([201, 409]).toContain(exit.status);
+      if (reversal.status === 409) {
+        expect(errorOf(reversal).message).toBe(INVENTORY_ERROR_MESSAGES.reversalLayersConsumed);
+      }
+      if (exit.status === 409) {
+        expect(errorOf(exit).message).toBe(INVENTORY_ERROR_MESSAGES.insufficientStock);
+      }
+
+      // S18: after every round the balance is the sum of the kardex rows of its key and no
+      // layer went out of its own range.
+      const stored = await h.target.query<{ mismatched: number; out_of_range: number }>(
+        `select (select count(*)::int from inventory_stock_balance b
+                   where b.quantity <> coalesce((select sum(k.quantity) from inventory_kardex k
+                     where k.business_id = b.business_id
+                       and k.warehouse_id = b.warehouse_id
+                       and k.product_id = b.product_id
+                       and k.variant_id is not distinct from b.variant_id), 0)) as mismatched,
+                (select count(*)::int from inventory_layer
+                   where quantity_remaining < 0 or quantity_remaining > quantity_received) as out_of_range`,
+      );
+      expect({ round, ...stored.rows[0] }).toEqual({ round, mismatched: 0, out_of_range: 0 });
+    }
+  }, 180_000);
+});

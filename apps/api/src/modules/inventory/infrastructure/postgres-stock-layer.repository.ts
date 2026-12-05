@@ -17,6 +17,15 @@ import { inventoryLayer } from './inventory.schema';
  * received: nothing has consumed it yet. An exit (T18) will write the remainder back
  * under the balance lock, which is why the table grants `UPDATE` and no `DELETE`.
  *
+ * **One order for every layer lock of the module** (S20, S21): `warehouse_id`,
+ * `product_id`, `variant_id` (a missing variant first), then `received_at` and `id`, all
+ * ascending — the key order of `domain/lock-order.ts` followed by the FIFO order of S19.
+ * The exit takes the open layers of each of its keys, and a reversal takes the layers of
+ * one document or the ones its kardex rows name, so all three locked reads below must
+ * take a multi-key document in this same direction: two writers that took two layers of
+ * it in opposite order would deadlock (`40P01`) and lose a valid movement. It is exactly
+ * the order of `compareStockLayers` in the domain, which the fake sorts with.
+ *
  * `list` is the FIFO order of S19 — `received_at`, then `id`, both ascending — over the
  * layers that still have something left, filtered by the stock key and capped at the
  * contract's page maximum. A layer at zero stays for history and leaves this read,
@@ -35,6 +44,19 @@ const columns = {
   unitCost: inventoryLayer.unitCost,
   currency: inventoryLayer.currency,
 };
+
+/** The one order of every layer lock (S20): the key, then the FIFO tail of the key. */
+function lockOrder() {
+  return [
+    asc(inventoryLayer.warehouseId),
+    asc(inventoryLayer.productId),
+    // A product-level key sorts before every variant of the product, like
+    // `compareStockLayers` folds a missing variant (S20).
+    sql`${inventoryLayer.variantId} asc nulls first`,
+    asc(inventoryLayer.receivedAt),
+    asc(inventoryLayer.id),
+  ] as const;
+}
 
 function variantPredicate(variantId: string | null) {
   return variantId === null
@@ -116,9 +138,10 @@ export class PostgresStockLayerRepository implements StockLayerRepository {
           sql`${inventoryLayer.quantityRemaining} > 0`,
         ),
       )
-      // S19, S20: FIFO order and the order the lock is taken in, so two postings of
-      // one key never wait for each other in a cycle.
-      .orderBy(asc(inventoryLayer.receivedAt), asc(inventoryLayer.id))
+      // S19, S20: the key order and the FIFO order inside the key, which is the head of
+      // the one layer lock order below, so an exit and a reversal of one multi-key
+      // document take the layers in the same direction.
+      .orderBy(...lockOrder())
       .for('update');
   }
 
@@ -142,8 +165,9 @@ export class PostgresStockLayerRepository implements StockLayerRepository {
       .where(
         and(eq(inventoryLayer.businessId, businessId), eq(inventoryLayer.documentId, documentId)),
       )
-      // One order for every writer of the class: `id` ascending (S20).
-      .orderBy(asc(inventoryLayer.id))
+      // S20, S21: the one layer lock order of the module, never `id` alone: the exit
+      // takes the layers key by key and a document can hold several keys.
+      .orderBy(...lockOrder())
       .for('update');
   }
 
@@ -156,7 +180,8 @@ export class PostgresStockLayerRepository implements StockLayerRepository {
       .select(columns)
       .from(inventoryLayer)
       .where(and(eq(inventoryLayer.businessId, businessId), inArray(inventoryLayer.id, [...ids])))
-      .orderBy(asc(inventoryLayer.id))
+      // S20, S21: the very same order as `lockByDocument`.
+      .orderBy(...lockOrder())
       .for('update');
   }
 

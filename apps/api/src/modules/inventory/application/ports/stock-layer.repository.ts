@@ -55,8 +55,9 @@ export interface StockLayerRepository {
    *
    * The lock is taken **after** the balance row of the key: a concurrent exit waits on
    * the balance and reads the remainders the previous one committed, so the same layer
-   * quantity is never consumed twice. The order is the FIFO order, so two postings of
-   * one key take their layer locks in the same direction.
+   * quantity is never consumed twice. The order is the FIFO order of the key, which is
+   * the tail of the one layer lock order of `lockByDocument`, so an exit and the reversal
+   * of a multi-line document take the layers in the same direction.
    */
   lockOpenByKey(key: StockKey): Promise<readonly StockLayerRow[]>;
   /**
@@ -69,18 +70,24 @@ export interface StockLayerRepository {
    */
   findLatestByKey(key: StockKey): Promise<StockLayerRow | undefined>;
   /**
-   * Every layer one document created, locked `FOR UPDATE` in `id` order (S21).
+   * Every layer one document created, locked `FOR UPDATE` in the one layer lock order of
+   * the module (S20, S21): warehouse, product, variant (a missing variant first),
+   * `received_at`, `id`, all ascending.
    *
    * Reversing an entry consumes exactly these layers, and it must refuse when one of
-   * them is no longer whole, so it reads them under the lock the exit writers use.
+   * them is no longer whole, so it reads them under the lock the exit writers use. A
+   * document may name several keys, which is why the order is the key order of
+   * `lock-order.ts` and not `id` alone: an exit takes the same layers key by key, and two
+   * opposite directions would deadlock (`40P01`).
    */
   lockByDocument(documentId: string, businessId: string): Promise<readonly StockLayerRow[]>;
   /**
-   * The layers with those ids, locked `FOR UPDATE` in `id` order (S21).
+   * The layers with those ids, locked `FOR UPDATE` in the very same order as
+   * `lockByDocument` (S20, S21).
    *
    * Reversing an exit puts back what each kardex row took, layer by layer, and the
-   * kardex names the layers by id. The lock order is `id` ascending in both class
-   * helpers, and the balance rows of every key were taken first (S20).
+   * kardex names the layers by id. The three locked reads share one total order, and the
+   * balance rows of every key were taken first (S20).
    */
   lockByIds(businessId: string, ids: readonly string[]): Promise<readonly StockLayerRow[]>;
   /** Writes the remainder of a locked layer (S19, S21); a layer is never deleted. */

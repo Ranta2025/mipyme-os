@@ -161,7 +161,10 @@ export class StockReversalService {
         balances.set(keyOf(key), await this.deps.balances.lockOrCreate(stockKey));
       }
 
-      // S21, S19: the layers the original moved, locked under the balance locks.
+      // S20, S21: the layers of the document, locked in the one layer order of the
+      // module — the key (warehouse, product, variant) and then the FIFO order of the
+      // key — which is the direction the exit takes the same layers in, so neither can
+      // deadlock against the other.
       const layers = new Map<string, StockLayerRow>();
       if (documentSign(originalType) === 1) {
         // Reversing an entry takes back its own layers, so each must still be whole.
