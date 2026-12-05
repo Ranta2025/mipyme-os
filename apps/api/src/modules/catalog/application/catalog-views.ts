@@ -3,12 +3,16 @@ import type {
   CategorySummary,
   ComboComponentSummary,
   ComboSummary,
+  PriceListSummary,
+  PriceSummary,
   ProductSummary,
   UnitConversionSummary,
   UnitSummary,
   VariantSummary,
 } from '@mipyme-os/contracts';
 import type { Barcode, Category, Unit, UnitConversion, Variant } from '../domain/catalog-types';
+import type { Price } from '../domain/price';
+import type { PriceList } from '../domain/price-list';
 import { parseCatalogDecimal } from '../domain/quantity';
 import type { ComboComponentView } from './ports/combo.repository';
 import type { ProductWithUnit } from './ports/product.repository';
@@ -86,6 +90,38 @@ export function toVariantSummary(variant: Variant): VariantSummary {
     name: variant.name,
     attributes: variant.attributes,
     isActive: variant.isActive,
+  };
+}
+
+/** One price list in the shape of the contract (S35). */
+export function toPriceListSummary(list: PriceList): PriceListSummary {
+  return {
+    id: list.id,
+    name: list.name,
+    isDefault: list.isDefault,
+    isActive: list.isActive,
+  };
+}
+
+/**
+ * One price in the shape of the contract (S36, S37).
+ *
+ * The amount travels as the exact decimal string the column holds — the padded
+ * `19.99000000` of `numeric(24,8)` — so no digit is ever rounded and the panel
+ * shows the same value the database decided (S6). The instants travel as ISO 8601
+ * with timezone, and `validTo` is `null` while the price is open.
+ */
+export function toPriceSummary(price: Price): PriceSummary {
+  return {
+    id: price.id,
+    priceListId: price.priceListId,
+    productId: price.productId,
+    variantId: price.variantId,
+    unitId: price.unitId,
+    currency: price.currency,
+    amount: price.amount,
+    validFrom: price.validFrom.toISOString(),
+    validTo: price.validTo === null ? null : price.validTo.toISOString(),
   };
 }
 

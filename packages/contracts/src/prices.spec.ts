@@ -32,6 +32,7 @@ describe('price error codes and messages (S35-S39)', () => {
     expect(PRICE_ERROR_CODES).toEqual({
       duplicatePriceListName: 'CONFLICT',
       defaultPriceListCannotBeDeactivated: 'CONFLICT',
+      inactivePriceListCannotBeDefault: 'CONFLICT',
       overlappingPrice: 'CONFLICT',
       pastPriceCannotChange: 'CONFLICT',
       priceStartsInThePast: 'VALIDATION_ERROR',
@@ -49,9 +50,7 @@ describe('price error codes and messages (S35-S39)', () => {
   });
 
   it('gives every code a Spanish message of its own', () => {
-    expect(Object.keys(PRICE_ERROR_MESSAGES).sort()).toEqual(
-      Object.keys(PRICE_ERROR_CODES).sort(),
-    );
+    expect(Object.keys(PRICE_ERROR_MESSAGES).sort()).toEqual(Object.keys(PRICE_ERROR_CODES).sort());
     const messages = Object.values(PRICE_ERROR_MESSAGES);
     for (const message of messages) {
       expect(message.trim()).not.toBe('');
@@ -63,6 +62,9 @@ describe('price error codes and messages (S35-S39)', () => {
   it('spells out the refusals S35-S39 name (S35, S36, S37, S39)', () => {
     expect(PRICE_ERROR_MESSAGES.duplicatePriceListName).toMatch(/lista de precios/i);
     expect(PRICE_ERROR_MESSAGES.defaultPriceListCannotBeDeactivated).toMatch(/predeterminada/i);
+    // S35: an inactive list is never the default one, and the sentence says why.
+    expect(PRICE_ERROR_MESSAGES.inactivePriceListCannotBeDefault).toMatch(/predeterminada/i);
+    expect(PRICE_ERROR_MESSAGES.inactivePriceListCannotBeDefault).toMatch(/desactivada/i);
     expect(PRICE_ERROR_MESSAGES.overlappingPrice).toMatch(/período|periodo/i);
     expect(PRICE_ERROR_MESSAGES.priceStartsInThePast).toMatch(/pasado/i);
     expect(PRICE_ERROR_MESSAGES.pastPriceCannotChange).toMatch(/precio nuevo/i);

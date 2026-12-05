@@ -3,6 +3,8 @@ import {
   unknownBarcode,
   unknownCategory,
   unknownConversion,
+  unknownPrice,
+  unknownPriceList,
   unknownProduct,
   unknownUnit,
   unknownVariant,
@@ -52,6 +54,24 @@ export function conversionIdOf(value: string): string {
   const id = normalizeCatalogUuid(value);
   if (id === undefined) {
     throw unknownConversion();
+  }
+  return id;
+}
+
+/** The id of a price list (S35): a malformed one is not a list of the business. */
+export function priceListIdOf(value: string): string {
+  const id = normalizeCatalogUuid(value);
+  if (id === undefined) {
+    throw unknownPriceList();
+  }
+  return id;
+}
+
+/** The id of one price of the history (S37). */
+export function priceIdOf(value: string): string {
+  const id = normalizeCatalogUuid(value);
+  if (id === undefined) {
+    throw unknownPrice();
   }
   return id;
 }

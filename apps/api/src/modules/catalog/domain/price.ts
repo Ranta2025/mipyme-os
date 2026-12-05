@@ -7,6 +7,7 @@ import {
   type MoneyAmountInput,
 } from '../../../kernel/money';
 import {
+  CATALOG_ERROR_MESSAGES,
   PRICE_AMOUNT_MAX_INTEGER_DIGITS,
   PRICE_VALIDATION_MESSAGES,
 } from '@mipyme-os/contracts';
@@ -142,17 +143,21 @@ export function assertPriceAmount(input: PriceAmountInput): Money {
 }
 
 /**
- * Reads an instant of a price body (S36): an ISO 8601 value with a timezone.
+ * Reads an instant of a price body or of the resolution query (S36, S38): an ISO
+ * 8601 value with a timezone.
  *
  * @throws CatalogValidationError with the message and the field of the instant,
- * so the form shows it next to the right input.
+ * so the form shows it next to the right input. The `at` of a resolution has no
+ * message of its own in the contract, so it answers the neutral one.
  */
-export function parsePriceInstant(value: unknown, field: 'validFrom' | 'validTo'): Date {
+export function parsePriceInstant(value: unknown, field: 'validFrom' | 'validTo' | 'at'): Date {
   const invalid = (): CatalogValidationError =>
     new CatalogValidationError(
       field === 'validFrom'
         ? PRICE_VALIDATION_MESSAGES.priceValidFromInvalid
-        : PRICE_VALIDATION_MESSAGES.priceValidToInvalid,
+        : field === 'validTo'
+          ? PRICE_VALIDATION_MESSAGES.priceValidToInvalid
+          : CATALOG_ERROR_MESSAGES.validation,
       field,
     );
 

@@ -1,5 +1,10 @@
 import { UnauthorizedException } from '@nestjs/common';
-import { CATALOG_ERROR_CODES, CATALOG_ERROR_MESSAGES, type FieldError } from '@mipyme-os/contracts';
+import {
+  CATALOG_ERROR_CODES,
+  CATALOG_ERROR_MESSAGES,
+  PRICE_ERROR_MESSAGES,
+  type FieldError,
+} from '@mipyme-os/contracts';
 import { ApiErrorException } from '../../../platform/http/api-error.exception';
 import { VALIDATION_ERROR, describeStatus } from '../../../platform/http/error-envelope';
 import {
@@ -39,6 +44,24 @@ import {
   VariantlessComboComponentError,
   VariantRequiresStockableProductError,
 } from '../domain/catalog-errors';
+import {
+  DefaultPriceListDeactivationError,
+  DuplicatePriceListNameError,
+  InactivePriceListCannotBeDefaultError,
+  InvalidPriceAmountError,
+  InvalidPriceCurrencyError,
+  OverlappingPriceError,
+  PastPriceCannotChangeError,
+  PriceEndBeforeStartError,
+  PriceEndInThePastError,
+  PriceStartsInThePastError,
+  PriceUnitNotConvertibleError,
+  PriceVariantForeignError,
+  PriceVariantNotAllowedError,
+  PriceVariantRequiredError,
+  UnknownPriceError,
+  UnknownPriceListError,
+} from '../domain/price-errors';
 
 /**
  * Catalog failures in their HTTP shape (S8-S12).
@@ -93,6 +116,16 @@ export function unknownVariant(): ApiErrorException {
 
 export function unknownBarcode(): ApiErrorException {
   return notFound(CATALOG_ERROR_MESSAGES.unknownBarcode);
+}
+
+/** 404 of a price list the business does not have (S35). */
+export function unknownPriceList(): ApiErrorException {
+  return notFound(PRICE_ERROR_MESSAGES.unknownPriceList);
+}
+
+/** 404 of a price the business does not have (S37). */
+export function unknownPrice(): ApiErrorException {
+  return notFound(PRICE_ERROR_MESSAGES.unknownPrice);
 }
 
 /**
@@ -207,6 +240,44 @@ export function throwCatalogError(error: unknown): never {
   }
   if (error instanceof UnknownConversionError) {
     throw notFound(error.message);
+  }
+  // S35, S37: no such list or price in the session's business (404).
+  if (error instanceof UnknownPriceListError || error instanceof UnknownPriceError) {
+    throw notFound(error.message);
+  }
+  // S35: the stored state refuses the change; the client fixes the flags first, so
+  // these are 409s next to the field that produced each one.
+  if (error instanceof DuplicatePriceListNameError) {
+    throw conflict(error.message, 'name');
+  }
+  if (error instanceof DefaultPriceListDeactivationError) {
+    throw conflict(error.message);
+  }
+  if (error instanceof InactivePriceListCannotBeDefaultError) {
+    throw conflict(error.message);
+  }
+  // S36, S37: the range of the price conflicts with the stored history.
+  if (error instanceof OverlappingPriceError || error instanceof PastPriceCannotChangeError) {
+    throw conflict(error.message);
+  }
+  // S36, S37: the body of the price is refused next to the input it belongs to.
+  if (error instanceof PriceStartsInThePastError) {
+    throw invalidField('validFrom', error.message);
+  }
+  if (error instanceof PriceEndInThePastError || error instanceof PriceEndBeforeStartError) {
+    throw invalidField('validTo', error.message);
+  }
+  if (error instanceof PriceUnitNotConvertibleError) {
+    throw invalidField('unitId', error.message);
+  }
+  if (error instanceof PriceVariantNotAllowedError || error instanceof PriceVariantForeignError) {
+    throw invalidField('variantId', error.message);
+  }
+  if (error instanceof PriceVariantRequiredError) {
+    throw invalidField('productId', error.message);
+  }
+  if (error instanceof InvalidPriceAmountError || error instanceof InvalidPriceCurrencyError) {
+    throw invalidField(error.field, error.message);
   }
   if (error instanceof CatalogForbiddenError) {
     throw forbidden();

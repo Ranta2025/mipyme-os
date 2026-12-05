@@ -3,14 +3,19 @@ import {
   CATALOG_PAGE_DEFAULT_LIMIT,
   CATALOG_PAGE_MAX_LIMIT,
   CATALOG_VALIDATION_MESSAGES,
+  PRICE_VALIDATION_MESSAGES,
   type CatalogField,
   type CreateBarcodeRequest,
   type CreateCategoryRequest,
+  type CreatePriceListRequest,
+  type CreatePriceRequest,
   type CreateProductRequest,
   type CreateUnitConversionRequest,
   type CreateUnitRequest,
   type CreateVariantRequest,
+  type EndPriceRequest,
   type FieldError,
+  type RenamePriceListRequest,
   type UpdateCategoryRequest,
   type UpdateProductRequest,
   type UpdateUnitConversionRequest,
@@ -39,6 +44,9 @@ import {
 } from '../domain/catalog-types';
 import { assertPositiveFactor } from '../domain/quantity';
 import { assertVariantName, assertVariantSku, normalizeVariantAttributes } from '../domain/variant';
+import { assertPriceListName } from '../domain/price-list';
+import { assertPriceAmount, assertPriceCurrency, parsePriceInstant } from '../domain/price';
+import { InvalidPriceAmountError, InvalidPriceCurrencyError } from '../domain/price-errors';
 
 /**
  * Bodies and query strings of the catalog endpoints (S8-S11).
@@ -399,6 +407,240 @@ export function parseProductListQuery(query: unknown): ProductListQuery {
     reject([{ field: 'cursor', message: CATALOG_QUERY_MESSAGES.cursorInvalid }]);
   }
   return { limit, cursor };
+}
+
+/**
+ * `POST /catalog/price-lists` (S35): the name is trimmed and bounded by the domain,
+ * because it is the value the case-insensitive unique index of the business holds.
+ */
+export function parseCreatePriceListRequest(body: unknown): CreatePriceListRequest {
+  return { name: parsePriceListName(body) };
+}
+
+/** `PATCH /catalog/price-lists/:priceListId` (S35): only the name travels. */
+export function parseRenamePriceListRequest(body: unknown): RenamePriceListRequest {
+  return { name: parsePriceListName(body) };
+}
+
+function parsePriceListName(body: unknown): string {
+  const values = source(body);
+  const issues: Issue[] = [];
+  let name = '';
+  collect(issues, () => {
+    name = assertPriceListName(text(values, 'name'));
+  });
+  reject(issues);
+  return name;
+}
+
+/**
+ * `POST /catalog/prices` (S36, S37).
+ *
+ * The shape is checked here and the rules that need stored rows — the unit
+ * conversion, the variant of the product, the open price of the key — stay in the
+ * use case. The amount and the currency go through the domain parser, so the form
+ * gets the Spanish message of the contract next to `amount` or `currency` instead
+ * of one neutral sentence for the whole body.
+ */
+export function parseCreatePriceRequest(body: unknown): CreatePriceRequest {
+  const values = source(body);
+  const issues: Issue[] = [];
+  const priceListId =
+    reference(values, 'priceListId', 'priceListId', issues, { optional: false }) ?? '';
+  const productId = reference(values, 'productId', 'productId', issues, { optional: false }) ?? '';
+  const variantId = reference(values, 'variantId', 'variantId', issues, { optional: true }) ?? null;
+  const unitId = reference(values, 'unitId', 'unitId', issues, { optional: false }) ?? '';
+  const { amount, currency } = priceAmountOf(values, issues);
+  const validFrom = priceInstantOf(values, 'validFrom', issues, true) ?? '';
+  const validTo = priceInstantOf(values, 'validTo', issues, false);
+
+  reject(issues);
+  return { priceListId, productId, variantId, unitId, currency, amount, validFrom, validTo };
+}
+
+/** `POST /catalog/prices/:priceId/end` (S37): the instant the price stops. */
+export function parseEndPriceRequest(body: unknown): EndPriceRequest {
+  const values = source(body);
+  const issues: Issue[] = [];
+  const validTo = priceInstantOf(values, 'validTo', issues, true) ?? '';
+  reject(issues);
+  return { validTo };
+}
+
+/** Filters of `GET /catalog/prices?priceListId=…` (S36, S37). */
+export interface PriceListQueryValues {
+  readonly priceListId: string;
+  readonly productId?: string;
+  readonly variantId?: string;
+  readonly at?: Date;
+  readonly limit: number;
+}
+
+/**
+ * `GET /catalog/prices?priceListId=…&productId=…&variantId=…&at=…&limit=…` (S36).
+ *
+ * The list is required: a page of every price of the business would be neither
+ * bounded nor useful to a screen. The limit is capped like the product page, and an
+ * unreadable instant is a `400` — answering the whole history instead would look
+ * like an empty period.
+ */
+export function parsePriceListQuery(query: unknown): PriceListQueryValues {
+  const values = source(query);
+  const issues: Issue[] = [];
+  const priceListId =
+    reference(values, 'priceListId', 'priceListId', issues, { optional: false }) ?? '';
+  const productId = reference(values, 'productId', 'productId', issues, { optional: true });
+  const variantId = reference(values, 'variantId', 'variantId', issues, { optional: true });
+  const at = queryInstantOf(values, issues);
+  const limit = limitOf(values);
+  reject(issues);
+  return {
+    priceListId,
+    limit,
+    ...(productId === null || productId === undefined ? {} : { productId }),
+    ...(variantId === null || variantId === undefined ? {} : { variantId }),
+    ...(at === undefined ? {} : { at }),
+  };
+}
+
+/**
+ * `GET /catalog/prices/resolve?…` (S38): what a sale asks for.
+ *
+ * The product, the unit and the currency are required; the variant, the instant and
+ * the list are optional, and an absent instant means "now" and an absent list means
+ * "the default list" — the use case decides both, so no clock is read here.
+ */
+export interface PriceResolutionQueryValues {
+  readonly productId: string;
+  readonly variantId: string | null;
+  readonly unitId: string;
+  readonly currency: string;
+  /** Absent means the clock instant (S38). */
+  readonly at?: string;
+  /** Absent or `null` means the default list (S35, S38). */
+  readonly priceListId: string | null;
+}
+
+export function parsePriceResolutionQuery(query: unknown): PriceResolutionQueryValues {
+  const values = source(query);
+  const issues: Issue[] = [];
+  const productId = reference(values, 'productId', 'productId', issues, { optional: false }) ?? '';
+  const variantId = reference(values, 'variantId', 'variantId', issues, { optional: true });
+  const unitId = reference(values, 'unitId', 'unitId', issues, { optional: false }) ?? '';
+  const priceListId = reference(values, 'priceListId', 'priceListId', issues, { optional: true });
+  const at = queryInstantOf(values, issues);
+  const currency = currencyOf(values, issues);
+  reject(issues);
+  return {
+    productId,
+    unitId,
+    currency,
+    at: at === undefined ? undefined : at.toISOString(),
+    variantId: variantId ?? null,
+    priceListId: priceListId ?? null,
+  };
+}
+
+/** The amount and the currency of a price body, through the domain (S36). */
+function priceAmountOf(
+  values: Record<string, unknown>,
+  issues: Issue[],
+): { readonly amount: string; readonly currency: string } {
+  let currency = '';
+  try {
+    currency = assertPriceCurrency(values['currency']);
+  } catch (error) {
+    if (error instanceof InvalidPriceCurrencyError) {
+      issues.push({ field: 'currency', message: error.message });
+    } else {
+      throw error;
+    }
+  }
+
+  const rawAmount = values['amount'];
+  if (rawAmount === undefined || rawAmount === null || rawAmount === '') {
+    issues.push({ field: 'amount', message: PRICE_VALIDATION_MESSAGES.priceAmountRequired });
+    return { amount: '', currency };
+  }
+  if (currency === '') {
+    // A missing amount was answered above; a broken currency is the one the person
+    // has to fix first anyway, and an amount cannot be judged without it.
+    return { amount: '', currency };
+  }
+  try {
+    return { amount: assertPriceAmount({ amount: rawAmount, currency }).amount, currency };
+  } catch (error) {
+    if (error instanceof InvalidPriceAmountError) {
+      issues.push({ field: 'amount', message: error.message });
+      return { amount: '', currency };
+    }
+    if (error instanceof InvalidPriceCurrencyError) {
+      issues.push({ field: 'currency', message: error.message });
+      return { amount: '', currency };
+    }
+    throw error;
+  }
+}
+
+/** The currency of the resolution query, through the domain (S36). */
+function currencyOf(values: Record<string, unknown>, issues: Issue[]): string {
+  try {
+    return assertPriceCurrency(values['currency']);
+  } catch (error) {
+    if (error instanceof InvalidPriceCurrencyError) {
+      issues.push({ field: 'currency', message: error.message });
+      return '';
+    }
+    throw error;
+  }
+}
+
+/** The instant of a price body, as the string the use case parses (S36, S37). */
+function priceInstantOf(
+  values: Record<string, unknown>,
+  name: 'validFrom' | 'validTo',
+  issues: Issue[],
+  required: boolean,
+): string | null {
+  const raw = values[name];
+  if (raw === undefined || raw === null) {
+    if (required) {
+      issues.push({
+        field: name,
+        message:
+          name === 'validFrom'
+            ? PRICE_VALIDATION_MESSAGES.priceValidFromRequired
+            : PRICE_VALIDATION_MESSAGES.priceValidToInvalid,
+      });
+    }
+    return null;
+  }
+  collect(issues, () => {
+    parsePriceInstant(raw, name);
+  });
+  return typeof raw === 'string' ? raw.trim() : '';
+}
+
+/** The optional `at` of a read (S38): absent means the clock decides. */
+function queryInstantOf(values: Record<string, unknown>, issues: Issue[]): Date | undefined {
+  const raw = values['at'];
+  if (raw === undefined || raw === null || raw === '') {
+    return undefined;
+  }
+  let instant: Date | undefined;
+  collect(issues, () => {
+    instant = parsePriceInstant(raw, 'at');
+  });
+  return instant;
+}
+
+/** The page size of a price read, capped like the product page (S36). */
+function limitOf(values: Record<string, unknown>): number {
+  const rawLimit = typeof values['limit'] === 'string' ? values['limit'].trim() : '';
+  const parsed = Number(rawLimit);
+  return rawLimit !== '' && Number.isInteger(parsed) && parsed >= 1
+    ? Math.min(parsed, CATALOG_PAGE_MAX_LIMIT)
+    : CATALOG_PAGE_DEFAULT_LIMIT;
 }
 
 /** `POST /catalog/products/:productId/variants` (S30). */

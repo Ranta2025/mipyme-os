@@ -117,6 +117,18 @@ describe('every registered route declares how it is protected (S12)', () => {
         'VariantsController.reactivate',
         'ProductComboController.get',
         'ProductComboController.replace',
+        'PriceListsController.list',
+        'PriceListsController.create',
+        'PriceListsController.get',
+        'PriceListsController.rename',
+        'PriceListsController.makeDefault',
+        'PriceListsController.deactivate',
+        'PriceListsController.reactivate',
+        'PricesController.list',
+        'PricesController.resolve',
+        'PricesController.get',
+        'PricesController.set',
+        'PricesController.end',
       ]),
     );
   });
@@ -191,6 +203,20 @@ describe('every registered route declares how it is protected (S12)', () => {
       'VariantsController.reactivate': { kind: 'permission', permission: 'manageCatalog' },
       'ProductComboController.get': { kind: 'permission', permission: 'viewCatalog' },
       'ProductComboController.replace': { kind: 'permission', permission: 'manageCatalog' },
+      // S39: reading a list or a price is `viewCatalog`; every price write is
+      // `managePrices`, which only the owner carries.
+      'PriceListsController.list': { kind: 'permission', permission: 'viewCatalog' },
+      'PriceListsController.get': { kind: 'permission', permission: 'viewCatalog' },
+      'PriceListsController.create': { kind: 'permission', permission: 'managePrices' },
+      'PriceListsController.rename': { kind: 'permission', permission: 'managePrices' },
+      'PriceListsController.makeDefault': { kind: 'permission', permission: 'managePrices' },
+      'PriceListsController.deactivate': { kind: 'permission', permission: 'managePrices' },
+      'PriceListsController.reactivate': { kind: 'permission', permission: 'managePrices' },
+      'PricesController.list': { kind: 'permission', permission: 'viewCatalog' },
+      'PricesController.resolve': { kind: 'permission', permission: 'viewCatalog' },
+      'PricesController.get': { kind: 'permission', permission: 'viewCatalog' },
+      'PricesController.set': { kind: 'permission', permission: 'managePrices' },
+      'PricesController.end': { kind: 'permission', permission: 'managePrices' },
       'SessionController.changePassword': { kind: 'any-signed-in' },
       'SessionController.logout': { kind: 'any-signed-in' },
       'SessionController.session': { kind: 'any-signed-in' },
@@ -273,9 +299,25 @@ describe('every registered route declares how it is protected (S12)', () => {
     // S32: the component list of a combo is read and replaced as one thing, under
     // its product.
     expect(byController('ProductComboController')).toEqual(['/', '/'].sort());
+    // S35: the lists and the action that moves the default flag.
+    expect(byController('PriceListsController')).toEqual(
+      [
+        '/',
+        '/',
+        ':priceListId',
+        ':priceListId',
+        ':priceListId/default',
+        ':priceListId/deactivate',
+        ':priceListId/reactivate',
+      ].sort(),
+    );
+    // S36, S38: `resolve` is a static route the API declares before `:priceId`.
+    expect(byController('PricesController')).toEqual(
+      ['/', 'resolve', ':priceId', '/', ':priceId/end'].sort(),
+    );
   });
 
-  it('leaves no catalog route public and gives each one of the two capabilities (S12)', () => {
+  it('leaves no catalog route public and gives each one of the catalog capabilities (S12, S39)', () => {
     const catalogRoutes = routes.filter((route) =>
       [
         'CategoriesController',
@@ -285,15 +327,17 @@ describe('every registered route declares how it is protected (S12)', () => {
         'ProductVariantsController',
         'VariantsController',
         'ProductComboController',
+        'PriceListsController',
+        'PricesController',
       ].includes(route.controller),
     );
 
-    expect(catalogRoutes.length).toBeGreaterThanOrEqual(30);
+    expect(catalogRoutes.length).toBeGreaterThanOrEqual(42);
     for (const route of catalogRoutes) {
       expect(route.isPublic, `${route.controller}.${route.handler}`).toBe(false);
       expect(
         route.declaration?.kind === 'permission' &&
-          ['viewCatalog', 'manageCatalog'].includes(route.declaration.permission),
+          ['viewCatalog', 'manageCatalog', 'managePrices'].includes(route.declaration.permission),
         `${route.controller}.${route.handler}`,
       ).toBe(true);
     }

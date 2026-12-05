@@ -1,10 +1,7 @@
 import type { CatalogActor, CatalogActorRepository } from './ports/catalog-actor.repository';
 import type { CatalogPermission } from '../domain/catalog-permissions';
 import { catalogCan } from '../domain/catalog-permissions';
-import {
-  CatalogForbiddenError,
-  CatalogUnauthenticatedError,
-} from '../domain/catalog-errors';
+import { CatalogForbiddenError, CatalogUnauthenticatedError } from '../domain/catalog-errors';
 
 /**
  * The actor of a catalog request (S12).
@@ -68,4 +65,19 @@ export async function requireCatalogManager(
   session: CatalogSession,
 ): Promise<CatalogActor> {
   return await actorOf(actors, session, 'manageCatalog', true);
+}
+
+/**
+ * The actor of a price write (S16, S39): the row is locked for the rest of the
+ * unit and the role has to carry `managePrices`.
+ *
+ * It is the same check as `requireCatalogManager` with another capability: the
+ * owner alone edits prices, so an `admin` that may create the product answers the
+ * `403` of the contract here (S39).
+ */
+export async function requireCatalogPriceManager(
+  actors: CatalogActorRepository,
+  session: CatalogSession,
+): Promise<CatalogActor> {
+  return await actorOf(actors, session, 'managePrices', true);
 }

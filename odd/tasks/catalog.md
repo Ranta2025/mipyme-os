@@ -68,8 +68,8 @@ Objective: phase 1, Catalog and Inventory (one document, blocks C1-C3, I1-I2, th
   - T12 (S14, S29-S34) C2 docs: decision 0014 and README, after T11.
 - T5 (S28) UI mockups for the module, validated with the user before any web task. Also closes foundation T5.
 - C3 (S15, S16, S35-S40) price lists. Pending.
-  - T13 (S35-S40 data model) shared first: migration 0008, schema, contracts (capability `managePrices` owner only, DTOs, error codes, audit events), domain (validity ranges, price rules, resolution order), privilege map.
-  - T14 (S35-S39) API: lists, prices, resolution (public API in the module index and HTTP), audit, tests, after T13.
+  - T13 (S35-S40 data model) done e5cca76, shared first: migration 0008, schema, contracts (capability `managePrices` owner only, DTOs, error codes, audit events), domain (validity ranges, price rules, resolution order), privilege map.
+  - T14 (S35-S39) API: lists, prices, resolution (public API in the module index and HTTP), audit, tests, after T13. Done (commit recorded in the Log).
   - T15 (S15-S16, S35-S40) docs: decision 0015 and README, after T14.
 - T7 (S17-S22) I1 warehouses, lots, kardex, concurrency proofs.
 - T8 (S23-S27) I2 transfers, counts, shrinkage, lots, serials.
@@ -90,3 +90,4 @@ Each block ends with docs, independent verify and native review.
 - 2026-12-03: native review of C2 in four review-only slices (final state of each area; slice 1 whole exceeded the budget and was split): 1a migration 0007 and grants review-1148302b74d4a760, 1b contracts/schema/domain review-34bdf032fd60ae54, 2 application and repositories review-d8d5e13a186bdb11, 3 interface, wiring and tests see next line; all approved and acknowledged.
 - 2026-12-03: slice 3 review id: review-d8e41f08d2c99f0c. Open advisories (later work): the database does not tie `barcode.variant_id` or `component_variant_id` to the same product (services enforce it under locks); the SKU trigger can deadlock when one transaction writes two SKUs that another writes in the opposite order; an attribute named `__proto__` is silently dropped (use a null-prototype object); two concurrent invalid combo replacements naming each other can deadlock before validation (validate count, nesting and self-reference before taking component locks); `hasFractionalPart` has no unit test; combo quantities accept exponent notation such as `1e3`; a variant-against-variant SKU conflict says "producto".
 - 2026-12-03: C2 merged to main and pushed (dea984a) under the user's standing permission. C3 detailed into S35-S40 (orchestrator proposal following S4 and S16; `managePrices` owner only stays an assumption the user may change).
+- 2026-12-03: C3 T13 committed e5cca76 and T14 committed in the next commit (price lists and prices API, resolution exported as `resolveCatalogPrice` and `GET /api/v1/catalog/prices/resolve`; resolution answers `price: null` with 200 for unknown ids; `GET /price-lists/:id` added). Pending for C3: T15 docs (decision 0015, README), independent verify, native review in slices, merge and push. The user paused here to continue the work in the gentle-shell app.

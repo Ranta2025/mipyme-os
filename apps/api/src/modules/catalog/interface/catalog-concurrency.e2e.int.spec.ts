@@ -6,12 +6,15 @@ import {
   catalogBarcodePath,
   catalogCategoryPath,
   catalogProductBarcodesPath,
+  catalogPriceListDefaultPath,
   catalogProductComboPath,
   catalogUnitConversionsPath,
+  PRICE_ERROR_MESSAGES,
   type ApiErrorEnvelope,
   type CategoryListResponse,
   type CategoryResponse,
   type BarcodeResponse,
+  type PriceListResponse,
   type ProductResponse,
   type UnitConversionResponse,
   type UnitResponse,
@@ -739,5 +742,149 @@ describe('a barcode racing the first variant of its product (S6, S31)', () => {
       [product],
     );
     expect(variants?.rows[0]?.total).toBe(1);
+  });
+});
+
+/** A price list of the business (S35); the concurrency file has no other one. */
+async function createPriceList(
+  cookie: string,
+  name: string,
+): Promise<PriceListResponse['priceList']> {
+  const response = await request('POST', CATALOG_PATHS.priceLists, { cookie, body: { name } });
+  expect(response.status).toBe(201);
+  return (response.body as PriceListResponse).priceList;
+}
+
+/** A product of the business, counted in a unit the caller already has. */
+async function createStockableProduct(
+  cookie: string,
+  sku: string,
+  baseUnitId: string,
+): Promise<string> {
+  const response = await request('POST', CATALOG_PATHS.products, {
+    cookie,
+    body: {
+      sku,
+      name: sku,
+      categoryId: null,
+      baseUnitId,
+      type: 'stockable',
+      soldByWeight: false,
+    },
+  });
+  expect(response.status).toBe(201);
+  return (response.body as ProductResponse).product.id;
+}
+
+function priceBodyFor(
+  priceListId: string,
+  productId: string,
+  unitId: string,
+  amount: string,
+  validFrom: string,
+): Record<string, unknown> {
+  return {
+    priceListId,
+    productId,
+    variantId: null,
+    unitId,
+    currency: 'CUP',
+    amount,
+    validFrom,
+    validTo: null,
+  };
+}
+
+function inHours(hours: number): string {
+  return new Date(Date.now() + hours * 3_600_000).toISOString();
+}
+
+describe('concurrent price-list and price writes (S35, S36, S37)', () => {
+  it('leaves exactly one default list when two make-default requests run together', async () => {
+    const owner = await setup();
+    const first = await createPriceList(owner, 'Minorista');
+    const second = await createPriceList(owner, 'Mayorista');
+
+    // Both take every list row of the business `FOR UPDATE` in `id` order, so they
+    // serialise on the rows and the single statement that moves the flag runs one at
+    // a time: the partial unique index never sees two defaults (S35).
+    const [left, right] = await Promise.all([
+      request('POST', catalogPriceListDefaultPath(first.id), { cookie: owner, body: {} }),
+      request('POST', catalogPriceListDefaultPath(second.id), { cookie: owner, body: {} }),
+    ]);
+
+    expect([left.status, right.status]).toEqual([200, 200]);
+    const defaults = await target?.query<{ total: number }>(
+      'select count(*)::int as total from catalog_price_list where is_default',
+    );
+    expect(defaults?.rows[0]?.total).toBe(1);
+    // The last one to commit is the default; the flag is on exactly one list.
+    const stored = await target?.query<{ id: string }>(
+      'select id from catalog_price_list where is_default',
+    );
+    expect([first.id, second.id]).toContain(stored?.rows[0]?.id);
+    // One audit row per move that actually changed the flag.
+    const moved = await target?.query<{ total: number }>(
+      `select count(*)::int as total from catalog_audit_log where event = 'price_list_default_changed'`,
+    );
+    expect(moved?.rows[0]?.total).toBe(1);
+  });
+
+  it('never leaves two overlapping prices when two sets of one key run together', async () => {
+    const owner = await setup();
+    const unidad = await createUnit(owner, 'Unidad', 'u');
+    const product = await createStockableProduct(owner, 'CAM-001', unidad);
+    const list = await createPriceList(owner, 'Minorista');
+
+    const start = inHours(1);
+    const later = inHours(2);
+    const [left, right] = await Promise.all([
+      request('POST', CATALOG_PATHS.prices, {
+        cookie: owner,
+        body: priceBodyFor(list.id, product, unidad, '19.99', start),
+      }),
+      request('POST', CATALOG_PATHS.prices, {
+        cookie: owner,
+        body: priceBodyFor(list.id, product, unidad, '24.50', later),
+      }),
+    ]);
+
+    // No request ends in a 500: the loser either closes the winner's price or gets
+    // the `409` of the exclusion constraint (S36, S37).
+    for (const response of [left, right]) {
+      expect([201, 409]).toContain(response.status);
+    }
+    const winners = left.status === 201 ? 1 : 0;
+    expect(winners + (right.status === 201 ? 1 : 0)).toBeGreaterThanOrEqual(1);
+
+    const rows = await target?.query<{ total: number }>(
+      'select count(*)::int as total from catalog_price where product_id = $1',
+      [product],
+    );
+    expect(rows?.rows[0]?.total).toBe(winners + (right.status === 201 ? 1 : 0));
+
+    // The invariant S36 buys with the exclusion constraint: no two prices of one key
+    // overlap in time.
+    const overlaps = await target?.query<{ total: number }>(
+      `select count(*)::int as total
+         from catalog_price a
+         join catalog_price b
+           on a.business_id = b.business_id
+          and a.price_list_id = b.price_list_id
+          and a.product_id = b.product_id
+          and coalesce(a.variant_id, '00000000-0000-0000-0000-000000000000'::uuid)
+            = coalesce(b.variant_id, '00000000-0000-0000-0000-000000000000'::uuid)
+          and a.unit_id = b.unit_id
+          and a.currency = b.currency
+          and a.id < b.id
+          and tstzrange(a.valid_from, a.valid_to) && tstzrange(b.valid_from, b.valid_to)`,
+    );
+    expect(overlaps?.rows[0]?.total).toBe(0);
+    for (const response of [left, right]) {
+      if (response.status !== 409) {
+        continue;
+      }
+      expect(errorOf(response).message).toBe(PRICE_ERROR_MESSAGES.overlappingPrice);
+    }
   });
 });

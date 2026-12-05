@@ -144,10 +144,7 @@ export type CatalogPriceListAction = 'deactivate' | 'reactivate';
 export type CatalogPriceAction = 'end';
 
 /** Path of one price list, with or without its state action (S35). */
-export function catalogPriceListPath(
-  priceListId: string,
-  action?: CatalogPriceListAction,
-): string {
+export function catalogPriceListPath(priceListId: string, action?: CatalogPriceListAction): string {
   const base = `${API_V1_BASE_PATH}/catalog/price-lists/${encodeURIComponent(priceListId)}`;
   return action === undefined ? base : `${base}/${action}`;
 }
@@ -839,7 +836,11 @@ export type CatalogField =
   | 'validFrom'
   | 'validTo'
   | 'priceListId'
-  | 'priceId';
+  | 'priceId'
+  /** S36: the product a price names, a reference of its own in the body. */
+  | 'productId'
+  /** S38: the instant a resolution asks for, a query parameter of its own. */
+  | 'at';
 
 /**
  * Every catalog validation message, mapped to the input that produced it. A

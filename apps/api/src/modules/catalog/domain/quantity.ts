@@ -66,6 +66,8 @@ const FIELD_LABELS: Readonly<Record<CatalogField, string>> = {
   validTo: 'fecha de fin',
   priceListId: 'lista de precios',
   priceId: 'precio',
+  at: 'instante',
+  productId: 'producto',
 };
 
 /** A decimal the caller tried to pass as a `number` or as a non-decimal text. */

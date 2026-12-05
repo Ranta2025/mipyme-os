@@ -1,6 +1,9 @@
 import { PRICE_LIST_NAME_MAX_LENGTH, PRICE_VALIDATION_MESSAGES } from '@mipyme-os/contracts';
 import { assertCatalogText } from './catalog-values';
-import { DefaultPriceListDeactivationError } from './price-errors';
+import {
+  DefaultPriceListDeactivationError,
+  InactivePriceListCannotBeDefaultError,
+} from './price-errors';
 
 /**
  * The price lists of the business (S15, S35).
@@ -56,5 +59,21 @@ export function assertPriceListDeactivatable(list: {
 }): void {
   if (list.isDefault) {
     throw new DefaultPriceListDeactivationError();
+  }
+}
+
+/**
+ * Refuses making an inactive list the default one (S35).
+ *
+ * The default list is the one a request that names none uses, so it has to be a
+ * list a sale can price from; the table also refuses the state with
+ * `catalog_price_list_default_active_check`, which is what makes the rule hold for
+ * a writer that skips this function.
+ *
+ * @throws InactivePriceListCannotBeDefaultError when the list is deactivated.
+ */
+export function assertPriceListDefaultable(list: { readonly isActive: boolean }): void {
+  if (!list.isActive) {
+    throw new InactivePriceListCannotBeDefaultError();
   }
 }

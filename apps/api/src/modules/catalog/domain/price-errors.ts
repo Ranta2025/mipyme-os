@@ -24,6 +24,13 @@ export class DefaultPriceListDeactivationError extends CatalogError {
   }
 }
 
+/** An inactive list cannot become the default one (S35, HTTP 409). */
+export class InactivePriceListCannotBeDefaultError extends CatalogError {
+  constructor() {
+    super(PRICE_ERROR_MESSAGES.inactivePriceListCannotBeDefault);
+  }
+}
+
 /** Another price of the same key overlaps the range (S36, HTTP 409). */
 export class OverlappingPriceError extends CatalogError {
   constructor() {

@@ -54,6 +54,22 @@ import type {
   VariantRowsReference,
 } from '../application/ports/variant.repository';
 import type {
+  NewPriceList,
+  PriceListActiveChange,
+  PriceListEdit,
+  PriceListRepository,
+} from '../application/ports/price-list.repository';
+import type {
+  NewPrice,
+  PriceClose,
+  PriceKey,
+  PriceListQuery,
+  PriceRepository,
+  PriceValidityQuery,
+} from '../application/ports/price.repository';
+import type { Price } from '../domain/price';
+import type { PriceList } from '../domain/price-list';
+import type {
   Barcode,
   Category,
   ComboComponent,
@@ -70,7 +86,9 @@ import {
   DuplicateUnitError,
   DuplicateVariantCombinationError,
 } from '../domain/catalog-errors';
+import { DuplicatePriceListNameError, OverlappingPriceError } from '../domain/price-errors';
 import { variantAttributesKey } from '../domain/variant';
+import { priceIsOpenAt } from '../domain/price';
 import { hasFractionalPart } from '../domain/quantity';
 import type { Clock } from '../domain/ports/clock.port';
 
@@ -98,6 +116,8 @@ export class FakeCatalogStore {
   variants: Variant[] = [];
   barcodes: Barcode[] = [];
   comboComponents: ComboComponent[] = [];
+  priceLists: PriceList[] = [];
+  prices: Price[] = [];
   audit: NewCatalogAuditEntry[] = [];
   actors: CatalogActor[] = [];
 
@@ -109,6 +129,8 @@ export class FakeCatalogStore {
     readonly variants: readonly Variant[];
     readonly barcodes: readonly Barcode[];
     readonly comboComponents: readonly ComboComponent[];
+    readonly priceLists: readonly PriceList[];
+    readonly prices: readonly Price[];
     readonly audit: readonly NewCatalogAuditEntry[];
   } {
     return {
@@ -119,6 +141,8 @@ export class FakeCatalogStore {
       variants: [...this.variants],
       barcodes: [...this.barcodes],
       comboComponents: [...this.comboComponents],
+      priceLists: [...this.priceLists],
+      prices: [...this.prices],
       audit: [...this.audit],
     };
   }
@@ -131,6 +155,8 @@ export class FakeCatalogStore {
     this.variants = [...snapshot.variants];
     this.barcodes = [...snapshot.barcodes];
     this.comboComponents = [...snapshot.comboComponents];
+    this.priceLists = [...snapshot.priceLists];
+    this.prices = [...snapshot.prices];
     this.audit = [...snapshot.audit];
   }
 }
@@ -945,6 +971,302 @@ export class FakeComboRepository implements ComboRepository {
     }
     return Promise.resolve();
   }
+}
+
+/**
+ * The price lists of a business (S35).
+ *
+ * The fake enforces what the database enforces: the name is unique per business
+ * ignoring case, exactly one list carries the default flag, and the default flag is
+ * never on an inactive list. `makeDefault` moves the flag in one step, like the
+ * single statement of the adapter, so a test can assert that no state in between
+ * ever holds two defaults.
+ */
+export class FakePriceListRepository implements PriceListRepository {
+  readonly createScopes: string[] = [];
+  readonly lockedAll: string[] = [];
+  readonly locked: string[] = [];
+
+  constructor(private readonly store: FakeCatalogStore) {}
+
+  list(businessId: string): Promise<readonly PriceList[]> {
+    return Promise.resolve(
+      this.store.priceLists
+        .filter((list) => list.businessId === businessId)
+        .sort(
+          (left, right) =>
+            left.name.toLowerCase().localeCompare(right.name.toLowerCase()) ||
+            left.id.localeCompare(right.id),
+        ),
+    );
+  }
+
+  findInBusiness(id: string, businessId: string): Promise<PriceList | undefined> {
+    return Promise.resolve(
+      this.store.priceLists.find((list) => list.id === id && list.businessId === businessId),
+    );
+  }
+
+  findDefault(businessId: string): Promise<PriceList | undefined> {
+    return Promise.resolve(
+      this.store.priceLists.find((list) => list.businessId === businessId && list.isDefault),
+    );
+  }
+
+  lockCreateScope(businessId: string): Promise<void> {
+    this.createScopes.push(businessId);
+    return Promise.resolve();
+  }
+
+  lockAllInBusiness(businessId: string): Promise<readonly PriceList[]> {
+    this.lockedAll.push(businessId);
+    return Promise.resolve(
+      this.store.priceLists
+        .filter((list) => list.businessId === businessId)
+        .sort((left, right) => left.id.localeCompare(right.id)),
+    );
+  }
+
+  lockInBusiness(id: string, businessId: string): Promise<PriceList | undefined> {
+    this.locked.push(id);
+    return this.findInBusiness(id, businessId);
+  }
+
+  create(input: NewPriceList): Promise<PriceList> {
+    try {
+      this.assertNameFree(input.businessId, input.name);
+      if (
+        input.isDefault &&
+        this.store.priceLists.some((list) => list.businessId === input.businessId && list.isDefault)
+      ) {
+        throw new Error('la base de prueba ya tiene una lista predeterminada');
+      }
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    const list: PriceList = {
+      id: randomUUID(),
+      businessId: input.businessId,
+      name: input.name,
+      isDefault: input.isDefault,
+      isActive: true,
+    };
+    this.store.priceLists.push(list);
+    return Promise.resolve(list);
+  }
+
+  rename(input: PriceListEdit): Promise<PriceList | undefined> {
+    const list = this.store.priceLists.find(
+      (row) => row.id === input.id && row.businessId === input.businessId,
+    );
+    if (list === undefined) {
+      return Promise.resolve(undefined);
+    }
+    try {
+      this.assertNameFree(input.businessId, input.name, input.id);
+    } catch (error) {
+      return Promise.reject(error instanceof Error ? error : new Error(String(error)));
+    }
+    const updated: PriceList = { ...list, name: input.name };
+    this.store.priceLists = this.store.priceLists.map((row) =>
+      row.id === updated.id ? updated : row,
+    );
+    return Promise.resolve(updated);
+  }
+
+  setActive(input: PriceListActiveChange): Promise<PriceList | undefined> {
+    const list = this.store.priceLists.find(
+      (row) => row.id === input.id && row.businessId === input.businessId,
+    );
+    if (list === undefined) {
+      return Promise.resolve(undefined);
+    }
+    // The database's `catalog_price_list_default_active_check` (S35).
+    if (list.isDefault && !input.isActive) {
+      return Promise.reject(new Error('la lista predeterminada no puede desactivarse'));
+    }
+    const updated: PriceList = { ...list, isActive: input.isActive };
+    this.store.priceLists = this.store.priceLists.map((row) =>
+      row.id === updated.id ? updated : row,
+    );
+    return Promise.resolve(updated);
+  }
+
+  makeDefault(input: { id: string; businessId: string }): Promise<PriceList | undefined> {
+    const list = this.store.priceLists.find(
+      (row) => row.id === input.id && row.businessId === input.businessId,
+    );
+    if (list === undefined) {
+      return Promise.resolve(undefined);
+    }
+    if (!list.isActive) {
+      return Promise.reject(new Error('una lista desactivada no puede ser la predeterminada'));
+    }
+    // One step for the whole business, like the single statement of the adapter.
+    this.store.priceLists = this.store.priceLists.map((row) =>
+      row.businessId === input.businessId ? { ...row, isDefault: row.id === input.id } : row,
+    );
+    return Promise.resolve(
+      this.store.priceLists.find(
+        (row) => row.id === input.id && row.businessId === input.businessId,
+      ),
+    );
+  }
+
+  private assertNameFree(businessId: string, name: string, exceptId?: string): void {
+    const clash = this.store.priceLists.some(
+      (list) => list.businessId === businessId && list.id !== exceptId && sameName(list.name, name),
+    );
+    if (clash) {
+      throw new DuplicatePriceListNameError();
+    }
+  }
+}
+
+/**
+ * The history of prices (S36, S37).
+ *
+ * The fake refuses two overlapping ranges of the same key exactly like
+ * `catalog_price_no_overlap_exclusion`, comparing the half-open intervals of a
+ * (list, product, variant, unit, currency) key, and it never changes the amount of
+ * a stored row: `closeAt` writes `valid_to` only.
+ */
+export class FakePriceRepository implements PriceRepository {
+  readonly lockedOpen: PriceKey[] = [];
+  readonly locked: string[] = [];
+
+  constructor(private readonly store: FakeCatalogStore) {}
+
+  list(query: PriceListQuery): Promise<readonly Price[]> {
+    const rows = this.store.prices
+      .filter(
+        (price) => price.businessId === query.businessId && price.priceListId === query.priceListId,
+      )
+      .filter((price) => query.productId === undefined || price.productId === query.productId)
+      .filter((price) => query.variantId === undefined || price.variantId === query.variantId)
+      .filter((price) => query.at === undefined || priceIsOpenAt(price, query.at))
+      .sort(
+        (left, right) =>
+          left.productId.localeCompare(right.productId) ||
+          (left.variantId ?? '').localeCompare(right.variantId ?? '') ||
+          left.unitId.localeCompare(right.unitId) ||
+          left.currency.localeCompare(right.currency) ||
+          right.validFrom.getTime() - left.validFrom.getTime() ||
+          left.id.localeCompare(right.id),
+      );
+    return Promise.resolve(rows.slice(0, query.limit));
+  }
+
+  findInBusiness(id: string, businessId: string): Promise<Price | undefined> {
+    return Promise.resolve(
+      this.store.prices.find((price) => price.id === id && price.businessId === businessId),
+    );
+  }
+
+  lockInBusiness(id: string, businessId: string): Promise<Price | undefined> {
+    this.locked.push(id);
+    return this.findInBusiness(id, businessId);
+  }
+
+  lockOpenForKey(key: PriceKey): Promise<Price | undefined> {
+    this.lockedOpen.push(key);
+    return Promise.resolve(
+      this.store.prices.find((price) => this.sameKey(price, key) && price.validTo === null),
+    );
+  }
+
+  listValidAt(query: PriceValidityQuery): Promise<readonly Price[]> {
+    return Promise.resolve(
+      this.store.prices
+        .filter((price) => price.businessId === query.businessId)
+        .filter((price) => price.priceListId === query.priceListId)
+        .filter((price) => price.productId === query.productId)
+        .filter((price) => price.unitId === query.unitId)
+        .filter((price) => price.currency === query.currency)
+        .filter((price) => priceIsOpenAt(price, query.at))
+        .sort((left, right) => left.id.localeCompare(right.id)),
+    );
+  }
+
+  create(input: NewPrice): Promise<Price> {
+    const overlap = this.store.prices.some(
+      (price) =>
+        this.sameKey(price, input) &&
+        rangesOverlap(
+          { validFrom: price.validFrom, validTo: price.validTo },
+          { validFrom: input.validFrom, validTo: input.validTo },
+        ),
+    );
+    if (overlap) {
+      return Promise.reject(new OverlappingPriceError());
+    }
+    const price: Price = {
+      id: randomUUID(),
+      businessId: input.businessId,
+      priceListId: input.priceListId,
+      productId: input.productId,
+      variantId: input.variantId,
+      unitId: input.unitId,
+      currency: input.currency,
+      // The column is `numeric(24,8)`, which stores `19.99` as `19.99000000`; the
+      // fake pads the same way so a use case test sees the value the API returns.
+      amount: padAmount(input.amount),
+      validFrom: input.validFrom,
+      validTo: input.validTo,
+      createdAt: new Date(),
+      actorUserId: input.actorUserId,
+    };
+    this.store.prices.push(price);
+    return Promise.resolve(price);
+  }
+
+  closeAt(input: PriceClose): Promise<Price | undefined> {
+    const price = this.store.prices.find(
+      (row) => row.id === input.id && row.businessId === input.businessId,
+    );
+    if (price === undefined) {
+      return Promise.resolve(undefined);
+    }
+    // S37: only the end moves; the amount and the start stay as stored.
+    const closed: Price = { ...price, validTo: input.validTo };
+    this.store.prices = this.store.prices.map((row) => (row.id === closed.id ? closed : row));
+    return Promise.resolve(closed);
+  }
+
+  private sameKey(
+    price: {
+      readonly priceListId: string;
+      readonly productId: string;
+      readonly variantId: string | null;
+      readonly unitId: string;
+      readonly currency: string;
+    },
+    key: PriceKey,
+  ): boolean {
+    return (
+      price.priceListId === key.priceListId &&
+      price.productId === key.productId &&
+      price.variantId === key.variantId &&
+      price.unitId === key.unitId &&
+      price.currency === key.currency
+    );
+  }
+}
+
+/** An exact decimal padded to the 8 places of `numeric(24,8)` (S36). */
+function padAmount(amount: string): string {
+  const [integerPart = '', fractionPart = ''] = amount.split('.');
+  return `${integerPart}.${fractionPart.padEnd(8, '0')}`;
+}
+
+/** Whether two half-open ranges share an instant (S36). */
+function rangesOverlap(
+  left: { readonly validFrom: Date; readonly validTo: Date | null },
+  right: { readonly validFrom: Date; readonly validTo: Date | null },
+): boolean {
+  const leftEnd = left.validTo?.getTime() ?? Number.POSITIVE_INFINITY;
+  const rightEnd = right.validTo?.getTime() ?? Number.POSITIVE_INFINITY;
+  return left.validFrom.getTime() < rightEnd && right.validFrom.getTime() < leftEnd;
 }
 
 /** A business, an owner and a member of a second business, ready to use. */

@@ -17,9 +17,19 @@ import type { UnitRepository } from './application/ports/unit.repository';
 import { UNIT_REPOSITORY } from './application/ports/unit.repository';
 import type { VariantRepository } from './application/ports/variant.repository';
 import { VARIANT_REPOSITORY } from './application/ports/variant.repository';
+import type { PriceListRepository } from './application/ports/price-list.repository';
+import { PRICE_LIST_REPOSITORY } from './application/ports/price-list.repository';
+import type { PriceRepository } from './application/ports/price.repository';
+import { PRICE_REPOSITORY } from './application/ports/price.repository';
 import { BARCODE_SERVICE, BarcodeService } from './application/barcode.service';
 import { CATEGORY_SERVICE, CategoryService } from './application/category.service';
 import { COMBO_SERVICE, ComboService } from './application/combo.service';
+import { PRICE_LIST_SERVICE, PriceListService } from './application/price-list.service';
+import { PRICE_SERVICE, PriceService } from './application/price.service';
+import {
+  PRICE_RESOLUTION_SERVICE,
+  PriceResolutionService,
+} from './application/price-resolution.service';
 import { PRODUCT_SERVICE, ProductService } from './application/product.service';
 import { UNIT_SERVICE, UnitService } from './application/unit.service';
 import { VARIANT_SERVICE, VariantService } from './application/variant.service';
@@ -29,6 +39,8 @@ import { PostgresCatalogActorRepository } from './infrastructure/postgres-catalo
 import { PostgresCatalogAuditRepository } from './infrastructure/postgres-catalog-audit.repository';
 import { PostgresCategoryRepository } from './infrastructure/postgres-category.repository';
 import { PostgresComboRepository } from './infrastructure/postgres-combo.repository';
+import { PostgresPriceListRepository } from './infrastructure/postgres-price-list.repository';
+import { PostgresPriceRepository } from './infrastructure/postgres-price.repository';
 import { PostgresProductRepository } from './infrastructure/postgres-product.repository';
 import { PostgresUnitRepository } from './infrastructure/postgres-unit.repository';
 import { PostgresVariantRepository } from './infrastructure/postgres-variant.repository';
@@ -37,6 +49,8 @@ import { BarcodesController } from './interface/barcodes.controller';
 import { CatalogNoStoreMiddleware } from './interface/catalog-no-store.middleware';
 import { CategoriesController } from './interface/categories.controller';
 import { ProductComboController } from './interface/combos.controller';
+import { PriceListsController } from './interface/price-lists.controller';
+import { PricesController } from './interface/prices.controller';
 import { ProductsController } from './interface/products.controller';
 import { UnitsController } from './interface/units.controller';
 import { ProductVariantsController, VariantsController } from './interface/variants.controller';
@@ -70,6 +84,8 @@ import { ProductVariantsController, VariantsController } from './interface/varia
     ProductVariantsController,
     VariantsController,
     ProductComboController,
+    PriceListsController,
+    PricesController,
   ],
   providers: [
     { provide: CLOCK, useFactory: (): Clock => new SystemClock() },
@@ -113,6 +129,18 @@ import { ProductVariantsController, VariantsController } from './interface/varia
       provide: COMBO_REPOSITORY,
       useFactory: (unitOfWork: PostgresUnitOfWork): ComboRepository =>
         new PostgresComboRepository(unitOfWork),
+      inject: [PostgresUnitOfWork],
+    },
+    {
+      provide: PRICE_LIST_REPOSITORY,
+      useFactory: (unitOfWork: PostgresUnitOfWork): PriceListRepository =>
+        new PostgresPriceListRepository(unitOfWork),
+      inject: [PostgresUnitOfWork],
+    },
+    {
+      provide: PRICE_REPOSITORY,
+      useFactory: (unitOfWork: PostgresUnitOfWork): PriceRepository =>
+        new PostgresPriceRepository(unitOfWork),
       inject: [PostgresUnitOfWork],
     },
     {
@@ -276,6 +304,86 @@ import { ProductVariantsController, VariantsController } from './interface/varia
         CLOCK,
       ],
     },
+    {
+      provide: PRICE_LIST_SERVICE,
+      useFactory: (
+        unitOfWork: PostgresUnitOfWork,
+        actors: CatalogActorRepository,
+        priceLists: PriceListRepository,
+        audit: CatalogAuditRepository,
+        clock: Clock,
+      ): PriceListService => new PriceListService({ unitOfWork, actors, priceLists, audit, clock }),
+      inject: [
+        PostgresUnitOfWork,
+        CATALOG_ACTOR_REPOSITORY,
+        PRICE_LIST_REPOSITORY,
+        CATALOG_AUDIT_REPOSITORY,
+        CLOCK,
+      ],
+    },
+    {
+      provide: PRICE_SERVICE,
+      useFactory: (
+        unitOfWork: PostgresUnitOfWork,
+        actors: CatalogActorRepository,
+        priceLists: PriceListRepository,
+        prices: PriceRepository,
+        products: ProductRepository,
+        variants: VariantRepository,
+        units: UnitRepository,
+        audit: CatalogAuditRepository,
+        clock: Clock,
+      ): PriceService =>
+        new PriceService({
+          unitOfWork,
+          actors,
+          priceLists,
+          prices,
+          products,
+          variants,
+          units,
+          audit,
+          clock,
+        }),
+      inject: [
+        PostgresUnitOfWork,
+        CATALOG_ACTOR_REPOSITORY,
+        PRICE_LIST_REPOSITORY,
+        PRICE_REPOSITORY,
+        PRODUCT_REPOSITORY,
+        VARIANT_REPOSITORY,
+        UNIT_REPOSITORY,
+        CATALOG_AUDIT_REPOSITORY,
+        CLOCK,
+      ],
+    },
+    {
+      provide: PRICE_RESOLUTION_SERVICE,
+      useFactory: (
+        unitOfWork: PostgresUnitOfWork,
+        priceLists: PriceListRepository,
+        prices: PriceRepository,
+        products: ProductRepository,
+        variants: VariantRepository,
+        clock: Clock,
+      ): PriceResolutionService =>
+        new PriceResolutionService({
+          unitOfWork,
+          priceLists,
+          prices,
+          products,
+          variants,
+          clock,
+        }),
+      inject: [
+        PostgresUnitOfWork,
+        PRICE_LIST_REPOSITORY,
+        PRICE_REPOSITORY,
+        PRODUCT_REPOSITORY,
+        VARIANT_REPOSITORY,
+        CLOCK,
+      ],
+    },
   ],
 })
 export class CatalogModule implements NestModule {
@@ -308,6 +416,15 @@ export class CatalogModule implements NestModule {
         'catalog/barcodes/lookup',
         'catalog/barcodes/:barcodeId',
         'catalog/barcodes/:barcodeId/deactivate',
+        'catalog/price-lists',
+        'catalog/price-lists/:priceListId',
+        'catalog/price-lists/:priceListId/default',
+        'catalog/price-lists/:priceListId/deactivate',
+        'catalog/price-lists/:priceListId/reactivate',
+        'catalog/prices',
+        'catalog/prices/resolve',
+        'catalog/prices/:priceId',
+        'catalog/prices/:priceId/end',
       );
   }
 }
