@@ -173,6 +173,13 @@ export const branch = pgTable(
       'branch_phone_format_check',
       sql`${table.phone} is null or ${table.phone} ~ '^[0-9 +()-]+$'`,
     ),
+    /**
+     * Target of the composite key that keeps a warehouse inside its branch (S17 of
+     * the catalog): block I1 cannot import this table, so the key itself is
+     * hand-written in migration 0009 and needs a unique index on exactly these two
+     * columns. It is the same shape `catalog_variant` carries for the price key.
+     */
+    uniqueIndex('branch_business_id_id_unique').on(table.businessId, table.id),
     index('branch_business_idx').on(table.businessId),
   ],
 );

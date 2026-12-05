@@ -110,6 +110,18 @@ export const LARGE_OBJECT_CREATION_FUNCTIONS = [
  *   same transaction. It carries `SELECT`, `INSERT`, `UPDATE` and `DELETE`, and
  *   no `TRUNCATE` through the generic revoke below anyway.
  *
+ * - the inventory block of I1 (S17-S25): a warehouse, the settings row and a stock
+ *   balance are read, created and updated (`UPDATE` is also the grant
+ *   `SELECT … FOR UPDATE` needs, and the balance row **is** the lock target of every
+ *   movement of S20); a document, its lines, a kardex row and an inventory audit row
+ *   are append-only, so `SELECT` and `INSERT`; a layer is inserted by a receipt and
+ *   updated by an exit that consumes it; the document counter is read, inserted and
+ *   updated, because a posting locks it and adds one. The shared outbox is
+ *   `SELECT`, `INSERT` and `UPDATE` — and that `UPDATE` is for `published_at`
+ *   alone: PostgreSQL grants per table and not per column here, so the hand-written
+ *   trigger of migration 0009 refuses a statement that changes the type, the
+ *   payload or the instant of an event.
+ *
  * No `DELETE` anywhere else: nothing the application does deletes a row.
  */
 export const APPLICATION_ROLE_PRIVILEGES: ApplicationPrivilegeMap = {
@@ -144,6 +156,39 @@ export const APPLICATION_ROLE_PRIVILEGES: ApplicationPrivilegeMap = {
    */
   catalog_price: ['SELECT', 'INSERT', 'UPDATE'],
   catalog_audit_log: ['SELECT', 'INSERT'],
+  /**
+   * S17: warehouses are listed, created, renamed, moved to default and
+   * deactivated/reactivated; `UPDATE` is also the grant of `SELECT … FOR UPDATE`,
+   * which is the lock of "make default" and of the first warehouse of a business.
+   */
+  inventory_warehouse: ['SELECT', 'INSERT', 'UPDATE'],
+  /** S23: one row per business, read and changed by the owner alone. */
+  inventory_settings: ['SELECT', 'INSERT', 'UPDATE'],
+  /**
+   * S18, S20: the cached balance is read and written by every movement, and its row
+   * is locked with `SELECT … FOR UPDATE` before it is written, so `UPDATE` as well.
+   */
+  inventory_stock_balance: ['SELECT', 'INSERT', 'UPDATE'],
+  /** S21: a document is posted and read; it is never edited nor deleted. */
+  inventory_document: ['SELECT', 'INSERT'],
+  inventory_document_line: ['SELECT', 'INSERT'],
+  /**
+   * S19: a receipt inserts a layer, an exit writes its `quantity_remaining` back
+   * under the balance lock, so `UPDATE` is needed and nothing is ever deleted.
+   */
+  inventory_layer: ['SELECT', 'INSERT', 'UPDATE'],
+  /** S18: the kardex is append-only in both directions, like the audit trails. */
+  inventory_kardex: ['SELECT', 'INSERT'],
+  /** S22: the inventory trail is append-only in both directions. */
+  inventory_audit_log: ['SELECT', 'INSERT'],
+  /** S21: the posting locks its `(business, type)` row, adds one and writes it back. */
+  inventory_document_counter: ['SELECT', 'INSERT', 'UPDATE'],
+  /**
+   * S22: the shared outbox. `UPDATE` exists for `published_at` alone: a dispatcher
+   * marks an event as published. The trigger of migration 0009 refuses every other
+   * column, so the table-level grant cannot rewrite an event.
+   */
+  outbox_event: ['SELECT', 'INSERT', 'UPDATE'],
 };
 
 /** A GRANT applied to one existing table of the schema. */

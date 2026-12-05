@@ -134,6 +134,50 @@ describe('application role privileges (S24)', () => {
     }
   });
 
+  it('gives the inventory block the privileges of S17-S25, and no DELETE (S25)', () => {
+    // A warehouse, the settings row, the balance cache, a layer and the counter are
+    // read, inserted and updated; `UPDATE` is also what `SELECT … FOR UPDATE`
+    // needs, and the balance row is the lock target of every movement (S20).
+    for (const table of [
+      'inventory_warehouse',
+      'inventory_settings',
+      'inventory_stock_balance',
+      'inventory_layer',
+      'inventory_document_counter',
+    ]) {
+      expect([...(APPLICATION_ROLE_PRIVILEGES[table] ?? [])].sort(), table).toEqual([
+        'INSERT',
+        'SELECT',
+        'UPDATE',
+      ]);
+    }
+
+    // A document, its lines, the kardex and the inventory trail are append-only
+    // (S18, S21, S22): no `UPDATE`, so not even the owner's triggers are the only
+    // guard.
+    for (const table of [
+      'inventory_document',
+      'inventory_document_line',
+      'inventory_kardex',
+      'inventory_audit_log',
+    ]) {
+      expect([...(APPLICATION_ROLE_PRIVILEGES[table] ?? [])].sort(), table).toEqual([
+        'INSERT',
+        'SELECT',
+      ]);
+    }
+  });
+
+  it('gives the shared outbox UPDATE for published_at only, stated where it is granted (S22)', () => {
+    // A dispatcher marks an event as published; the trigger of migration 0009
+    // refuses a statement that changes anything else on the row.
+    expect([...(APPLICATION_ROLE_PRIVILEGES['outbox_event'] ?? [])].sort()).toEqual([
+      'INSERT',
+      'SELECT',
+      'UPDATE',
+    ]);
+  });
+
   it('keeps the catalog trail append-only for the application (S12)', () => {
     expect([...(APPLICATION_ROLE_PRIVILEGES['catalog_audit_log'] ?? [])].sort()).toEqual([
       'INSERT',

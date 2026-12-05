@@ -15,10 +15,13 @@ export default {
   dialect: 'postgresql',
   // One entry per module: the catalog block lives in its own file (decision
   // 0013), and `drizzle-kit` reads them together so a foreign key between two
-  // features would still be generated if there ever were one.
+  // features would still be generated if there ever were one. Block I1 adds the
+  // inventory module and the shared outbox the platform owns (S22, S25).
   schema: [
     './src/modules/identity/infrastructure/identity.schema.ts',
     './src/modules/catalog/infrastructure/catalog.schema.ts',
+    './src/modules/inventory/infrastructure/inventory.schema.ts',
+    './src/platform/outbox/outbox.schema.ts',
   ],
   out: './drizzle',
   dbCredentials: { url: process.env['DATABASE_URL'] ?? '' },

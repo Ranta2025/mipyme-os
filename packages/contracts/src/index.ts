@@ -76,4 +76,6 @@ export * from './backups.js';
 export * from './catalog.js';
 export * from './error-codes.js';
 export * from './identity.js';
+export * from './inventory.js';
+export * from './outbox.js';
 export * from './prices.js';

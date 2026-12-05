@@ -140,6 +140,20 @@ export interface RolePermissions {
    * a cashier resolves the price of a sale.
    */
   readonly managePrices: boolean;
+  /**
+   * The inventory screens of block I1 (S24): stock by warehouse, the kardex and
+   * the documents. `viewInventory` is for every role — a cashier looks the stock
+   * up to sell it — and `manageInventory` for `owner`, `admin` and `warehouse`:
+   * a cashier gets 403 on every write, which is the one cell S24 spells out.
+   */
+  readonly viewInventory: boolean;
+  readonly manageInventory: boolean;
+  /**
+   * The negative-stock setting of S23: only the owner turns an exit beyond the
+   * available layers from a 409 into an accepted movement, and the change is
+   * audited. It is owner only, like prices (S39).
+   */
+  readonly manageInventorySettings: boolean;
 }
 
 /**
@@ -162,6 +176,9 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     viewCatalog: true,
     manageCatalog: true,
     managePrices: true,
+    viewInventory: true,
+    manageInventory: true,
+    manageInventorySettings: true,
   },
   admin: {
     viewUserList: true,
@@ -176,6 +193,9 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     viewCatalog: true,
     manageCatalog: true,
     managePrices: false,
+    viewInventory: true,
+    manageInventory: true,
+    manageInventorySettings: false,
   },
   cashier: {
     viewUserList: false,
@@ -190,6 +210,9 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     viewCatalog: true,
     manageCatalog: false,
     managePrices: false,
+    viewInventory: true,
+    manageInventory: false,
+    manageInventorySettings: false,
   },
   warehouse: {
     viewUserList: false,
@@ -204,6 +227,9 @@ export const IDENTITY_ROLE_PERMISSIONS: Readonly<Record<UserRole, RolePermission
     viewCatalog: true,
     manageCatalog: false,
     managePrices: false,
+    viewInventory: true,
+    manageInventory: true,
+    manageInventorySettings: false,
   },
 };
 

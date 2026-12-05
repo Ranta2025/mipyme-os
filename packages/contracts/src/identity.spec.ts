@@ -44,6 +44,9 @@ describe('permission matrix (S11)', () => {
         viewCatalog: true,
         manageCatalog: true,
         managePrices: true,
+        viewInventory: true,
+        manageInventory: true,
+        manageInventorySettings: true,
       },
       admin: {
         viewUserList: true,
@@ -58,6 +61,9 @@ describe('permission matrix (S11)', () => {
         viewCatalog: true,
         manageCatalog: true,
         managePrices: false,
+        viewInventory: true,
+        manageInventory: true,
+        manageInventorySettings: false,
       },
       cashier: {
         viewUserList: false,
@@ -72,6 +78,9 @@ describe('permission matrix (S11)', () => {
         viewCatalog: true,
         manageCatalog: false,
         managePrices: false,
+        viewInventory: true,
+        manageInventory: false,
+        manageInventorySettings: false,
       },
       warehouse: {
         viewUserList: false,
@@ -86,6 +95,9 @@ describe('permission matrix (S11)', () => {
         viewCatalog: true,
         manageCatalog: false,
         managePrices: false,
+        viewInventory: true,
+        manageInventory: true,
+        manageInventorySettings: false,
       },
     });
   });

@@ -49,6 +49,17 @@ const EXPECTED_PRIVILEGES: Readonly<Record<string, readonly string[]>> = {
   catalog_price_list: ['SELECT', 'INSERT', 'UPDATE'],
   catalog_price: ['SELECT', 'INSERT', 'UPDATE'],
   catalog_audit_log: ['SELECT', 'INSERT'],
+  // Block I1 (S17-S25): the same least privilege the unit spec classifies.
+  inventory_warehouse: ['SELECT', 'INSERT', 'UPDATE'],
+  inventory_settings: ['SELECT', 'INSERT', 'UPDATE'],
+  inventory_stock_balance: ['SELECT', 'INSERT', 'UPDATE'],
+  inventory_document: ['SELECT', 'INSERT'],
+  inventory_document_line: ['SELECT', 'INSERT'],
+  inventory_layer: ['SELECT', 'INSERT', 'UPDATE'],
+  inventory_kardex: ['SELECT', 'INSERT'],
+  inventory_audit_log: ['SELECT', 'INSERT'],
+  inventory_document_counter: ['SELECT', 'INSERT', 'UPDATE'],
+  outbox_event: ['SELECT', 'INSERT', 'UPDATE'],
 };
 
 let database: IntegrationDatabase | undefined;
