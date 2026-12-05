@@ -87,6 +87,19 @@ export class DocumentNotPostedError extends InventoryError {
   }
 }
 
+/**
+ * Reversing an entry whose layers a later exit already consumed (S21, HTTP 409).
+ *
+ * The inverse of a receipt must take back exactly what the receipt put in; once an
+ * exit consumed part of a layer, undoing the receipt would remove stock somebody
+ * else already took, so the correct move is a new document, not a reversal.
+ */
+export class ReversalLayersConsumedError extends InventoryError {
+  constructor() {
+    super(INVENTORY_ERROR_MESSAGES.reversalLayersConsumed);
+  }
+}
+
 /** A quantity of zero or less: every request sends positive quantities (S21, HTTP 400). */
 export class QuantityNotPositiveError extends InventoryError {
   readonly field: InventoryField = 'quantity';

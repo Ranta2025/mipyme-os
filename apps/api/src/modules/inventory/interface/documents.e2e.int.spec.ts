@@ -455,20 +455,20 @@ describe('refusing an entry document (S18, S19, S21)', () => {
     expect(beforeDocuments.documents).toBe(0);
   });
 
-  it('refuses the types this task does not post yet and a reason beyond the column', async () => {
+  it('refuses a reversal named by a body and a reason beyond the column (S21)', async () => {
     const context = await seed();
     const before = await context.h.counts();
 
-    for (const type of ['issue', 'adjustment_out'] as const) {
-      const response = await context.h.postDocument(
-        context.owner,
-        receiptBody(context.warehouse.id, [line(context.product.id, '1')], { type }),
-      );
-      expect(response.status, type).toBe(400);
-      expect(errorOf(response).details).toEqual([
-        INVENTORY_VALIDATION_MESSAGES.documentTypeInvalid,
-      ]);
-    }
+    // S21: a reversal is created by its own endpoint, never by a posting body.
+    const reversal = await context.h.request('POST', INVENTORY_PATHS.documents, {
+      cookie: context.owner,
+      body: {
+        ...receiptBody(context.warehouse.id, [line(context.product.id, '1')]),
+        type: 'reversal',
+      },
+    });
+    expect(reversal.status).toBe(400);
+    expect(errorOf(reversal).details).toEqual([INVENTORY_VALIDATION_MESSAGES.documentTypeInvalid]);
 
     const longReason = await context.h.postDocument(
       context.owner,

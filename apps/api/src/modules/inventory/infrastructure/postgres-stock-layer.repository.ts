@@ -1,9 +1,11 @@
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, sql, inArray } from 'drizzle-orm';
 import type {
   NewStockLayer,
+  StockLayerEdit,
   StockLayerRepository,
   StockLayerRow,
 } from '../application/ports/stock-layer.repository';
+import type { StockKey } from '../application/ports/stock-balance.repository';
 import { INVENTORY_PAGE_MAX_LIMIT, type StockLayerQuery } from '@mipyme-os/contracts';
 import type { PostgresUnitOfWork } from '../../../platform/database/postgres-unit-of-work';
 import { inventoryLayer } from './inventory.schema';
@@ -38,6 +40,16 @@ function variantPredicate(variantId: string | null) {
   return variantId === null
     ? isNull(inventoryLayer.variantId)
     : eq(inventoryLayer.variantId, variantId);
+}
+
+/** The stock key of one layer, as every locked read filters it. */
+function keyPredicate(key: StockKey) {
+  return and(
+    eq(inventoryLayer.businessId, key.businessId),
+    eq(inventoryLayer.warehouseId, key.warehouseId),
+    eq(inventoryLayer.productId, key.productId),
+    variantPredicate(key.variantId),
+  );
 }
 
 export class PostgresStockLayerRepository implements StockLayerRepository {
@@ -90,5 +102,77 @@ export class PostgresStockLayerRepository implements StockLayerRepository {
       // S19: oldest first, with the id as tiebreak.
       .orderBy(asc(inventoryLayer.receivedAt), asc(inventoryLayer.id))
       .limit(INVENTORY_PAGE_MAX_LIMIT);
+  }
+
+  async lockOpenByKey(key: StockKey): Promise<readonly StockLayerRow[]> {
+    return await this.unitOfWork
+      .currentTransaction()
+      .select(columns)
+      .from(inventoryLayer)
+      .where(
+        and(
+          keyPredicate(key),
+          // A layer at zero stays for history and cannot contribute to an exit.
+          sql`${inventoryLayer.quantityRemaining} > 0`,
+        ),
+      )
+      // S19, S20: FIFO order and the order the lock is taken in, so two postings of
+      // one key never wait for each other in a cycle.
+      .orderBy(asc(inventoryLayer.receivedAt), asc(inventoryLayer.id))
+      .for('update');
+  }
+
+  async findLatestByKey(key: StockKey): Promise<StockLayerRow | undefined> {
+    const rows = await this.unitOfWork
+      .currentTransaction()
+      .select(columns)
+      .from(inventoryLayer)
+      .where(keyPredicate(key))
+      // S23: the most recent layer of the key, consumed or not, values the uncovered part.
+      .orderBy(desc(inventoryLayer.receivedAt), desc(inventoryLayer.id))
+      .limit(1);
+    return rows[0];
+  }
+
+  async lockByDocument(documentId: string, businessId: string): Promise<readonly StockLayerRow[]> {
+    return await this.unitOfWork
+      .currentTransaction()
+      .select(columns)
+      .from(inventoryLayer)
+      .where(
+        and(eq(inventoryLayer.businessId, businessId), eq(inventoryLayer.documentId, documentId)),
+      )
+      // One order for every writer of the class: `id` ascending (S20).
+      .orderBy(asc(inventoryLayer.id))
+      .for('update');
+  }
+
+  async lockByIds(businessId: string, ids: readonly string[]): Promise<readonly StockLayerRow[]> {
+    if (ids.length === 0) {
+      return [];
+    }
+    return await this.unitOfWork
+      .currentTransaction()
+      .select(columns)
+      .from(inventoryLayer)
+      .where(and(eq(inventoryLayer.businessId, businessId), inArray(inventoryLayer.id, [...ids])))
+      .orderBy(asc(inventoryLayer.id))
+      .for('update');
+  }
+
+  async setRemaining(change: StockLayerEdit): Promise<StockLayerRow> {
+    const rows = await this.unitOfWork
+      .currentTransaction()
+      .update(inventoryLayer)
+      .set({ quantityRemaining: change.quantityRemaining })
+      .where(
+        and(eq(inventoryLayer.id, change.id), eq(inventoryLayer.businessId, change.businessId)),
+      )
+      .returning(columns);
+    const row = rows[0];
+    if (row === undefined) {
+      throw new Error('La capa que se iba a mover no existe.');
+    }
+    return row;
   }
 }

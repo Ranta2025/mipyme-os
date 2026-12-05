@@ -11,6 +11,7 @@ import type { CatalogAuditRepository } from './ports/catalog-audit.repository';
 import type { CategoryRepository } from './ports/category.repository';
 import type { ComboRepository } from './ports/combo.repository';
 import type { ProductRepository, ProductWithUnit } from './ports/product.repository';
+import type { ProductStockUsage } from './ports/product-stock-usage.port';
 import type { UnitLockStrength, UnitRepository } from './ports/unit.repository';
 import type { CatalogSession } from './catalog-actor';
 import { requireCatalogManager, requireCatalogViewer } from './catalog-actor';
@@ -18,6 +19,7 @@ import { toProductSummary } from './catalog-views';
 import {
   CatalogValidationError,
   FractionalComboQuantityError,
+  ProductHasStockError,
   UnknownCategoryError,
   UnknownProductError,
   UnknownUnitError,
@@ -52,6 +54,13 @@ import type { Clock } from '../domain/ports/clock.port';
  * fractional quantity of it (S32): the stored component would be illegal, so the
  * combo list goes first, exactly like the first-variant rules of S31/S32.
  *
+ * Once the product holds stock, S23 freezes the base unit and the weight rule: its
+ * quantities are stored in the base unit (S9) and a decimal quantity is only legal
+ * while it is sold by weight (S10), so either change would reinterpret the movements
+ * already recorded. The question is answered by the inventory module through the
+ * `ProductStockUsage` port, which this module declares and never imports from. When
+ * both changes arrive together, the base unit is the one the refusal names.
+ *
  * The kind of product is checked again here even though the interface validates
  * it, and it is the kind stored at creation, never a later edit: S14 chooses it
  * once, so `assertProductTypeUnchanged` turns an edit that names another one into
@@ -83,6 +92,11 @@ export interface ProductServiceDependencies {
   readonly categories: CategoryRepository;
   readonly units: UnitRepository;
   readonly combos: ComboRepository;
+  /**
+   * Whether the product already holds stock (S23). The inventory module implements the
+   * port and provides the token; nothing of the inventory is imported here.
+   */
+  readonly stockUsage: ProductStockUsage;
   readonly audit: CatalogAuditRepository;
   readonly clock: Clock;
 }
@@ -197,6 +211,16 @@ export class ProductService {
       });
       if (changes === undefined) {
         return toProductSummary(current);
+      }
+      // S23: stock freezes the base unit and the weight rule of the product. The
+      // inventory module answers inside this unit of work, so the movements it sees are
+      // the ones this transaction commits with.
+      const changesBaseUnit = current.product.baseUnitId !== baseUnitId;
+      const stopsSellingByWeight = current.product.soldByWeight && !input.soldByWeight;
+      if (changesBaseUnit || stopsSellingByWeight) {
+        if (await this.deps.stockUsage.hasStockActivity(actor.businessId, current.product.id)) {
+          throw new ProductHasStockError(changesBaseUnit ? 'baseUnitId' : 'soldByWeight');
+        }
       }
       // S32, S10: a product sold by weight accepts decimal quantities, so stopping
       // would leave a stored combo component that the catalog refuses. The product

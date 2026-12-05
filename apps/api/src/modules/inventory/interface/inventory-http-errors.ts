@@ -10,6 +10,8 @@ import { VALIDATION_ERROR, describeStatus } from '../../../platform/http/error-e
 import {
   CostNotAllowedError,
   DefaultWarehouseCannotBeDeactivatedError,
+  DocumentAlreadyReversedError,
+  DocumentNotPostedError,
   DuplicateDocumentLineError,
   DuplicateWarehouseNameError,
   EmptyDocumentError,
@@ -23,6 +25,8 @@ import {
   MissingUnitCostError,
   ProductNotStockableError,
   QuantityNotPositiveError,
+  ReversalLayersConsumedError,
+  ReversalOfReversalError,
   UnknownBranchError,
   UnknownDocumentError,
   UnknownProductError,
@@ -131,7 +135,11 @@ export function throwInventoryError(error: unknown): never {
     error instanceof WarehouseHasStockError ||
     error instanceof InactiveWarehouseCannotBeDefaultError ||
     error instanceof DefaultWarehouseCannotBeDeactivatedError ||
-    error instanceof InsufficientStockError
+    error instanceof InsufficientStockError ||
+    error instanceof DocumentAlreadyReversedError ||
+    error instanceof ReversalOfReversalError ||
+    error instanceof DocumentNotPostedError ||
+    error instanceof ReversalLayersConsumedError
   ) {
     throw conflict(error.message, conflictFieldOf(error.message));
   }

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import Decimal from 'decimal.js';
 import type {
   InventoryDocumentType,
   InventorySettingsSummary,
@@ -24,6 +25,7 @@ import type {
   NewKardexEntry,
 } from '../application/ports/kardex.repository';
 import type {
+  StockDocumentCostRow,
   InventoryDocumentRepository,
   NewStockDocument,
   NewStockDocumentLine,
@@ -47,6 +49,7 @@ import type {
 } from '../application/ports/stock-balance.repository';
 import type {
   NewStockLayer,
+  StockLayerEdit,
   StockLayerRepository,
   StockLayerRow,
 } from '../application/ports/stock-layer.repository';
@@ -64,7 +67,10 @@ import type {
   WarehouseRepository,
 } from '../application/ports/warehouse.repository';
 import type { Clock } from '../domain/ports/clock.port';
-import { DuplicateWarehouseNameError } from '../domain/inventory-errors';
+import {
+  DuplicateWarehouseNameError,
+  DocumentAlreadyReversedError,
+} from '../domain/inventory-errors';
 
 /**
  * In-memory adapters for the inventory use case tests: no Nest container, no
@@ -91,12 +97,22 @@ interface Counter {
 /** A row whose fields the fake may move, as a database row is moved by an UPDATE. */
 type Mutable<Row> = { -readonly [Key in keyof Row]: Row[Key] };
 
+/** Whether one stored layer belongs to the stock key, like the unique index folds it. */
+function matchesKey(layer: StockLayerRow, key: StockKey): boolean {
+  return (
+    layer.businessId === key.businessId &&
+    layer.warehouseId === key.warehouseId &&
+    layer.productId === key.productId &&
+    layer.variantId === key.variantId
+  );
+}
+
 export class FakeInventoryStore {
   actors: InventoryActor[] = [];
   branches: BranchReference[] = [];
   warehouses: Mutable<Warehouse>[] = [];
   balances: Mutable<StockBalance>[] = [];
-  layers: StockLayerRow[] = [];
+  layers: Mutable<StockLayerRow>[] = [];
   kardex: KardexRow[] = [];
   documents: StockDocumentRow[] = [];
   lines: (NewStockDocumentLine & { readonly id: string })[] = [];
@@ -111,7 +127,7 @@ export class FakeInventoryStore {
     branches: BranchReference[];
     warehouses: Mutable<Warehouse>[];
     balances: Mutable<StockBalance>[];
-    layers: StockLayerRow[];
+    layers: Mutable<StockLayerRow>[];
     kardex: KardexRow[];
     documents: StockDocumentRow[];
     lines: (NewStockDocumentLine & { readonly id: string })[];
@@ -462,6 +478,67 @@ export class FakeStockLayerRepository implements StockLayerRepository {
         ),
     );
   }
+
+  lockOpenByKey(key: StockKey): Promise<readonly StockLayerRow[]> {
+    return Promise.resolve(
+      this.store.layers
+        .filter((layer) => matchesKey(layer, key))
+        .filter((layer) => Number(layer.quantityRemaining) > 0)
+        .sort((left, right) =>
+          `${left.receivedAt.toISOString()}|${left.id}`.localeCompare(
+            `${right.receivedAt.toISOString()}|${right.id}`,
+          ),
+        )
+        .map((layer) => ({ ...layer })),
+    );
+  }
+
+  findLatestByKey(key: StockKey): Promise<StockLayerRow | undefined> {
+    const latest = this.store.layers
+      .filter((layer) => matchesKey(layer, key))
+      .sort((left, right) =>
+        `${right.receivedAt.toISOString()}|${right.id}`.localeCompare(
+          `${left.receivedAt.toISOString()}|${left.id}`,
+        ),
+      )[0];
+    return Promise.resolve(latest === undefined ? undefined : { ...latest });
+  }
+
+  lockByDocument(documentId: string, businessId: string): Promise<readonly StockLayerRow[]> {
+    return Promise.resolve(
+      this.store.layers
+        .filter((layer) => layer.businessId === businessId && layer.documentId === documentId)
+        .sort((left, right) => (left.id < right.id ? -1 : 1))
+        .map((layer) => ({ ...layer })),
+    );
+  }
+
+  lockByIds(businessId: string, ids: readonly string[]): Promise<readonly StockLayerRow[]> {
+    return Promise.resolve(
+      this.store.layers
+        .filter((layer) => layer.businessId === businessId && ids.includes(layer.id))
+        .sort((left, right) => (left.id < right.id ? -1 : 1))
+        .map((layer) => ({ ...layer })),
+    );
+  }
+
+  setRemaining(change: StockLayerEdit): Promise<StockLayerRow> {
+    const layer = this.store.layers.find(
+      (candidate) => candidate.id === change.id && candidate.businessId === change.businessId,
+    );
+    if (layer === undefined) {
+      throw new Error('La capa que se iba a mover no existe.');
+    }
+    // The check constraint of `quantity_remaining`, enforced like the database does.
+    if (
+      new Decimal(change.quantityRemaining).isNegative() ||
+      new Decimal(change.quantityRemaining).gt(new Decimal(layer.quantityReceived))
+    ) {
+      throw new Error('La capa quedó fuera de su rango de cantidad restante.');
+    }
+    layer.quantityRemaining = change.quantityRemaining;
+    return Promise.resolve({ ...layer });
+  }
 }
 
 export class FakeKardexRepository implements KardexRepository {
@@ -524,6 +601,25 @@ export class FakeKardexRepository implements KardexRepository {
           : null,
     });
   }
+
+  listByDocument(businessId: string, documentId: string): Promise<readonly KardexRow[]> {
+    return Promise.resolve(
+      this.store.kardex
+        .filter(
+          (row) =>
+            row.documentId === documentId &&
+            this.store.documents.some(
+              (document) => document.id === row.documentId && document.businessId === businessId,
+            ),
+        )
+        .sort((left, right) =>
+          `${left.lineNumber}|${left.uncovered ? 1 : 0}|${left.id}`.localeCompare(
+            `${right.lineNumber}|${right.uncovered ? 1 : 0}|${right.id}`,
+          ),
+        )
+        .map((row) => ({ ...row })),
+    );
+  }
 }
 
 export class FakeInventoryDocumentRepository implements InventoryDocumentRepository {
@@ -552,6 +648,18 @@ export class FakeInventoryDocumentRepository implements InventoryDocumentReposit
         `El número ${input.number} no sigue al último del contador (${counter.lastNumber}).`,
       );
     }
+    const reversesDocumentId = input.reversesDocumentId ?? null;
+    if (
+      reversesDocumentId !== null &&
+      this.store.documents.some(
+        (document) =>
+          document.businessId === input.businessId &&
+          document.reversesDocumentId === reversesDocumentId,
+      )
+    ) {
+      // The partial unique index of `reverses_document_id`, enforced like the database.
+      throw new DocumentAlreadyReversedError();
+    }
     counter.lastNumber = input.number;
     const created: StockDocumentRow = {
       id: randomUUID(),
@@ -563,7 +671,7 @@ export class FakeInventoryDocumentRepository implements InventoryDocumentReposit
       actorUserId: input.actorUserId,
       occurredAt: input.occurredAt,
       status: 'posted',
-      reversesDocumentId: null,
+      reversesDocumentId,
       lineCount: 0,
     };
     this.store.documents.push(created);
@@ -607,7 +715,44 @@ export class FakeInventoryDocumentRepository implements InventoryDocumentReposit
     return Promise.resolve({
       document: { ...document, lineCount: lines.length },
       lines,
+      costs: this.costsOf(documentId),
     });
+  }
+
+  /** The cost of one document per currency, like the aggregate of the adapter (S19). */
+  private costsOf(documentId: string): readonly StockDocumentCostRow[] {
+    const totals = new Map<string, Decimal>();
+    for (const row of this.store.kardex.filter((entry) => entry.documentId === documentId)) {
+      const amount = new Decimal(row.quantity).abs().times(new Decimal(row.unitCost));
+      const current = totals.get(row.currency);
+      totals.set(row.currency, current === undefined ? amount : current.plus(amount));
+    }
+    return [...totals]
+      .map(([currency, amount]) => ({ currency, amount: amount.toString() }))
+      .sort((left, right) => (left.currency < right.currency ? -1 : 1));
+  }
+
+  lockInBusiness(documentId: string, businessId: string): Promise<StockDocumentRow | undefined> {
+    const document = this.store.documents.find(
+      (candidate) => candidate.id === documentId && candidate.businessId === businessId,
+    );
+    return Promise.resolve(
+      document === undefined
+        ? undefined
+        : {
+            ...document,
+            lineCount: this.store.lines.filter((line) => line.documentId === document.id).length,
+          },
+    );
+  }
+
+  findReversalOf(documentId: string, businessId: string): Promise<StockDocumentRow | undefined> {
+    return Promise.resolve(
+      this.store.documents.find(
+        (document) =>
+          document.businessId === businessId && document.reversesDocumentId === documentId,
+      ),
+    );
   }
 
   list(businessId: string, query: StockDocumentQuery): Promise<StockDocumentPage> {

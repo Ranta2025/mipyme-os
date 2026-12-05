@@ -8,6 +8,7 @@ import {
   type CreateWarehouseRequest,
   type InventoryDocumentType,
   type RenameWarehouseRequest,
+  type ReverseStockDocumentRequest,
   type UpdateInventorySettingsRequest,
 } from '@mipyme-os/contracts';
 import { ApiErrorException } from '../../../platform/http/api-error.exception';
@@ -269,6 +270,23 @@ export function parseCreateStockDocumentRequest(body: unknown): CreateStockDocum
     reason,
     lines,
   };
+}
+
+/**
+ * `POST /api/v1/inventory/documents/:documentId/reversal` (S21).
+ *
+ * The inverse document is built from the stored one, so the body only carries why.
+ * A reason that is not text is a shape problem here; an absent or blank one is the
+ * domain's refusal, with the contract's message next to `reason`, because the rule
+ * (a correction says what it corrects) belongs to the block and not to its transport.
+ */
+export function parseReverseStockDocumentRequest(body: unknown): ReverseStockDocumentRequest {
+  const values = source(body);
+  const rawReason = values['reason'];
+  if (rawReason !== undefined && rawReason !== null && typeof rawReason !== 'string') {
+    reject([{ field: 'reason', message: INVENTORY_VALIDATION_MESSAGES.documentReasonInvalid }]);
+  }
+  return { reason: typeof rawReason === 'string' ? rawReason : '' };
 }
 
 /** A page limit from a query string: capped, and the default when unreadable (S18). */

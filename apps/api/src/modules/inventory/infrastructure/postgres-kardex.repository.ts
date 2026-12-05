@@ -1,4 +1,4 @@
-import { and, desc, eq, isNull, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, isNull, sql } from 'drizzle-orm';
 import type {
   KardexPage,
   KardexQueryInput,
@@ -65,6 +65,30 @@ export class PostgresKardexRepository implements KardexRepository {
       actorUserId: entry.actorUserId,
       occurredAt: entry.occurredAt,
     });
+  }
+
+  async listByDocument(businessId: string, documentId: string): Promise<readonly KardexRow[]> {
+    return await this.unitOfWork
+      .currentTransaction()
+      .select(columns)
+      .from(inventoryKardex)
+      .innerJoin(
+        inventoryDocument,
+        and(
+          eq(inventoryDocument.businessId, inventoryKardex.businessId),
+          eq(inventoryDocument.id, inventoryKardex.documentId),
+        ),
+      )
+      .where(
+        and(eq(inventoryKardex.businessId, businessId), eq(inventoryKardex.documentId, documentId)),
+      )
+      // The order the rows were written in: the line, the covered layers, then the
+      // uncovered part the exit could not cover (S21, S23).
+      .orderBy(
+        asc(inventoryKardex.lineNumber),
+        asc(inventoryKardex.uncovered),
+        asc(inventoryKardex.id),
+      );
   }
 
   async list(businessId: string, query: KardexQueryInput): Promise<KardexPage> {

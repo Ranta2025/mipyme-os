@@ -1,14 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import {
-  INVENTORY_ERROR_MESSAGES,
-  INVENTORY_VALIDATION_MESSAGES,
-  type CreateStockDocumentRequest,
-} from '@mipyme-os/contracts';
+import { INVENTORY_ERROR_MESSAGES, type CreateStockDocumentRequest } from '@mipyme-os/contracts';
 import {
   FakeClock,
   FakeInventoryActorRepository,
   FakeInventoryAuditRepository,
   FakeInventoryDocumentRepository,
+  FakeInventorySettingsRepository,
   FakeKardexRepository,
   FakeOutboxRepository,
   FakeStockBalanceRepository,
@@ -69,6 +66,7 @@ function fixture() {
     outbox: new FakeOutboxRepository(store),
     stockFacts: new FakeStockFactsReader(store),
     audit: new FakeInventoryAuditRepository(store),
+    settings: new FakeInventorySettingsRepository(store),
     clock,
   });
   const session = { userId: actors.owner.id, businessId: actors.businessId };
@@ -462,19 +460,9 @@ describe('refusing an entry document (S18, S19, S21)', () => {
     }
   });
 
-  it('refuses a cost on an exit and a type this task does not post (400)', async () => {
-    for (const type of ['issue', 'adjustment_out'] as const) {
-      const { error } = await refused(
-        ({ service, session }, warehouseId) => service.post(session, body(warehouseId, { type })),
-        (store) => stockable(store, 'p1'),
-      );
-      expect(error).toBeInstanceOf(InventoryValidationError);
-      expect((error as InventoryValidationError).message).toBe(
-        INVENTORY_VALIDATION_MESSAGES.documentTypeInvalid,
-      );
-    }
-
-    // A `costNotAllowed` from the domain would only happen if the type reached it.
+  it('refuses a cost on an exit line (400)', async () => {
+    // The exit itself is posted by the exit spec; here the domain rule of the cost pair
+    // is what is proven: an exit that names a cost cannot be posted.
     const fixtureOf = fixture();
     const warehouseId = await seedWarehouse(fixtureOf);
     stockable(fixtureOf.store, 'p1');
@@ -488,8 +476,7 @@ describe('refusing an entry document (S18, S19, S21)', () => {
           ],
         }),
       ),
-    ).rejects.toThrow(INVENTORY_VALIDATION_MESSAGES.documentTypeInvalid);
-    expect(CostNotAllowedError).toBeDefined();
+    ).rejects.toBeInstanceOf(CostNotAllowedError);
   });
 
   it('refuses a deactivated warehouse (400) and a cashier (403), changing nothing', async () => {

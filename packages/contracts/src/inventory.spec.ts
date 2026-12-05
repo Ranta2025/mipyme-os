@@ -75,6 +75,8 @@ describe('inventory error codes and messages (S17-S24)', () => {
       documentAlreadyReversed: 'CONFLICT',
       reversalOfReversal: 'CONFLICT',
       documentNotPosted: 'CONFLICT',
+      // S21: an entry whose layers a later exit consumed cannot be reversed.
+      reversalLayersConsumed: 'CONFLICT',
       // S18: only a stockable product holds stock, and a variant exactly when it has one.
       productNotStockable: 'VALIDATION_ERROR',
       variantRequired: 'VALIDATION_ERROR',
@@ -128,6 +130,7 @@ describe('inventory error codes and messages (S17-S24)', () => {
     expect(INVENTORY_ERROR_MESSAGES.duplicateDocumentLine).toMatch(/dos veces/i);
     expect(INVENTORY_ERROR_MESSAGES.documentAlreadyReversed).toMatch(/reversión/i);
     expect(INVENTORY_ERROR_MESSAGES.reversalOfReversal).toMatch(/reversión/i);
+    expect(INVENTORY_ERROR_MESSAGES.reversalLayersConsumed).toMatch(/capas/i);
     expect(INVENTORY_ERROR_MESSAGES.missingUnitCost).toMatch(/costo/i);
     expect(INVENTORY_ERROR_MESSAGES.costNotAllowed).toMatch(/costo/i);
     expect(INVENTORY_ERROR_MESSAGES.unknownWarehouse).toMatch(/almacén/i);
@@ -149,9 +152,9 @@ describe('inventory error codes and messages (S17-S24)', () => {
     expect(INVENTORY_VALIDATION_FIELD_BY_MESSAGE[INVENTORY_ERROR_MESSAGES.variantRequired]).toBe(
       'variantId',
     );
-    expect(INVENTORY_VALIDATION_FIELD_BY_MESSAGE[INVENTORY_ERROR_MESSAGES.duplicateDocumentLine]).toBe(
-      'lines',
-    );
+    expect(
+      INVENTORY_VALIDATION_FIELD_BY_MESSAGE[INVENTORY_ERROR_MESSAGES.duplicateDocumentLine],
+    ).toBe('lines');
     expect(INVENTORY_VALIDATION_FIELD_BY_MESSAGE[INVENTORY_ERROR_MESSAGES.invalidUnitCost]).toBe(
       'unitCost',
     );
@@ -296,10 +299,13 @@ describe('inventory DTOs (S17-S23)', () => {
           currency: 'CUP',
         },
       ],
+      // S19: what the document cost, per currency; two currencies are never added.
+      costs: [{ currency: 'CUP', amount: '199.9' }],
     };
     const settings: InventorySettingsSummary = { allowNegativeStock: false };
 
     expect(document.status).toBe('posted');
+    expect(document.costs).toEqual([{ currency: 'CUP', amount: '199.9' }]);
     expect(document.lines[0]?.quantity).toBe('10.0000');
     expect(request.lines[0]?.unitCost).toBe('19.99');
     // S23: the setting is off by default.

@@ -2,8 +2,9 @@
  * Cross-module surface of the inventory feature (S7).
  *
  * Another feature imports from here and nothing else of this module: the
- * dependency-cruiser rule `api-module-internals-are-private` enforces it. So far no
- * block needs inventory data (the catalog guard port of S23 arrives with T18 and will
- * be exported from here), so the module itself is the whole surface.
+ * dependency-cruiser rule `api-module-internals-are-private` enforces it. The module is
+ * the whole surface: the catalog guard port of S23 is declared by the catalog and
+ * **provided** here (the inventory module is global for that one token), so nothing
+ * else has to be exported from this file.
  */
 export { InventoryModule } from './inventory.module';

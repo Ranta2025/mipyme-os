@@ -1,4 +1,5 @@
 import type { StockLayerQuery } from '@mipyme-os/contracts';
+import type { StockKey } from './stock-balance.repository';
 
 /**
  * Driven port: the FIFO cost layers (S3, S19).
@@ -48,4 +49,47 @@ export interface StockLayerRepository {
    * the stock key. Bounded by the contract's page maximum.
    */
   list(businessId: string, query: StockLayerQuery): Promise<readonly StockLayerRow[]>;
+  /**
+   * The layers of one stock key with something left, locked `FOR UPDATE` and ordered
+   * `received_at`, then `id` (S19, S20).
+   *
+   * The lock is taken **after** the balance row of the key: a concurrent exit waits on
+   * the balance and reads the remainders the previous one committed, so the same layer
+   * quantity is never consumed twice. The order is the FIFO order, so two postings of
+   * one key take their layer locks in the same direction.
+   */
+  lockOpenByKey(key: StockKey): Promise<readonly StockLayerRow[]>;
+  /**
+   * The most recent layer of the key, whatever its remainder (S23).
+   *
+   * The uncovered part of an exit is valued at **this** layer's cost and currency, so
+   * it is read without the `quantity_remaining > 0` filter: the latest layer may be a
+   * layer a previous exit already consumed, and its cost is still the cost of the key.
+   * The read happens under the balance lock, so it sees what this posting consumes.
+   */
+  findLatestByKey(key: StockKey): Promise<StockLayerRow | undefined>;
+  /**
+   * Every layer one document created, locked `FOR UPDATE` in `id` order (S21).
+   *
+   * Reversing an entry consumes exactly these layers, and it must refuse when one of
+   * them is no longer whole, so it reads them under the lock the exit writers use.
+   */
+  lockByDocument(documentId: string, businessId: string): Promise<readonly StockLayerRow[]>;
+  /**
+   * The layers with those ids, locked `FOR UPDATE` in `id` order (S21).
+   *
+   * Reversing an exit puts back what each kardex row took, layer by layer, and the
+   * kardex names the layers by id. The lock order is `id` ascending in both class
+   * helpers, and the balance rows of every key were taken first (S20).
+   */
+  lockByIds(businessId: string, ids: readonly string[]): Promise<readonly StockLayerRow[]>;
+  /** Writes the remainder of a locked layer (S19, S21); a layer is never deleted. */
+  setRemaining(change: StockLayerEdit): Promise<StockLayerRow>;
+}
+
+export interface StockLayerEdit {
+  readonly id: string;
+  readonly businessId: string;
+  /** Exact decimal string between zero and `quantityReceived` (S19). */
+  readonly quantityRemaining: string;
 }

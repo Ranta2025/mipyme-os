@@ -68,4 +68,13 @@ export interface KardexRepository {
   append(entry: NewKardexEntry): Promise<void>;
   /** The rows of the business, newest first, with a bounded keyset page (S18). */
   list(businessId: string, query: KardexQueryInput): Promise<KardexPage>;
+  /**
+   * Every row of one document, in line and insertion order (S21).
+   *
+   * A reversal mirrors this document's movements one by one: an entry wrote one row
+   * per line, an exit one row per consumed layer plus at most one uncovered row, and
+   * the inverse writes the same rows with the opposite sign. Insertion order is
+   * `line_number` and then the row id, which is the order the rows were written in.
+   */
+  listByDocument(businessId: string, documentId: string): Promise<readonly KardexRow[]>;
 }

@@ -30,6 +30,7 @@ import type {
   ProductRepository,
   ProductWithUnit,
 } from '../application/ports/product.repository';
+import type { ProductStockUsage } from '../application/ports/product-stock-usage.port';
 import type {
   ComboComponentList,
   ComboComponentView,
@@ -1340,4 +1341,23 @@ export function actorFixture(): FakeActorFixture {
       );
     },
   };
+}
+
+/**
+ * The stock guard port of S23, as a fake.
+ *
+ * The unit specs of the catalog answer `false` by default — the catalog has no stock —
+ * and a test that needs the refusal adds the product to `withStock`. The answer is keyed
+ * by product **and business**, like the port, so a product of another business never
+ * freezes an edit of this one. The real answer is proven through HTTP by the inventory
+ * suite, which posts a receipt and then edits the product.
+ */
+export class FakeProductStockUsage implements ProductStockUsage {
+  readonly asked: string[] = [];
+  readonly withStock = new Set<string>();
+
+  hasStockActivity(businessId: string, productId: string): Promise<boolean> {
+    this.asked.push(`${businessId}|${productId}`);
+    return Promise.resolve(this.withStock.has(`${businessId}|${productId}`));
+  }
 }

@@ -33,6 +33,7 @@ import {
   NotAComboProductError,
   ProductKindTrackingModeError,
   ProductTypeChangeError,
+  ProductHasStockError,
   UnitConversionInUseError,
   UnknownBarcodeError,
   UnknownCategoryError,
@@ -234,6 +235,10 @@ export function throwCatalogError(error: unknown): never {
     throw conflict(error.message, error.field);
   }
   if (error instanceof FractionalComboQuantityError) {
+    throw conflict(error.message, error.field);
+  }
+  if (error instanceof ProductHasStockError) {
+    // S23: the guard the inventory module answers, next to the change it refused.
     throw conflict(error.message, error.field);
   }
   if (error instanceof UnknownBarcodeError) {

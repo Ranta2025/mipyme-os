@@ -259,6 +259,22 @@ export function assertDocumentReasonValue(value: unknown): string | null {
   });
 }
 
+/**
+ * A reason the document cannot be posted without (S21): an `issue` and a reversal
+ * both say why, so the history reads as a reason and not only a move.
+ *
+ * @throws InventoryValidationError next to `reason` when it is absent or blank.
+ */
+export function requireDocumentReason(reason: string | null): string {
+  if (reason === null) {
+    throw new InventoryValidationError(
+      INVENTORY_VALIDATION_MESSAGES.documentReasonRequired,
+      'reason',
+    );
+  }
+  return reason;
+}
+
 /** An id a body must carry: trimmed and non-empty (S17, S18, S21). */
 export function assertRequiredId(value: unknown, message: string, field: InventoryField): string {
   if (typeof value !== 'string' || value.trim() === '') {

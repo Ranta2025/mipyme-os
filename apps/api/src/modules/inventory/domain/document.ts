@@ -3,6 +3,7 @@ import {
   type CatalogProductType,
   type InventoryManualDocumentType,
 } from '@mipyme-os/contracts';
+import Decimal from 'decimal.js';
 import {
   CostNotAllowedError,
   DuplicateDocumentLineError,
@@ -48,7 +49,6 @@ import {
 
 /** `+1` adds stock, `-1` removes it (S21). */
 export type InventoryDocumentSign = 1 | -1;
-
 const DOCUMENT_SIGNS: Readonly<Record<InventoryManualDocumentType, InventoryDocumentSign>> = {
   receipt: 1,
   adjustment_in: 1,
@@ -59,6 +59,18 @@ const DOCUMENT_SIGNS: Readonly<Record<InventoryManualDocumentType, InventoryDocu
 /** The sign the type of document gives to the quantities of its lines (S21). */
 export function documentSign(type: InventoryManualDocumentType): InventoryDocumentSign {
   return DOCUMENT_SIGNS[type];
+}
+
+/** Precision of decision 0001: 40 significant digits, never exponential notation. */
+const DECIMAL = Decimal.clone({ precision: 40, toExpPos: 1e9, toExpNeg: -1e9 });
+
+/**
+ * A quantity with the sign the document gives it (S21): a request always sends
+ * positive quantities and the type of the document decides the direction.
+ */
+export function signedQuantity(sign: InventoryDocumentSign, quantity: string): string {
+  const value = new DECIMAL(quantity);
+  return (sign === 1 ? value : value.neg()).toString();
 }
 
 /**

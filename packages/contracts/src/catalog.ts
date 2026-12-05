@@ -712,6 +712,11 @@ export const CATALOG_ERROR_CODES = {
   variantlessComboComponent: 'CONFLICT',
   /** 409, `CONFLICT`: it stops being sold by weight while a combo holds a fractional amount (S32). */
   fractionalComboQuantity: 'CONFLICT',
+  /**
+   * 409, `CONFLICT`: the product already holds stock, so its base unit and its
+   * weight rule are frozen (S23, the guard the inventory module answers).
+   */
+  productHasStock: 'CONFLICT',
 } as const;
 
 /** Any code `CATALOG_ERROR_CODES` maps to. */
@@ -759,6 +764,8 @@ export const CATALOG_ERROR_MESSAGES = {
   variantlessComboComponent: 'Este producto es componente de un combo sin variante.',
   fractionalComboQuantity:
     'No puedes dejar de vender por peso: un combo usa una cantidad con decimales de este producto.',
+  productHasStock:
+    'No puedes cambiar la unidad base ni dejar de vender por peso un producto que ya tiene existencias.',
 } as const;
 
 /**
@@ -909,4 +916,7 @@ export const CATALOG_VALIDATION_FIELD_BY_MESSAGE: Readonly<Record<string, Catalo
   [CATALOG_ERROR_MESSAGES.duplicateComboComponent]: 'components',
   [CATALOG_ERROR_MESSAGES.notAComboProduct]: 'components',
   [CATALOG_ERROR_MESSAGES.barcodeUnitNotAllowed]: 'unitId',
+  // S23: stock freezes the base unit and the weight rule of a product; the message
+  // travels next to the base unit and the service picks the field it refused.
+  [CATALOG_ERROR_MESSAGES.productHasStock]: 'baseUnitId',
 };

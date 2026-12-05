@@ -13,6 +13,8 @@ import type { ComboRepository } from './application/ports/combo.repository';
 import { COMBO_REPOSITORY } from './application/ports/combo.repository';
 import type { ProductRepository } from './application/ports/product.repository';
 import { PRODUCT_REPOSITORY } from './application/ports/product.repository';
+import type { ProductStockUsage } from './application/ports/product-stock-usage.port';
+import { PRODUCT_STOCK_USAGE } from './application/ports/product-stock-usage.port';
 import type { UnitRepository } from './application/ports/unit.repository';
 import { UNIT_REPOSITORY } from './application/ports/unit.repository';
 import type { VariantRepository } from './application/ports/variant.repository';
@@ -192,6 +194,7 @@ import { ProductVariantsController, VariantsController } from './interface/varia
         categories: CategoryRepository,
         units: UnitRepository,
         combos: ComboRepository,
+        stockUsage: ProductStockUsage,
         audit: CatalogAuditRepository,
         clock: Clock,
       ): ProductService =>
@@ -202,6 +205,7 @@ import { ProductVariantsController, VariantsController } from './interface/varia
           categories,
           units,
           combos,
+          stockUsage,
           audit,
           clock,
         }),
@@ -212,6 +216,7 @@ import { ProductVariantsController, VariantsController } from './interface/varia
         CATEGORY_REPOSITORY,
         UNIT_REPOSITORY,
         COMBO_REPOSITORY,
+        PRODUCT_STOCK_USAGE,
         CATALOG_AUDIT_REPOSITORY,
         CLOCK,
       ],

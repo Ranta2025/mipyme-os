@@ -24,3 +24,7 @@ export {
 } from './infrastructure/catalog-stock-facts';
 export type { PriceResolutionInput } from './application/price-resolution.service';
 export type { Price } from './domain/price';
+export {
+  PRODUCT_STOCK_USAGE,
+  type ProductStockUsage,
+} from './application/ports/product-stock-usage.port';

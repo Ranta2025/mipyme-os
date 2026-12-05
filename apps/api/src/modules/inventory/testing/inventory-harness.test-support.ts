@@ -3,11 +3,13 @@ import {
   CATALOG_PATHS,
   IDENTITY_PATHS,
   INVENTORY_PATHS,
+  inventoryDocumentPath,
   inventoryKardexPath,
   type ApiErrorEnvelope,
   type AssignableUserRole,
   type BranchListResponse,
   type CreateStockDocumentRequest,
+  type InventorySettingsResponse,
   type ProductResponse,
   type StockDocumentResponse,
   type UnitResponse,
@@ -114,6 +116,14 @@ export interface InventoryHarness {
     cookie: string,
     body: CreateStockDocumentRequest,
   ) => Promise<HttpResponse>;
+  /** `POST /inventory/documents/:documentId/reversal` (S21). */
+  readonly postReversal: (
+    cookie: string,
+    documentId: string,
+    reason: string | null,
+  ) => Promise<HttpResponse>;
+  /** `PUT /inventory/settings` (S23), owner only. */
+  readonly setNegativeStock: (cookie: string, allowNegativeStock: boolean) => Promise<void>;
   readonly documents: (cookie: string, query?: Record<string, string>) => Promise<unknown>;
   readonly kardex: (
     cookie: string,
@@ -253,7 +263,9 @@ export async function bootInventoryHarness(): Promise<InventoryHarness> {
       },
     });
     if (response.status !== 201) {
-      throw new Error(`crear el producto ${body.sku} respondió ${response.status}`);
+      throw new Error(
+        `crear el producto ${body.sku} respondió ${response.status}: ${JSON.stringify(response.body)}`,
+      );
     }
     return (response.body as ProductResponse).product;
   };
@@ -302,6 +314,32 @@ export async function bootInventoryHarness(): Promise<InventoryHarness> {
     cookie: string,
     body: CreateStockDocumentRequest,
   ): Promise<HttpResponse> => await request('POST', INVENTORY_PATHS.documents, { cookie, body });
+
+  const postReversal = async (
+    cookie: string,
+    documentId: string,
+    reason: string | null,
+  ): Promise<HttpResponse> =>
+    await request('POST', inventoryDocumentPath(documentId, 'reversal'), {
+      cookie,
+      body: { reason },
+    });
+
+  const setNegativeStock = async (cookie: string, allowNegativeStock: boolean): Promise<void> => {
+    const response = await request('PUT', INVENTORY_PATHS.settings, {
+      cookie,
+      body: { allowNegativeStock },
+    });
+    if (response.status !== 200) {
+      throw new Error(`cambiar el stock negativo respondió ${response.status}`);
+    }
+    if (
+      (response.body as InventorySettingsResponse).settings.allowNegativeStock !==
+      allowNegativeStock
+    ) {
+      throw new Error('los ajustes no quedaron con el valor pedido');
+    }
+  };
 
   const documents = async (
     cookie: string,
@@ -376,6 +414,8 @@ export async function bootInventoryHarness(): Promise<InventoryHarness> {
     createWarehouse,
     warehouses,
     postDocument,
+    postReversal,
+    setNegativeStock,
     documents,
     kardex,
     counts,
@@ -412,4 +452,26 @@ export function documentOf(response: HttpResponse): StockDocumentResponse['docum
     throw new Error(`el documento respondió ${response.status}: ${JSON.stringify(response.body)}`);
   }
   return (response.body as StockDocumentResponse).document;
+}
+
+/**
+ * An exit body (S21): `issue` or `adjustment_out`, always positive quantities and never
+ * a cost — the layers decide what the exit costs (S19).
+ */
+export function exitBody(
+  warehouseId: string,
+  lines: CreateStockDocumentRequest['lines'],
+  type: 'issue' | 'adjustment_out' = 'issue',
+  reason: string | null = 'Salida a producción',
+): CreateStockDocumentRequest {
+  return { warehouseId, type, reason, lines };
+}
+
+/** One line of an exit, without a cost pair. */
+export function exitLine(
+  productId: string,
+  quantity: string,
+  variantId: string | null = null,
+): CreateStockDocumentRequest['lines'][number] {
+  return { productId, variantId, quantity };
 }

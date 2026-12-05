@@ -320,6 +320,24 @@ export class FractionalComboQuantityError extends CatalogError {
   }
 }
 
+/**
+ * A product that already holds stock cannot change its base unit or stop being sold
+ * by weight (S23, HTTP 409).
+ *
+ * The stock of the product is stored in its base unit (S9) and a decimal quantity is
+ * only legal while it is sold by weight (S10), so either change would reinterpret the
+ * movements already stored. The inventory module answers through its own port; the
+ * `field` names the change that was refused.
+ */
+export class ProductHasStockError extends CatalogError {
+  readonly field: CatalogField;
+
+  constructor(field: 'baseUnitId' | 'soldByWeight') {
+    super(CATALOG_ERROR_MESSAGES.productHasStock);
+    this.field = field;
+  }
+}
+
 /** The role the database returned does not carry the capability (S12, HTTP 403). */
 export class CatalogForbiddenError extends CatalogError {
   constructor() {

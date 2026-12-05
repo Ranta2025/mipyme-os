@@ -1,5 +1,7 @@
-import { Module } from '@nestjs/common';
+import { Global, Module } from '@nestjs/common';
 import type { MiddlewareConsumer, NestModule } from '@nestjs/common';
+import { PRODUCT_STOCK_USAGE } from '../catalog';
+import type { ProductStockUsage } from '../catalog';
 import { PostgresUnitOfWork } from '../../platform/database/postgres-unit-of-work';
 import type { BranchRepository } from './application/ports/branch.repository';
 import { BRANCH_REPOSITORY } from './application/ports/branch.repository';
@@ -28,6 +30,7 @@ import {
   InventorySettingsService,
 } from './application/inventory-settings.service';
 import { STOCK_DOCUMENT_SERVICE, StockDocumentService } from './application/stock-document.service';
+import { STOCK_REVERSAL_SERVICE, StockReversalService } from './application/stock-reversal.service';
 import { STOCK_READ_SERVICE, StockReadService } from './application/stock-read.service';
 import { WAREHOUSE_SERVICE, WarehouseService } from './application/warehouse.service';
 import { CLOCK, type Clock } from './domain/ports/clock.port';
@@ -43,6 +46,7 @@ import {
 } from './infrastructure/postgres-inventory-trails.repository';
 import { PostgresStockBalanceRepository } from './infrastructure/postgres-stock-balance.repository';
 import { PostgresStockLayerRepository } from './infrastructure/postgres-stock-layer.repository';
+import { PostgresProductStockUsage } from './infrastructure/postgres-product-stock-usage';
 import { PostgresWarehouseRepository } from './infrastructure/postgres-warehouse.repository';
 import { SystemClock } from './infrastructure/system-clock';
 import { InventorySettingsController } from './interface/inventory-settings.controller';
@@ -73,7 +77,13 @@ import { WarehousesController } from './interface/warehouses.controller';
  * `401` and the `403` carry it too. The paths are listed one by one instead of a
  * wildcard: a wildcard of this Nest version would depend on the router's syntax, and a
  * route that lost the header must be a visible omission.
+ *
+ * The module is `@Global` for **one** reason: the catalog declares the
+ * `ProductStockUsage` port (S23) and this module answers it, and a global provider lets
+ * the catalog inject the token without importing this module. Nothing else of the
+ * inventory is exported, so the global scope is the single provider below.
  */
+@Global()
 @Module({
   controllers: [
     WarehousesController,
@@ -150,6 +160,13 @@ import { WarehousesController } from './interface/warehouses.controller';
       inject: [PostgresUnitOfWork],
     },
     {
+      // S23: the port the catalog declares and this module implements.
+      provide: PRODUCT_STOCK_USAGE,
+      useFactory: (unitOfWork: PostgresUnitOfWork): ProductStockUsage =>
+        new PostgresProductStockUsage(unitOfWork),
+      inject: [PostgresUnitOfWork],
+    },
+    {
       provide: WAREHOUSE_SERVICE,
       useFactory: (
         unitOfWork: PostgresUnitOfWork,
@@ -200,6 +217,7 @@ import { WarehousesController } from './interface/warehouses.controller';
         outbox: OutboxRepository,
         stockFacts: StockFactsReader,
         audit: InventoryAuditRepository,
+        settings: InventorySettingsRepository,
         clock: Clock,
       ): StockDocumentService =>
         new StockDocumentService({
@@ -213,6 +231,7 @@ import { WarehousesController } from './interface/warehouses.controller';
           outbox,
           stockFacts,
           audit,
+          settings,
           clock,
         }),
       inject: [
@@ -226,6 +245,43 @@ import { WarehousesController } from './interface/warehouses.controller';
         OUTBOX_REPOSITORY,
         STOCK_FACTS_READER,
         INVENTORY_AUDIT_REPOSITORY,
+        INVENTORY_SETTINGS_REPOSITORY,
+        CLOCK,
+      ],
+    },
+    {
+      provide: STOCK_REVERSAL_SERVICE,
+      useFactory: (
+        unitOfWork: PostgresUnitOfWork,
+        actors: InventoryActorRepository,
+        warehouses: WarehouseRepository,
+        documents: InventoryDocumentRepository,
+        balances: StockBalanceRepository,
+        layers: StockLayerRepository,
+        kardex: KardexRepository,
+        outbox: OutboxRepository,
+        clock: Clock,
+      ): StockReversalService =>
+        new StockReversalService({
+          unitOfWork,
+          actors,
+          warehouses,
+          documents,
+          balances,
+          layers,
+          kardex,
+          outbox,
+          clock,
+        }),
+      inject: [
+        PostgresUnitOfWork,
+        INVENTORY_ACTOR_REPOSITORY,
+        WAREHOUSE_REPOSITORY,
+        INVENTORY_DOCUMENT_REPOSITORY,
+        STOCK_BALANCE_REPOSITORY,
+        STOCK_LAYER_REPOSITORY,
+        KARDEX_REPOSITORY,
+        OUTBOX_REPOSITORY,
         CLOCK,
       ],
     },
@@ -247,6 +303,7 @@ import { WarehousesController } from './interface/warehouses.controller';
       ],
     },
   ],
+  exports: [PRODUCT_STOCK_USAGE],
 })
 export class InventoryModule implements NestModule {
   configure(consumer: MiddlewareConsumer): void {
@@ -263,6 +320,7 @@ export class InventoryModule implements NestModule {
         'inventory/settings',
         'inventory/documents',
         'inventory/documents/:documentId',
+        'inventory/documents/:documentId/reversal',
         'inventory/balances',
         'inventory/kardex',
         'inventory/layers',

@@ -11,6 +11,7 @@ import {
   CATALOG_PATHS,
   CATALOG_PRODUCT_TYPES,
   CATALOG_TRACKING_MODES,
+  CATALOG_VALIDATION_FIELD_BY_MESSAGE,
   CATALOG_VALIDATION_MESSAGES,
   CATALOG_VARIANT_ATTRIBUTES_MAX,
   CATALOG_VARIANT_ATTRIBUTE_TEXT_MAX_LENGTH,
@@ -94,6 +95,7 @@ describe('catalog error codes (S8-S11)', () => {
       variantlessBarcode: 'CONFLICT',
       variantlessComboComponent: 'CONFLICT',
       fractionalComboQuantity: 'CONFLICT',
+      productHasStock: 'CONFLICT',
     });
   });
 
@@ -126,6 +128,16 @@ describe('catalog error codes (S8-S11)', () => {
     expect(CATALOG_ERROR_MESSAGES.variantlessBarcode).toMatch(/sin variante/i);
     expect(CATALOG_ERROR_MESSAGES.variantlessComboComponent).toMatch(/combo sin variante/i);
     expect(CATALOG_ERROR_MESSAGES.fractionalComboQuantity).toMatch(/decimales/i);
+  });
+
+  it('refuses a product with stock from losing its base unit or weight rule (S23)', () => {
+    // The guard the inventory module answers through its own port: the catalog
+    // never imports inventory, it asks and refuses with this sentence.
+    expect(CATALOG_ERROR_CODES.productHasStock).toBe('CONFLICT');
+    expect(CATALOG_ERROR_MESSAGES.productHasStock).toMatch(/existencias/i);
+    expect(CATALOG_VALIDATION_FIELD_BY_MESSAGE[CATALOG_ERROR_MESSAGES.productHasStock]).toBe(
+      'baseUnitId',
+    );
   });
 
   it('gives every code a Spanish message of its own', () => {

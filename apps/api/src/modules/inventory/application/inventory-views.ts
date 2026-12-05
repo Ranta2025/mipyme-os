@@ -2,6 +2,7 @@ import type {
   InventorySettingsSummary,
   KardexEntry,
   StockBalanceSummary,
+  StockDocumentCostSummary,
   StockDocumentDetail,
   StockDocumentLineSummary,
   StockDocumentSummary,
@@ -14,6 +15,7 @@ import type { StockLayerRow } from './ports/stock-layer.repository';
 import type { KardexRow } from './ports/kardex.repository';
 import type { InventorySettings } from './ports/inventory-settings.repository';
 import type {
+  StockDocumentCostRow,
   StockDocumentDetailRow,
   StockDocumentRow,
 } from './ports/inventory-document.repository';
@@ -123,7 +125,31 @@ export function toStockDocumentDetail(detail: StockDocumentDetailRow): StockDocu
   return {
     ...toStockDocumentSummary(detail.document),
     lines: detail.lines.map(toStockDocumentLine),
+    costs: detail.costs.map(toStockDocumentCost),
   };
+}
+
+/**
+ * One cost total of a document (S19): the exact string without the padding of the
+ * column, and one entry per currency, because two currencies are never added.
+ */
+export function toStockDocumentCost(cost: StockDocumentCostRow): StockDocumentCostSummary {
+  return { currency: cost.currency, amount: plainDecimal(cost.amount) };
+}
+
+/**
+ * `numeric` padding, removed without rounding a digit and without the magnitude
+ * bounds of a stored column: a total is a sum of stored costs and quantities, so it
+ * may hold more digits than one of them, and it must still leave as `12.5` instead
+ * of `12.5000000000000000`. The sum is never negative (`abs(quantity)`), so nothing
+ * else can appear in front of the first digit.
+ */
+function plainDecimal(value: string): string {
+  if (!value.includes('.')) {
+    return value;
+  }
+  const trimmed = value.replace(/0+$/u, '').replace(/\.$/u, '');
+  return trimmed === '' ? '0' : trimmed;
 }
 
 export function toInventorySettingsSummary(

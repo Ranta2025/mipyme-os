@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   CatalogForbiddenError,
   DuplicateSkuError,
+  ProductHasStockError,
   ProductKindTrackingModeError,
   ProductTypeChangeError,
   UnknownCategoryError,
@@ -20,6 +21,7 @@ import {
   FakeClock,
   FakeComboRepository,
   FakeProductRepository,
+  FakeProductStockUsage,
   FakeUnitOfWork,
   FakeUnitRepository,
 } from '../testing/catalog-fakes.test-support';
@@ -40,6 +42,7 @@ function build() {
   const barcodes = new FakeBarcodeRepository(store);
   const combos = new FakeComboRepository(store);
   const audit = new FakeCatalogAuditRepository(store);
+  const stockUsage = new FakeProductStockUsage();
   const service = new ProductService({
     unitOfWork,
     actors,
@@ -47,6 +50,7 @@ function build() {
     categories,
     units,
     combos,
+    stockUsage,
     audit,
     clock,
   });
@@ -62,6 +66,7 @@ function build() {
     products,
     barcodes,
     combos,
+    stockUsage,
     session: { userId: fixture.owner.id, businessId: fixture.owner.businessId },
     otherSession: { userId: fixture.otherOwner.id, businessId: fixture.otherOwner.businessId },
   };
@@ -412,6 +417,77 @@ describe('editing a product (S10)', () => {
         soldByWeight: false,
       }),
     ).resolves.toMatchObject({ soldByWeight: false });
+  });
+
+  it('refuses a product that already holds stock from changing its base unit (S23)', async () => {
+    const { service, session, store, fixture, unidad, caja, stockUsage } = await withUnits();
+    const producto = await service.create(session, {
+      sku: 'REF-001',
+      name: 'Café molido',
+      categoryId: null,
+      baseUnitId: unidad.id,
+      type: 'stockable',
+      soldByWeight: false,
+    });
+    stockUsage.withStock.add(`${fixture.businessId}|${producto.id}`);
+    const auditBefore = store.audit.length;
+
+    const failure = await service
+      .update(session, producto.id, {
+        sku: 'REF-001',
+        name: 'Café molido',
+        categoryId: null,
+        baseUnitId: caja.id,
+        soldByWeight: false,
+      })
+      .catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ProductHasStockError);
+    expect((failure as ProductHasStockError).field).toBe('baseUnitId');
+    expect((failure as Error).message).toBe(CATALOG_ERROR_MESSAGES.productHasStock);
+    expect(store.products.find((row) => row.id === producto.id)?.baseUnitId).toBe(unidad.id);
+    expect(store.audit).toHaveLength(auditBefore);
+  });
+
+  it('refuses a product that already holds stock from stopping being sold by weight (S23)', async () => {
+    const { service, session, store, fixture, unidad, stockUsage } = await withUnits();
+    const producto = await service.create(session, {
+      sku: 'QUESO-001',
+      name: 'Queso',
+      categoryId: null,
+      baseUnitId: unidad.id,
+      type: 'stockable',
+      soldByWeight: true,
+    });
+    stockUsage.withStock.add(`${fixture.businessId}|${producto.id}`);
+
+    const failure = await service
+      .update(session, producto.id, {
+        sku: 'QUESO-001',
+        name: 'Queso',
+        categoryId: null,
+        baseUnitId: unidad.id,
+        soldByWeight: false,
+      })
+      .catch((error: unknown) => error);
+
+    expect(failure).toBeInstanceOf(ProductHasStockError);
+    expect((failure as ProductHasStockError).field).toBe('soldByWeight');
+    expect(store.products.find((row) => row.id === producto.id)?.soldByWeight).toBe(true);
+
+    // A product with stock still accepts every other edit, and turning the weight rule
+    // on is not a reinterpretation of the stored quantities.
+    await expect(
+      service.update(session, producto.id, {
+        sku: 'QUESO-001',
+        name: 'Queso fresco',
+        categoryId: null,
+        baseUnitId: unidad.id,
+        soldByWeight: true,
+      }),
+    ).resolves.toMatchObject({ name: 'Queso fresco' });
+    // The port is asked only when the base unit or the weight rule changes.
+    expect(stockUsage.asked).toHaveLength(1);
   });
 
   it('answers a product that does not exist as missing', async () => {

@@ -26,6 +26,12 @@ export interface NewStockDocument {
   readonly reason: string | null;
   readonly actorUserId: string;
   readonly occurredAt: Date;
+  /**
+   * The posted document this one reverses; `null` for every other document (S21).
+   * A partial unique index allows one reversal per document, so a second insert is
+   * the `409` of the contract even if two writers raced past the read.
+   */
+  readonly reversesDocumentId?: string | null;
 }
 
 export interface NewStockDocumentLine {
@@ -68,6 +74,15 @@ export interface StockDocumentLineRow {
 export interface StockDocumentDetailRow {
   readonly document: StockDocumentRow;
   readonly lines: readonly StockDocumentLineRow[];
+  /** What the document cost, per currency, and never summed across them (S19). */
+  readonly costs: readonly StockDocumentCostRow[];
+}
+
+/** One cost total of a document in a single currency (S19). */
+export interface StockDocumentCostRow {
+  readonly currency: string;
+  /** Exact decimal string; the sum of the rows of that currency only. */
+  readonly amount: string;
 }
 
 /**
@@ -93,6 +108,21 @@ export interface InventoryDocumentRepository {
   lockCounter(businessId: string, type: InventoryDocumentType): Promise<number>;
   insertDocument(input: NewStockDocument): Promise<StockDocumentRow>;
   insertLines(lines: readonly NewStockDocumentLine[]): Promise<void>;
+  /**
+   * The document row of the session's business, after taking the correction scope.
+   *
+   * `inventory_document` is append-only: the application role holds `INSERT` and
+   * `SELECT` and no `UPDATE`, and PostgreSQL answers `42501` to `FOR UPDATE` on it (a
+   * locking clause needs `UPDATE`). The serialisation point of a reversal is therefore
+   * an **advisory transaction lock** keyed by the document and the business — the same
+   * pattern the warehouse and price-list writers use — and the row is read plainly, so
+   * two corrections of one document wait for each other and the second one reads what
+   * the first committed. The partial unique index on `reverses_document_id` is the
+   * database's own last word.
+   */
+  lockInBusiness(documentId: string, businessId: string): Promise<StockDocumentRow | undefined>;
+  /** The posted document that reverses this one, or `undefined` (S21). */
+  findReversalOf(documentId: string, businessId: string): Promise<StockDocumentRow | undefined>;
   /** The document with its lines in line order, or `undefined` in this business. */
   findDetail(documentId: string, businessId: string): Promise<StockDocumentDetailRow | undefined>;
   /** The documents of the business, newest first, bounded by the page limit (S21). */

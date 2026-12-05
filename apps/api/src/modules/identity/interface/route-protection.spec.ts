@@ -247,6 +247,8 @@ describe('every registered route declares how it is protected (S12)', () => {
       'StockDocumentsController.list': { kind: 'permission', permission: 'viewInventory' },
       'StockDocumentsController.post': { kind: 'permission', permission: 'manageInventory' },
       'StockDocumentsController.get': { kind: 'permission', permission: 'viewInventory' },
+      // S21, S24: correcting a document is a write of the block.
+      'StockDocumentsController.reverse': { kind: 'permission', permission: 'manageInventory' },
       'StockReadsController.balances': { kind: 'permission', permission: 'viewInventory' },
       'StockReadsController.kardex': { kind: 'permission', permission: 'viewInventory' },
       'StockReadsController.layers': { kind: 'permission', permission: 'viewInventory' },
@@ -394,8 +396,11 @@ describe('every registered route declares how it is protected (S12)', () => {
       ].sort(),
     );
     expect(byController('InventorySettingsController')).toEqual(['/', '/'].sort());
-    // S21: `:documentId` is a static-free path, so the detail is the only one under it.
-    expect(byController('StockDocumentsController')).toEqual(['/', '/', ':documentId'].sort());
+    // S21: `:documentId` is a static-free path, so the detail is the only one under it
+    // and the reversal is its own action path.
+    expect(byController('StockDocumentsController')).toEqual(
+      ['/', '/', ':documentId', ':documentId/reversal'].sort(),
+    );
     expect(byController('StockReadsController')).toEqual(['balances', 'kardex', 'layers'].sort());
   });
 
@@ -409,7 +414,7 @@ describe('every registered route declares how it is protected (S12)', () => {
       ].includes(route.controller),
     );
 
-    expect(inventoryRoutes.length).toBeGreaterThanOrEqual(14);
+    expect(inventoryRoutes.length).toBeGreaterThanOrEqual(15);
     for (const route of inventoryRoutes) {
       expect(route.isPublic, `${route.controller}.${route.handler}`).toBe(false);
       expect(

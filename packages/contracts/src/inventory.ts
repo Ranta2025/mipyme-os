@@ -375,9 +375,25 @@ export interface StockDocumentSummary {
   readonly lineCount: number;
 }
 
+/**
+ * The cost of one document in a single currency (S19, S23). Costs of different
+ * currencies are never added together, so a document carries one of these per
+ * currency its layers used.
+ */
+export interface StockDocumentCostSummary {
+  readonly currency: string;
+  /** Exact decimal string; the sum of the rows of that currency only. */
+  readonly amount: string;
+}
+
 /** One document with its lines, in line order (S21). */
 export interface StockDocumentDetail extends StockDocumentSummary {
   readonly lines: readonly StockDocumentLineSummary[];
+  /**
+   * What the document cost, per currency (S19): what the layers it consumed or
+   * added are worth. Never a single total, because two currencies are never added.
+   */
+  readonly costs: readonly StockDocumentCostSummary[];
 }
 
 /** Body of `GET /api/v1/inventory/documents`. */
@@ -418,10 +434,12 @@ export interface CreateStockDocumentRequest {
 
 /**
  * Body of `POST /api/v1/inventory/documents/:documentId/reversal` (S21): the
- * inverse document is built from the reversed one, so the body only carries why.
+ * inverse document is built from the reversed one, so the body only carries why,
+ * and the reason is required: a correction says what it corrects.
  */
 export interface ReverseStockDocumentRequest {
-  readonly reason: string | null;
+  /** Trimmed, 1 to 200 characters: the reversal always says why (S21). */
+  readonly reason: string;
 }
 
 /**
@@ -546,6 +564,8 @@ export const INVENTORY_ERROR_CODES = {
   reversalOfReversal: 'CONFLICT',
   /** 409, `CONFLICT`: only a posted document is reversible (S21). */
   documentNotPosted: 'CONFLICT',
+  /** 409, `CONFLICT`: an entry whose layers a later exit consumed is not reversible (S21). */
+  reversalLayersConsumed: 'CONFLICT',
   /** 400, `VALIDATION_ERROR`: only a `stockable` product holds stock (S18). */
   productNotStockable: 'VALIDATION_ERROR',
   /** 400, `VALIDATION_ERROR`: a product with variants needs one (S18). */
@@ -606,6 +626,8 @@ export const INVENTORY_ERROR_MESSAGES = {
   reversalOfReversal:
     'No puedes revertir una reversión: corrige el documento original con un documento nuevo.',
   documentNotPosted: 'Solo un documento registrado se puede revertir.',
+  reversalLayersConsumed:
+    'No puedes revertir esa entrada: una salida posterior ya consumió sus capas.',
   productNotStockable: 'Solo un producto almacenable tiene existencias.',
   variantRequired: 'Ese producto tiene variantes: indica la variante.',
   variantNotAllowed: 'Ese producto no tiene variantes: no puedes indicar una.',
@@ -644,6 +666,7 @@ export const INVENTORY_VALIDATION_MESSAGES = {
   documentLinesRequired: 'Agrega al menos una línea al documento.',
   documentReasonTooLong: 'El motivo no puede superar los 200 caracteres.',
   documentReasonInvalid: 'El motivo contiene caracteres no válidos.',
+  documentReasonRequired: 'Indica el motivo del documento.',
   documentLineProductRequired: 'El producto de la línea es obligatorio.',
   quantityRequired: 'La cantidad es obligatoria.',
   quantityInvalid: 'La cantidad no es un decimal exacto.',
@@ -684,6 +707,7 @@ export const INVENTORY_VALIDATION_FIELD_BY_MESSAGE: Readonly<Record<string, Inve
   [INVENTORY_VALIDATION_MESSAGES.documentLinesRequired]: 'lines',
   [INVENTORY_VALIDATION_MESSAGES.documentReasonTooLong]: 'reason',
   [INVENTORY_VALIDATION_MESSAGES.documentReasonInvalid]: 'reason',
+  [INVENTORY_VALIDATION_MESSAGES.documentReasonRequired]: 'reason',
   [INVENTORY_VALIDATION_MESSAGES.documentLineProductRequired]: 'productId',
   [INVENTORY_VALIDATION_MESSAGES.quantityRequired]: 'quantity',
   [INVENTORY_VALIDATION_MESSAGES.quantityInvalid]: 'quantity',
@@ -711,6 +735,7 @@ export const INVENTORY_VALIDATION_FIELD_BY_MESSAGE: Readonly<Record<string, Inve
   [INVENTORY_ERROR_MESSAGES.invalidCurrency]: 'currency',
   [INVENTORY_ERROR_MESSAGES.unknownWarehouse]: 'warehouseId',
   [INVENTORY_ERROR_MESSAGES.unknownDocument]: 'documentId',
+  [INVENTORY_ERROR_MESSAGES.reversalLayersConsumed]: 'documentId',
   [INVENTORY_ERROR_MESSAGES.unknownBranch]: 'branchId',
   [INVENTORY_ERROR_MESSAGES.unknownProduct]: 'productId',
   [INVENTORY_ERROR_MESSAGES.unknownVariant]: 'variantId',

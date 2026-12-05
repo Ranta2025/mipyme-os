@@ -1,19 +1,23 @@
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, sql } from 'drizzle-orm';
 import type { InventoryDocumentType } from '@mipyme-os/contracts';
 import type {
   InventoryDocumentRepository,
   NewStockDocument,
   NewStockDocumentLine,
+  StockDocumentCostRow,
   StockDocumentDetailRow,
   StockDocumentPage,
   StockDocumentQuery,
   StockDocumentRow,
 } from '../application/ports/inventory-document.repository';
 import type { PostgresUnitOfWork } from '../../../platform/database/postgres-unit-of-work';
+import { postgresErrorCode } from '../../../platform/database/postgres-errors';
+import { DocumentAlreadyReversedError } from '../domain/inventory-errors';
 import {
   inventoryDocument,
   inventoryDocumentCounter,
   inventoryDocumentLine,
+  inventoryKardex,
 } from './inventory.schema';
 
 /**
@@ -85,18 +89,32 @@ export class PostgresInventoryDocumentRepository implements InventoryDocumentRep
 
   async insertDocument(input: NewStockDocument): Promise<StockDocumentRow> {
     const transaction = this.unitOfWork.currentTransaction();
-    const rows = await transaction
-      .insert(inventoryDocument)
-      .values({
-        businessId: input.businessId,
-        type: input.type,
-        number: input.number,
-        warehouseId: input.warehouseId,
-        reason: input.reason,
-        actorUserId: input.actorUserId,
-        occurredAt: input.occurredAt,
-      })
-      .returning(documentColumns);
+    let rows: Omit<StockDocumentRow, 'lineCount'>[];
+    try {
+      rows = await transaction
+        .insert(inventoryDocument)
+        .values({
+          businessId: input.businessId,
+          type: input.type,
+          number: input.number,
+          warehouseId: input.warehouseId,
+          reason: input.reason,
+          actorUserId: input.actorUserId,
+          occurredAt: input.occurredAt,
+          reversesDocumentId: input.reversesDocumentId ?? null,
+        })
+        .returning(documentColumns);
+    } catch (error) {
+      // S21: `inventory_document_reverses_unique` allows one reversal per document.
+      // The document row lock of the reversal already serialised the writers, so this
+      // is the database's own last word and the loser answers the `409` of the contract.
+      if (input.reversesDocumentId !== null && input.reversesDocumentId !== undefined) {
+        if (postgresErrorCode(error) === '23505') {
+          throw new DocumentAlreadyReversedError();
+        }
+      }
+      throw error;
+    }
     const row = rows[0];
     if (row === undefined) {
       throw new Error('La inserción del documento no devolvió ninguna fila.');
@@ -168,7 +186,90 @@ export class PostgresInventoryDocumentRepository implements InventoryDocumentRep
         ),
       )
       .orderBy(inventoryDocumentLine.lineNumber);
-    return { document: { ...document, lineCount: lines.length }, lines };
+    return {
+      document: { ...document, lineCount: lines.length },
+      lines,
+      costs: await this.costsOf(documentId, businessId),
+    };
+  }
+
+  /**
+   * What the document cost, per currency (S19).
+   *
+   * It is the sum of `|quantity| * unit_cost` of its kardex rows grouped by currency:
+   * an entry reports what its layers are worth, an exit what the layers it consumed
+   * cost, and a reversal the same amount the original moved. Two currencies are never
+   * added together, so the answer is a list and not a single total.
+   */
+  private async costsOf(
+    documentId: string,
+    businessId: string,
+  ): Promise<readonly StockDocumentCostRow[]> {
+    return await this.unitOfWork
+      .currentTransaction()
+      .select({
+        currency: inventoryKardex.currency,
+        amount: sql<string>`sum(abs(${inventoryKardex.quantity}) * ${inventoryKardex.unitCost})`,
+      })
+      .from(inventoryKardex)
+      .where(
+        and(eq(inventoryKardex.businessId, businessId), eq(inventoryKardex.documentId, documentId)),
+      )
+      .groupBy(inventoryKardex.currency)
+      .orderBy(asc(inventoryKardex.currency));
+  }
+
+  async lockInBusiness(
+    documentId: string,
+    businessId: string,
+  ): Promise<StockDocumentRow | undefined> {
+    const transaction = this.unitOfWork.currentTransaction();
+    // S21: the append-only table cannot be locked `FOR UPDATE` (the role has no UPDATE
+    // privilege on it), so the correction scope is an advisory transaction lock. Two
+    // reversals of one document wait for each other here.
+    await transaction.execute(
+      sql`select pg_advisory_xact_lock(hashtextextended(${`inventory_document:${businessId}:${documentId}`}, 0))`,
+    );
+    const rows = await transaction
+      .select(documentColumns)
+      .from(inventoryDocument)
+      .where(
+        and(eq(inventoryDocument.id, documentId), eq(inventoryDocument.businessId, businessId)),
+      )
+      .limit(1);
+    const row = rows[0];
+    if (row === undefined) {
+      return undefined;
+    }
+    const counts = await transaction
+      .select({ lineCount: sql<number>`count(*)::int` })
+      .from(inventoryDocumentLine)
+      .where(
+        and(
+          eq(inventoryDocumentLine.businessId, businessId),
+          eq(inventoryDocumentLine.documentId, documentId),
+        ),
+      );
+    return { ...row, lineCount: counts[0]?.lineCount ?? 0 };
+  }
+
+  async findReversalOf(
+    documentId: string,
+    businessId: string,
+  ): Promise<StockDocumentRow | undefined> {
+    const rows = await this.unitOfWork
+      .currentTransaction()
+      .select(documentColumns)
+      .from(inventoryDocument)
+      .where(
+        and(
+          eq(inventoryDocument.businessId, businessId),
+          eq(inventoryDocument.reversesDocumentId, documentId),
+        ),
+      )
+      .limit(1);
+    const row = rows[0];
+    return row === undefined ? undefined : { ...row, lineCount: 0 };
   }
 
   async list(businessId: string, query: StockDocumentQuery): Promise<StockDocumentPage> {
