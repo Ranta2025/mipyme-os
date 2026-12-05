@@ -20,6 +20,7 @@ alternativa descartada y la consecuencia conocida.
 - [0013 — Catálogo: un módulo que copia la vertical de Identidad y deja la puerta abierta al inventario](0013-catalogo-nucleo.md)
 - [0014 — Catálogo: variantes, servicios y combos](0014-catalogo-variantes-combos.md)
 - [0015 — Catálogo: listas de precios con vigencia y sin solapes](0015-catalogo-listas-de-precios.md)
+- [0016 — Inventario: capas FIFO, kardex append-only y un catálogo que pregunta en vez de importar](0016-inventario-fifo-kardex.md)
 
 ## 0002 — Vitest como único ejecutor de pruebas
 

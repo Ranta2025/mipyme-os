@@ -968,3 +968,12 @@ de exclusión con `btree_gist`), un precio nuevo cierra el abierto en una sola t
 nada se borra. Solo el propietario edita precios (`managePrices`) y cada cambio queda
 auditado; el catálogo expone `resolveCatalogPrice` y `GET /api/v1/catalog/prices/resolve` para
 el punto de venta ([0015](docs/decisiones/0015-catalogo-listas-de-precios.md)).
+
+Inventario, bloque I1: almacenes por sucursal con uno predeterminado, documentos de
+existencias (`receipt`, `adjustment_in`, `issue`, `adjustment_out` y su reversión) numerados por
+negocio y tipo, capas de costo FIFO y un kardex append-only que es la fuente de verdad del
+stock. El saldo de cada (almacén, producto, variante) es la fila que todo movimiento bloquea, en
+un orden fijo que evita interbloqueos, y el stock negativo es un ajuste que solo el propietario
+activa y que deja el resto valuado y marcado. El catálogo no cambia la unidad base de un producto
+con existencias: declara la pregunta y la responde inventario, sin importarlo
+([0016](docs/decisiones/0016-inventario-fifo-kardex.md)).
