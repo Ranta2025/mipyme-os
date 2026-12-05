@@ -1,4 +1,4 @@
-import { and, asc, eq, or, sql } from 'drizzle-orm';
+import { and, asc, eq, ne, sql } from 'drizzle-orm';
 import type { PriceList } from '../domain/price-list';
 import type {
   NewPriceList,
@@ -9,7 +9,7 @@ import type {
 } from '../application/ports/price-list.repository';
 import type { PostgresUnitOfWork } from '../../../platform/database/postgres-unit-of-work';
 import { postgresErrorCode } from '../../../platform/database/postgres-errors';
-import { DuplicatePriceListNameError } from '../domain/price-errors';
+import { DuplicatePriceListNameError, PriceListDefaultConflictError } from '../domain/price-errors';
 import { catalogPriceList } from './catalog.schema';
 
 /**
@@ -21,9 +21,16 @@ import { catalogPriceList } from './catalog.schema';
  * - `catalog_price_list_business_name_lower_unique` raises `23505` and becomes
  *   `DuplicatePriceListNameError`, so two parallel creations of one name leave
  *   exactly one winner and the loser answers the `409` of the contract;
- * - `makeDefault` clears the old flag and sets the new one in **one** statement, so
- *   `catalog_price_list_single_default_unique` never sees two defaults — not even
- *   inside the transaction, which a clear-then-set pair would.
+ * - `makeDefault` clears the stored default of the business and then sets the flag
+ *   on the target, as **two statements** of one transaction. The partial unique
+ *   index of the single default is not deferrable and PostgreSQL checks it row by
+ *   row, so one statement that rewrites both rows can leave two defaults in the
+ *   middle when it visits the target before the current default — which is what
+ *   `Minorista` (default), `Mayorista`, `Mayorista` default, `Minorista` default
+ *   did. Clearing first empties the index and the second statement adds one row.
+ * - `catalog_price_list_single_default_unique` still answers `23505` when a writer
+ *   that skipped the row locks gets there first; `makeDefault` turns it into
+ *   `PriceListDefaultConflictError`, the retryable `409` of the contract.
  *
  * `lockCreateScope` is the only lock of the block that is not a row lock: on an
  * empty business there is no list row to take, and the first list decides the
@@ -40,6 +47,7 @@ const columns = {
 };
 
 const NAME_CONSTRAINT = 'catalog_price_list_business_name_lower_unique';
+const DEFAULT_CONSTRAINT = 'catalog_price_list_single_default_unique';
 
 /** The constraint a `23505` broke, when the server reports it. */
 function uniqueConstraintOf(error: unknown): string | undefined {
@@ -58,6 +66,18 @@ function uniqueConstraintOf(error: unknown): string | undefined {
 function translateUniqueViolation(error: unknown): never {
   if (postgresErrorCode(error) === '23505' && uniqueConstraintOf(error) === NAME_CONSTRAINT) {
     throw new DuplicatePriceListNameError();
+  }
+  throw error;
+}
+
+/**
+ * A `23505` on the single default flag is a conflict the client retries, not a bug
+ * (S35). Untranslated it would leave the request as a `500` with the whole unit
+ * rolled back, which the panel cannot tell apart from a real failure.
+ */
+function translateDefaultViolation(error: unknown): never {
+  if (postgresErrorCode(error) === '23505' && uniqueConstraintOf(error) === DEFAULT_CONSTRAINT) {
+    throw new PriceListDefaultConflictError();
   }
   throw error;
 }
@@ -174,19 +194,34 @@ export class PostgresPriceListRepository implements PriceListRepository {
   }
 
   async makeDefault(input: PriceListDefaultChange): Promise<PriceList | undefined> {
-    // One statement: the old default is cleared and the new one set together, so the
-    // partial unique index never sees two rows with the flag (S35).
-    const rows = await this.unitOfWork
-      .currentTransaction()
-      .update(catalogPriceList)
-      .set({ isDefault: sql`${catalogPriceList.id} = ${input.id}` })
-      .where(
-        and(
-          eq(catalogPriceList.businessId, input.businessId),
-          or(eq(catalogPriceList.isDefault, true), eq(catalogPriceList.id, input.id)),
-        ),
-      )
-      .returning(columns);
-    return rows.find((row) => row.id === input.id) ?? rows[0];
+    try {
+      const transaction = this.unitOfWork.currentTransaction();
+      // Two statements, in this order (S35): the partial unique index of the single
+      // default is checked row by row, so rewriting both rows in one statement can
+      // momentarily hold two defaults and the index refuses it. Clearing the stored
+      // default of the business first — any row but the target, whose flag the
+      // second statement writes anyway — empties the index, and the second one adds
+      // the row the request named.
+      await transaction
+        .update(catalogPriceList)
+        .set({ isDefault: false })
+        .where(
+          and(
+            eq(catalogPriceList.businessId, input.businessId),
+            eq(catalogPriceList.isDefault, true),
+            ne(catalogPriceList.id, input.id),
+          ),
+        );
+      const rows = await transaction
+        .update(catalogPriceList)
+        .set({ isDefault: true })
+        .where(
+          and(eq(catalogPriceList.id, input.id), eq(catalogPriceList.businessId, input.businessId)),
+        )
+        .returning(columns);
+      return rows[0];
+    } catch (error) {
+      translateDefaultViolation(error);
+    }
   }
 }

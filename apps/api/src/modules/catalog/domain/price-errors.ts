@@ -31,6 +31,21 @@ export class InactivePriceListCannotBeDefaultError extends CatalogError {
   }
 }
 
+/**
+ * The single default flag of the business did not move after all (S35, HTTP 409).
+ *
+ * The database's partial unique index `catalog_price_list_single_default_unique`
+ * is the last word on "one default per business": the use case moves the flag
+ * under the row locks of the business, so this only happens when a writer that
+ * skipped those locks got there first. It is a `409` the client retries, never a
+ * `500`.
+ */
+export class PriceListDefaultConflictError extends CatalogError {
+  constructor() {
+    super(PRICE_ERROR_MESSAGES.defaultPriceListConflict);
+  }
+}
+
 /** Another price of the same key overlaps the range (S36, HTTP 409). */
 export class OverlappingPriceError extends CatalogError {
   constructor() {

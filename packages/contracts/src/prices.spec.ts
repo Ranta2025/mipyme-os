@@ -33,6 +33,8 @@ describe('price error codes and messages (S35-S39)', () => {
       duplicatePriceListName: 'CONFLICT',
       defaultPriceListCannotBeDeactivated: 'CONFLICT',
       inactivePriceListCannotBeDefault: 'CONFLICT',
+      // S35: the flag the database could not move is retried by the client (409).
+      defaultPriceListConflict: 'CONFLICT',
       overlappingPrice: 'CONFLICT',
       pastPriceCannotChange: 'CONFLICT',
       priceStartsInThePast: 'VALIDATION_ERROR',
@@ -65,6 +67,8 @@ describe('price error codes and messages (S35-S39)', () => {
     // S35: an inactive list is never the default one, and the sentence says why.
     expect(PRICE_ERROR_MESSAGES.inactivePriceListCannotBeDefault).toMatch(/predeterminada/i);
     expect(PRICE_ERROR_MESSAGES.inactivePriceListCannotBeDefault).toMatch(/desactivada/i);
+    // S35: a flag the server could not move is a 409 the client retries, not a crash.
+    expect(PRICE_ERROR_MESSAGES.defaultPriceListConflict).toMatch(/predeterminada/i);
     expect(PRICE_ERROR_MESSAGES.overlappingPrice).toMatch(/período|periodo/i);
     expect(PRICE_ERROR_MESSAGES.priceStartsInThePast).toMatch(/pasado/i);
     expect(PRICE_ERROR_MESSAGES.pastPriceCannotChange).toMatch(/precio nuevo/i);

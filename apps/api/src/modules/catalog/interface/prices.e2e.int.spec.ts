@@ -299,6 +299,18 @@ async function auditRows(
   return rows?.rows ?? [];
 }
 
+/** The `price_list_default_changed` rows of one list, oldest first. */
+async function changesOf(targetId: string): Promise<readonly { new_values: unknown }[]> {
+  const rows = await target?.query<{ new_values: unknown }>(
+    `select new_values
+       from catalog_audit_log
+      where target_id = $1 and event = 'price_list_default_changed'
+      order by occurred_at`,
+    [targetId],
+  );
+  return rows?.rows ?? [];
+}
+
 async function storedPrice(
   id: string,
 ): Promise<{ amount: string; valid_from: Date; valid_to: Date | null } | undefined> {
@@ -407,8 +419,81 @@ describe('price lists over HTTP (S35)', () => {
     expect(await auditRows(second.id)).toContainEqual({
       event: 'price_list_default_changed',
       old_values: { isDefault: false },
-      new_values: { isDefault: true },
+      new_values: { isDefault: true, previousDefaultPriceListId: first.id },
     });
+  });
+
+  it('moves the default flag back to an earlier list (S35)', async () => {
+    const owner = await setup();
+    const first = await createList(owner, 'Minorista');
+    const second = await createList(owner, 'Mayorista');
+
+    const forward = await request('POST', catalogPriceListDefaultPath(second.id), {
+      cookie: owner,
+      body: {},
+    });
+    expect(forward.status).toBe(200);
+
+    // The target row is scanned before the current default here, which is why the
+    // adapter clears the stored default first instead of moving both rows in one
+    // statement: the non-deferrable partial unique index is checked row by row.
+    const back = await request('POST', catalogPriceListDefaultPath(first.id), {
+      cookie: owner,
+      body: {},
+    });
+    expect(back.status).toBe(200);
+    expect((back.body as PriceListResponse).priceList).toMatchObject({
+      id: first.id,
+      isDefault: true,
+    });
+
+    const list = await request('GET', CATALOG_PATHS.priceLists, { cookie: owner });
+    const lists = (list.body as PriceListListResponse).priceLists;
+    expect(lists.filter((entry) => entry.isDefault)).toEqual([
+      expect.objectContaining({ id: first.id }),
+    ]);
+    expect(lists.find((entry) => entry.id === second.id)?.isDefault).toBe(false);
+
+    expect(await auditRows(second.id)).toContainEqual({
+      event: 'price_list_default_changed',
+      old_values: { isDefault: false },
+      new_values: { isDefault: true, previousDefaultPriceListId: first.id },
+    });
+    expect(await auditRows(first.id)).toContainEqual({
+      event: 'price_list_default_changed',
+      old_values: { isDefault: false },
+      new_values: { isDefault: true, previousDefaultPriceListId: second.id },
+    });
+  });
+
+  it('keeps exactly one default through three moves in a row (S35)', async () => {
+    const owner = await setup();
+    const first = await createList(owner, 'Minorista');
+    const second = await createList(owner, 'Mayorista');
+
+    // A -> B -> A -> B, each move in its own request: the stored flag is on one
+    // list after every one of them, whichever order the rows are scanned in.
+    for (const move of [second, first, second]) {
+      const moved = await request('POST', catalogPriceListDefaultPath(move.id), {
+        cookie: owner,
+        body: {},
+      });
+      expect(moved.status).toBe(200);
+      const stored = await target?.query<{ id: string }>(
+        'select id from catalog_price_list where is_default',
+      );
+      expect(stored?.rows.map((row) => row.id)).toEqual([move.id]);
+    }
+
+    const changes = async (targetId: string): Promise<readonly unknown[]> =>
+      (await changesOf(targetId)).map((row) => row.new_values);
+    expect(await changes(second.id)).toEqual([
+      { isDefault: true, previousDefaultPriceListId: first.id },
+      { isDefault: true, previousDefaultPriceListId: first.id },
+    ]);
+    expect(await changes(first.id)).toEqual([
+      { isDefault: true, previousDefaultPriceListId: second.id },
+    ]);
   });
 
   it('refuses deactivating the default list and making an inactive one the default', async () => {

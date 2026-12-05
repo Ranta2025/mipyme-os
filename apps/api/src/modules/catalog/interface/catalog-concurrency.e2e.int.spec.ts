@@ -806,8 +806,8 @@ describe('concurrent price-list and price writes (S35, S36, S37)', () => {
     const second = await createPriceList(owner, 'Mayorista');
 
     // Both take every list row of the business `FOR UPDATE` in `id` order, so they
-    // serialise on the rows and the single statement that moves the flag runs one at
-    // a time: the partial unique index never sees two defaults (S35).
+    // serialise on the rows and the two statements that move the flag run one at a
+    // time: the partial unique index never holds two defaults (S35).
     const [left, right] = await Promise.all([
       request('POST', catalogPriceListDefaultPath(first.id), { cookie: owner, body: {} }),
       request('POST', catalogPriceListDefaultPath(second.id), { cookie: owner, body: {} }),

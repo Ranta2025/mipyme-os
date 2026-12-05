@@ -14,9 +14,12 @@ import type { PriceList } from '../../domain/price-list';
  *   ignoring case. `create` and `rename` translate its `23505` into
  *   `DuplicatePriceListNameError` (the `409` of the contract).
  * - `catalog_price_list_single_default_unique`: one default per business, as a
- *   partial unique index. `makeDefault` clears the old flag and sets the new one
- *   **in one statement**, so the index never sees two defaults, not even inside
- *   the transaction.
+ *   partial unique index. `makeDefault` **clears the stored default first** and
+ *   then sets the flag on the target, as two statements of one unit: the index is
+ *   not deferrable and is checked row by row, so one statement that rewrites both
+ *   rows can leave two defaults in the middle and the server refuses it.
+ *   `makeDefault` translates that `23505` into `PriceListDefaultConflictError`
+ *   (the retryable `409` of the contract) instead of letting it become a `500`.
  * - `catalog_price_list_default_active_check`: the default is a list that can be
  *   used. The use case refuses the state first; the check keeps a writer that
  *   skipped it from storing it.
@@ -85,8 +88,11 @@ export interface PriceListRepository {
   rename(input: PriceListEdit): Promise<PriceList | undefined>;
   setActive(input: PriceListActiveChange): Promise<PriceList | undefined>;
   /**
-   * Clears the stored default flag and sets it on this list in **one** statement
-   * (S35), so the partial unique index never sees two defaults.
+   * Clears the stored default flag of the business and sets it on this list, as two
+   * statements of one unit in that order (S35), so the partial unique index never
+   * holds two defaults.
+   *
+   * @throws PriceListDefaultConflictError when the index refused the move anyway.
    */
   makeDefault(input: PriceListDefaultChange): Promise<PriceList | undefined>;
 }

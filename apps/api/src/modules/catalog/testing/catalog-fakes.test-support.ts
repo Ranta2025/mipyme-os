@@ -978,9 +978,10 @@ export class FakeComboRepository implements ComboRepository {
  *
  * The fake enforces what the database enforces: the name is unique per business
  * ignoring case, exactly one list carries the default flag, and the default flag is
- * never on an inactive list. `makeDefault` moves the flag in one step, like the
- * single statement of the adapter, so a test can assert that no state in between
- * ever holds two defaults.
+ * never on an inactive list. `makeDefault` mirrors the two statements of the
+ * adapter — clear the stored default, then set the target — and checks the
+ * invariant after each one, so a unit spec cannot pass on a fake that is laxer
+ * than the server nor depend on the order the rows happen to be scanned in.
  */
 export class FakePriceListRepository implements PriceListRepository {
   readonly createScopes: string[] = [];
@@ -1102,15 +1103,37 @@ export class FakePriceListRepository implements PriceListRepository {
     if (!list.isActive) {
       return Promise.reject(new Error('una lista desactivada no puede ser la predeterminada'));
     }
-    // One step for the whole business, like the single statement of the adapter.
+    // The two statements of the adapter: the stored default of the business goes
+    // first (any row but the target), then the target takes the flag.
     this.store.priceLists = this.store.priceLists.map((row) =>
-      row.businessId === input.businessId ? { ...row, isDefault: row.id === input.id } : row,
+      row.businessId === input.businessId && row.id !== input.id && row.isDefault
+        ? { ...row, isDefault: false }
+        : row,
     );
+    this.assertSingleDefault(input.businessId);
+    this.store.priceLists = this.store.priceLists.map((row) =>
+      row.id === input.id && row.businessId === input.businessId
+        ? { ...row, isDefault: true }
+        : row,
+    );
+    this.assertSingleDefault(input.businessId);
     return Promise.resolve(
       this.store.priceLists.find(
         (row) => row.id === input.id && row.businessId === input.businessId,
       ),
     );
+  }
+
+  /** The partial unique index of S35: at most one default list per business. */
+  private assertSingleDefault(businessId: string): void {
+    const defaults = this.store.priceLists.filter(
+      (list) => list.businessId === businessId && list.isDefault,
+    );
+    if (defaults.length > 1) {
+      throw new Error(
+        `la base de prueba tiene ${defaults.length} listas predeterminadas: el índice único lo impide`,
+      );
+    }
   }
 
   private assertNameFree(businessId: string, name: string, exceptId?: string): void {

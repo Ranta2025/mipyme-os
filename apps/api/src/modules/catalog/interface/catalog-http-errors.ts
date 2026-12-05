@@ -54,6 +54,7 @@ import {
   PastPriceCannotChangeError,
   PriceEndBeforeStartError,
   PriceEndInThePastError,
+  PriceListDefaultConflictError,
   PriceStartsInThePastError,
   PriceUnitNotConvertibleError,
   PriceVariantForeignError,
@@ -254,6 +255,10 @@ export function throwCatalogError(error: unknown): never {
     throw conflict(error.message);
   }
   if (error instanceof InactivePriceListCannotBeDefaultError) {
+    throw conflict(error.message);
+  }
+  // S35: the single default flag did not move after all; the client retries.
+  if (error instanceof PriceListDefaultConflictError) {
     throw conflict(error.message);
   }
   // S36, S37: the range of the price conflicts with the stored history.

@@ -201,6 +201,11 @@ export const PRICE_ERROR_CODES = {
    * default list is the one a request that names none uses, so it has to be usable.
    */
   inactivePriceListCannotBeDefault: 'CONFLICT',
+  /**
+   * 409, `CONFLICT`: the single default flag of the business could not move to the
+   * list the request named, so the request is safe to retry (S35).
+   */
+  defaultPriceListConflict: 'CONFLICT',
   /** 409, `CONFLICT`: another price of the same key overlaps the range (S36). */
   overlappingPrice: 'CONFLICT',
   /** 409, `CONFLICT`: a price that already started keeps its amount forever (S37). */
@@ -243,6 +248,8 @@ export const PRICE_ERROR_MESSAGES = {
     'No puedes desactivar la lista de precios predeterminada: elige otra como predeterminada primero.',
   inactivePriceListCannotBeDefault:
     'No puedes marcar como predeterminada una lista de precios desactivada: actívala primero.',
+  defaultPriceListConflict:
+    'No se pudo cambiar la lista de precios predeterminada: otra operación la cambió al mismo tiempo. Inténtalo de nuevo.',
   overlappingPrice:
     'Ya hay un precio de esa lista para ese producto, esa unidad y esa moneda en ese período.',
   pastPriceCannotChange:

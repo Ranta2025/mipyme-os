@@ -35,10 +35,12 @@ import type { PriceList } from '../domain/price-list';
  *    business (`lockCreateScope`) and then every list row `FOR UPDATE`. Two
  *    parallel creations therefore serialise, the second one sees the first and
  *    does not ask for the default again.
- * 2. **`make-default` moves the flag in one step.** It locks every list row of the
+ * 2. **`make-default` moves the flag in one unit.** It locks every list row of the
  *    business in `id` ascending order — so two of them wait in the same order — and
- *    then lets the adapter clear the old flag and set the new one in **one**
- *    statement, so the partial unique index never sees two defaults.
+ *    then lets the adapter clear the stored flag and set the new one, in that
+ *    order, so the partial unique index never holds two defaults. The audit row of
+ *    the target also records which list lost the flag
+ *    (`previousDefaultPriceListId`).
  * 3. **the default list cannot be deactivated** and an inactive list cannot become
  *    the default: both are `409` next to the stored state, and the client fixes the
  *    flags first.
@@ -181,7 +183,7 @@ export class PriceListService {
       // S35, S6: every list row of the business in `id` ascending order. Two
       // parallel `make-default` requests wait for each other here, so the second
       // one reads the flags the first one committed, and the rows they read are the
-      // ones the single statement below rewrites.
+      // ones the two statements below rewrite.
       const lists = await this.deps.priceLists.lockAllInBusiness(actor.businessId);
       const current = lists.find((list) => list.id === priceListId);
       if (current === undefined) {
@@ -191,6 +193,8 @@ export class PriceListService {
       if (current.isDefault) {
         return toPriceListSummary(current);
       }
+      // S35, S39: the list that loses the flag is part of the record of the move.
+      const previousDefault = lists.find((list) => list.isDefault && list.id !== current.id);
       const updated = await this.deps.priceLists.makeDefault({
         id: current.id,
         businessId: actor.businessId,
@@ -205,7 +209,10 @@ export class PriceListService {
         targetKind: 'price_list',
         targetId: updated.id,
         oldValues: { isDefault: current.isDefault },
-        newValues: { isDefault: updated.isDefault },
+        newValues: {
+          isDefault: updated.isDefault,
+          previousDefaultPriceListId: previousDefault?.id ?? null,
+        },
         occurredAt: now,
       });
       return toPriceListSummary(updated);

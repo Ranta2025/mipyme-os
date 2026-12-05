@@ -234,7 +234,7 @@ describe('making a price list the default one (S35)', () => {
       targetKind: 'price_list',
       targetId: second.id,
       oldValues: { isDefault: false },
-      newValues: { isDefault: true },
+      newValues: { isDefault: true, previousDefaultPriceListId: first.id },
       occurredAt: NOW,
     });
 
@@ -243,6 +243,35 @@ describe('making a price list the default one (S35)', () => {
     const again = await service.makeDefault(session, second.id);
     expect(again.isDefault).toBe(true);
     expect(store.audit).toEqual(before.audit);
+  });
+
+  it('moves the flag back to an earlier list and records which one lost it (S35)', async () => {
+    const { store, service, session } = fixture();
+    const first = await service.create(session, { name: 'Minorista' });
+    const second = await service.create(session, { name: 'Mayorista' });
+
+    await service.makeDefault(session, second.id);
+    const back = await service.makeDefault(session, first.id);
+
+    expect(back).toMatchObject({ id: first.id, isDefault: true });
+    // Rows in any scan order: exactly one list carries the flag afterwards.
+    expect(store.priceLists.filter((list) => list.isDefault)).toEqual([
+      expect.objectContaining({ id: first.id }),
+    ]);
+    expect(store.priceLists.find((list) => list.id === second.id)?.isDefault).toBe(false);
+    expect(store.audit).toContainEqual({
+      businessId: session.businessId,
+      event: 'price_list_default_changed',
+      actorUserId: session.userId,
+      targetKind: 'price_list',
+      targetId: first.id,
+      oldValues: { isDefault: false },
+      newValues: { isDefault: true, previousDefaultPriceListId: second.id },
+      occurredAt: NOW,
+    });
+    expect(
+      store.audit.filter((entry) => entry.event === 'price_list_default_changed'),
+    ).toHaveLength(2);
   });
 
   it('refuses an inactive list and leaves the stored default alone', async () => {
